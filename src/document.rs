@@ -1,0 +1,225 @@
+use std::fmt::Display;
+
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use raylib::{
+    color::Color,
+    ffi,
+    math::{rvec2, Rectangle, Vector2},
+};
+use serde::{Deserialize, Serialize};
+use slotmap::{new_key_type, SlotMap};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub struct TextColor(pub Color);
+
+impl Default for TextColor {
+    fn default() -> Self {
+        Self(Color::BLACK)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub struct TextSize(pub u32);
+impl Default for TextSize {
+    fn default() -> Self {
+        Self(50)
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub(crate) struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl From<&Point> for ffi::Vector2 {
+    fn from(val: &Point) -> Self {
+        ffi::Vector2 { x: val.x, y: val.y }
+    }
+}
+
+impl Display for Point {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let display_str = format!("{},{}", self.x, self.y);
+        f.write_str(&display_str)
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub(crate) struct Stroke {
+    pub points: Vec<Point>,
+    pub color: Color,
+    pub brush_size: f32,
+    // TODO(reece): Could store the brush used in the stroke so we know the parameters of each
+    // stroke
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub enum Renderable {
+    Stroke(Stroke),
+    Text(Text),
+    Image(CanvasImage),
+}
+
+/// A pasted image is positioned and selected like every other renderable. The compressed PNG is
+/// embedded in the drawing so a save remains a single portable file; only the GPU texture is kept
+/// outside serialized state.
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub(crate) struct CanvasImage {
+    pub rect: Rectangle,
+    #[serde(with = "base64_bytes")]
+    pub png_data: Vec<u8>,
+}
+
+mod base64_bytes {
+    use super::*;
+    use serde::de::Error as _;
+
+    pub fn serialize<S>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&BASE64.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let encoded = String::deserialize(deserializer)?;
+        BASE64.decode(encoded).map_err(D::Error::custom)
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub(crate) struct Thing {
+    pub kind: Renderable,
+}
+
+#[derive(Debug, Copy, Clone)]
+pub struct BoundingBox2D {
+    // Looks like Raylib doesn't like negative widths or heights for rectangle
+    // drawing https://github.com/raysan5/raylib/issues/671, so we just keep track of the points
+    // that we can convert to a rectangle later
+    pub min: Vector2,
+    pub max: Vector2,
+}
+
+impl BoundingBox2D {
+    pub fn rect(&self) -> Rectangle {
+        let x = self.min.x.min(self.max.x);
+        let y = self.min.y.min(self.max.y);
+        let width = (self.min.x - self.max.x).abs();
+        let height = (self.min.y - self.max.y).abs();
+
+        Rectangle {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+impl Thing {
+    pub fn bounding_box(&self, measure_text: &impl Fn(&Text) -> Vector2) -> Option<BoundingBox2D> {
+        match &self.kind {
+            Renderable::Stroke(stroke) => {
+                let (min_x, max_x, min_y, max_y) = stroke.points.iter().fold(
+                    (
+                        f32::INFINITY,
+                        f32::NEG_INFINITY,
+                        f32::INFINITY,
+                        f32::NEG_INFINITY,
+                    ),
+                    |(min_x, max_x, min_y, max_y), point| {
+                        (
+                            min_x.min(point.x),
+                            max_x.max(point.x),
+                            min_y.min(point.y),
+                            max_y.max(point.y),
+                        )
+                    },
+                );
+
+                return Some(BoundingBox2D {
+                    min: rvec2(min_x, min_y),
+                    max: rvec2(max_x, max_y),
+                });
+            }
+            Renderable::Text(text) => {
+                if let Some(position) = text.position {
+                    let text_dimensions = measure_text(text);
+
+                    // Add a proportional buffer to the measured dimensions. Bounding box is too
+                    // small in longer strings otherwise.
+                    // This scales with the actual text size, not a fixed amount
+                    let width_buffer = text_dimensions.x * 0.25;
+
+                    return Some(BoundingBox2D {
+                        min: position,
+                        max: rvec2(
+                            position.x + text_dimensions.x + width_buffer,
+                            position.y + text_dimensions.y,
+                        ),
+                    });
+                }
+                None
+            }
+            Renderable::Image(image) => Some(BoundingBox2D {
+                min: rvec2(image.rect.x, image.rect.y),
+                max: rvec2(
+                    image.rect.x + image.rect.width,
+                    image.rect.y + image.rect.height,
+                ),
+            }),
+        }
+    }
+}
+
+impl Stroke {
+    pub fn new(color: Color, brush_size: f32) -> Self {
+        let default_num_of_points = 30;
+        Stroke {
+            points: Vec::with_capacity(default_num_of_points),
+            color,
+            brush_size,
+        }
+    }
+}
+
+// TODO: things and things_graveyard should have different key types probably
+new_key_type! { pub(crate) struct ThingKey; }
+pub(crate) type Things = SlotMap<ThingKey, Thing>;
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+pub(crate) enum ResizeGeometry {
+    Text { position: Vector2, size: TextSize },
+    Image { rect: Rectangle },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+pub(crate) struct ResizeChange {
+    pub key: ThingKey,
+    pub before: ResizeGeometry,
+    pub after: ResizeGeometry,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) enum Action {
+    AddThing(ThingKey),
+    RemoveThing(ThingKey),
+    MoveThings(Vec<ThingKey>, Vector2),
+    ResizeThings(Vec<ResizeChange>),
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub(crate) struct Text {
+    pub content: String,
+    pub position: Option<Vector2>,
+    #[serde(default)]
+    pub size: TextSize,
+    #[serde(default)]
+    pub color: TextColor,
+    // TODO: Add support for different fonts per text
+}

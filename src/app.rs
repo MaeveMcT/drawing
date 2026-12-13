@@ -1,39 +1,34 @@
+use crate::canvas::{Canvas, CanvasPointer};
 use crate::gui::{
-    debug_draw_center_crosshair, draw_color_dropper_icon, draw_color_dropper_preview,
-    draw_color_picker, style_widgets, surface, SECONDARY, TEXT,
+    draw_color_dropper_icon, draw_color_dropper_preview, draw_color_picker, style_widgets, surface,
+    GuiColorPickerInfo, SECONDARY, TEXT,
 };
 use crate::replay::{
     debug_replay_after_frame, load_replay, play_replay, replay_inputs, ReplayDebugger,
 };
 use crate::whiteboard_ui::{Layout, UiAction, WhiteboardUi};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use log::{debug, error};
+use log::error;
 use raylib::{
     automation::AutomationEvent,
     prelude::{Vector2, *},
 };
-use serde::{Deserialize, Serialize};
-use slotmap::{new_key_type, SlotMap};
+use slotmap::SlotMap;
 use std::{
     cmp,
     collections::HashMap,
-    fmt::Display,
     path::PathBuf,
     thread,
     time::{self, Duration, Instant},
 };
 
+use crate::document::{Text, TextSize};
+use crate::gui::debug_draw_info;
 use crate::input::{
-    execute_press_command, get_char_pressed, paste_clipboard, process_key_down_events,
-    process_key_pressed_events,
+    default_keymap, execute_press_command, get_char_pressed, process_key_down_events,
+    process_key_pressed_events, read_clipboard, PressCommand,
 };
-use crate::render::{
-    draw_bounding_boxes, draw_brush_marker, draw_stroke, draw_thing, draw_thing_at_offset,
-};
-use crate::state::{ForegroundColor, State, TextColor, TextSize};
-use crate::{gui::debug_draw_info, input::append_input_to_working_text};
-
-pub const RECORDING_OUTPUT_PATH: &str = "recording.rae";
+use crate::render::{measure_canvas_text, CanvasRenderer, CanvasView};
+use crate::state::{Brush, BrushType, Mode, State, Tool};
 
 #[derive(Debug)]
 pub struct TestSettings {
@@ -154,12 +149,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         }
     }
 
-    let mut is_drawing = false;
-    let mut working_stroke = Stroke::new(ForegroundColor::default().0, brush.brush_size);
-    let mut working_text: Option<Text> = None;
-    let mut working_move: Option<(Vector2, Vector2)> = None;
-    let mut working_resize: Option<WorkingResize> = None;
-    let mut image_textures: HashMap<ThingKey, (usize, Texture2D)> = HashMap::new();
+    let mut canvas = Canvas::default();
+    let mut renderer = CanvasRenderer::default();
     let mut last_mouse_pos = if replay_debugger.is_some() {
         state.mouse_pos
     } else {
@@ -167,11 +158,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     };
 
     let mut color_picker_info: Option<GuiColorPickerInfo> = None;
+    let mut background_picker: Option<GuiColorPickerInfo> = None;
 
     let font = rl.get_font_default();
 
-    let mut time_since_last_text_deletion = Duration::ZERO;
-    let delay_between_text_deletions = Duration::from_millis(100); // TODO: Make user configurable
+    let measure_text = |text: &Text| measure_canvas_text(&font, text);
 
     let mut processed_press_commands: HashMap<PressCommand, bool> = keymap
         .on_press
@@ -180,7 +171,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         .collect();
     let mut paste_was_processed = false;
 
-    let mut canvas_left_was_down = false;
     let mut left_was_down = false;
     let mut middle_gesture = CanvasGesture::default();
     let mut right_gesture = CanvasGesture::default();
@@ -242,20 +232,17 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             };
 
         if did_simulate {
-            time_since_last_text_deletion += Duration::from_secs_f32(delta_time);
             state.mouse_pos = simulated_mouse_pos;
 
             let mut color_picker_closed_this_frame = false;
-            let picker_is_open = color_picker_info.is_some()
-                || matches!(state.mode, Mode::PickingBackgroundColor(_));
+            let picker_is_open =
+                color_picker_info.is_some() || state.mode == Mode::PickingBackgroundColor;
             let left_down = rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT);
             let left_pressed = left_down && !left_was_down;
             left_was_down = left_down;
             let pointer = ui.pointer(&layout, simulated_mouse_pos, left_down, picker_is_open);
             picker_owned = pointer.picker_owned;
             let canvas_left_down = pointer.canvas_down;
-            let canvas_left_released = canvas_left_was_down && !canvas_left_down;
-            canvas_left_was_down = canvas_left_down;
             let right_pressed = right_gesture.start(
                 rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_RIGHT),
                 !over_ui,
@@ -267,7 +254,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             let escape_pressed = overlay_keys.pressed(&rl, KeyboardKey::KEY_ESCAPE);
             if escape_pressed && picker_is_open {
                 color_picker_info = None;
-                if matches!(state.mode, Mode::PickingBackgroundColor(_)) {
+                if state.mode == Mode::PickingBackgroundColor {
                     state.mode = Mode::default();
                 }
             } else if escape_pressed && !ui.has_focus() {
@@ -326,239 +313,52 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     || rl.is_key_down(KeyboardKey::KEY_RIGHT_SUPER));
             let paste_pressed = paste_is_down && !paste_was_processed;
             paste_was_processed = paste_is_down;
+            let typing = state.mode == Mode::TypingText;
             if paste_pressed {
-                let text_target = if state.mode == Mode::TypingText {
-                    working_text.as_mut()
-                } else {
-                    None
-                };
-                paste_clipboard(&mut state, mouse_drawing_pos, text_target);
+                if let Some(paste) = read_clipboard(typing) {
+                    canvas.paste(&mut state, mouse_drawing_pos, paste);
+                }
             }
 
-            match state.mode {
-                Mode::UsingTool(tool) => match tool {
-                    Tool::Brush => {
-                        // TODO: FIXME: Quite easy to accidentally draw when coming out of background
-                        // color picker - Maybe a little delay before drawing after clicking off the
-                        // picker?
-
-                        if canvas_left_down && color_picker_info.is_none() {
-                            if brush.brush_type == BrushType::Deleting {
-                                let strokes_to_delete =
-                                    state.strokes_within_point(mouse_drawing_pos, brush.brush_size);
-                                state.delete_strokes(strokes_to_delete);
-                            } else {
-                                // Drawing
-                                if !is_drawing {
-                                    working_stroke =
-                                        Stroke::new(state.foreground_color.0, brush.brush_size);
-                                    is_drawing = true;
-                                }
-
-                                let point = Point {
-                                    x: mouse_drawing_pos.x,
-                                    y: mouse_drawing_pos.y,
-                                };
-                                working_stroke.points.push(point);
-                            }
-                        }
-                        if canvas_left_released {
-                            dbg!("Left mouse release");
-                            // Finished drawing
-                            // TODO: FIXME: Do not allow text tool if currently drawing, otherwise we won't be able to end
-                            // the brush stroke unless we change back to brush mode
-                            if is_drawing {
-                                let thing = Thing {
-                                    kind: Renderable::Stroke(working_stroke),
-                                };
-                                state.add_thing_with_undo(thing);
-                                working_stroke =
-                                    Stroke::new(state.foreground_color.0, brush.brush_size);
-                            }
-                            is_drawing = false;
-                        }
-                    }
-                    Tool::Text => {
-                        if canvas_left_down
-                            && color_picker_info.is_none()
-                            && !color_picker_closed_this_frame
-                        {
-                            debug!("Hit left click on text tool");
-                            // Start text
-                            if working_text.is_none() {
-                                working_text = Some(Text {
-                                    content: "".to_string(),
-                                    position: Some(mouse_drawing_pos),
-                                    size: state.text_size,
-                                    color: state.text_color,
-                                });
-                            }
-                            state.mode = Mode::TypingText;
-                        }
-                    }
-                    Tool::ColorPicker => {
-                        if canvas_left_down {
-                            // NOTE: This literally is whatever color is at the screen. This includes
-                            // GUI elements! If it gets annoying enough, it can be changed, but this
-                            // was simpler
-                            state.foreground_color.0 = pixel_color_at_mouse_pos;
-
-                            // TODO: Text colour picking as well
-                            state.mode = Mode::UsingTool(Tool::Brush);
-                        }
-                    }
-                    Tool::Selection => {
-                        if canvas_left_down {
-                            if let Some(drag_box) = state.mouse_drag_box {
-                                let drag_box = BoundingBox2D {
-                                    min: drag_box.min,
-                                    max: rvec2(mouse_drawing_pos.x, mouse_drawing_pos.y),
-                                };
-                                state.mouse_drag_box = Some(drag_box);
-                            } else {
-                                let drag_box = BoundingBox2D {
-                                    min: rvec2(mouse_drawing_pos.x, mouse_drawing_pos.y),
-                                    max: rvec2(mouse_drawing_pos.x, mouse_drawing_pos.y),
-                                };
-                                state.mouse_drag_box = Some(drag_box);
-                            }
-                        } else {
-                            let mut things_in_selection = vec![];
-                            // Gather everything that was in the drag box
-                            if let Some(drag_box) = state.mouse_drag_box {
-                                for (thing_key, thing) in &state.things {
-                                    if let Some(bounding_box) = thing.bounding_box(&font) {
-                                        if bounding_box
-                                            .rect()
-                                            .check_collision_recs(&drag_box.rect())
-                                        {
-                                            things_in_selection.push(thing_key);
-                                        }
-                                    }
-                                }
-                                if !things_in_selection.is_empty() {
-                                    state.mode = Mode::UsingTool(Tool::Move);
-                                    state.selected_things = things_in_selection;
-                                } else {
-                                    state.selected_things.clear();
-                                };
-                            }
-                            state.mouse_drag_box = None;
-                        }
-                    }
-                    Tool::Move => {
-                        if canvas_left_down {
-                            if let Some(resize) = working_resize.as_mut() {
-                                let scale = resize_scale(resize, mouse_drawing_pos);
-                                state.preview_resize(&mut resize.changes, resize.anchor, scale);
-                            } else if let Some(working_move) = working_move.as_mut() {
-                                working_move.1 = mouse_drawing_pos;
-                            } else {
-                                let resize_bounds = resizable_selection_bounds(&state, &font)
-                                    .map(|bounds| resize_handle(bounds, state.camera.zoom));
-                                if resize_bounds.is_some_and(|handle| {
-                                    handle.check_collision_point_rec(mouse_drawing_pos)
-                                }) {
-                                    if let Some(bounds) = resizable_selection_bounds(&state, &font)
-                                    {
-                                        working_resize = Some(WorkingResize {
-                                            anchor: bounds.min,
-                                            diagonal: mouse_drawing_pos - bounds.min,
-                                            changes: state
-                                                .capture_resize_changes(&state.selected_things),
-                                        });
-                                    }
-                                } else {
-                                    working_move = Some((mouse_drawing_pos, mouse_drawing_pos));
-                                }
-                            }
-                        }
-
-                        if canvas_left_released {
-                            if let Some(mut resize) = working_resize.take() {
-                                let scale = resize_scale(&resize, mouse_drawing_pos);
-                                state.preview_resize(&mut resize.changes, resize.anchor, scale);
-                                state.commit_resize_with_undo(resize.changes);
-                            } else if let Some(working_move) = working_move {
-                                let move_diff = working_move.1 - working_move.0;
-
-                                if move_diff.x.abs() > 0.0 || move_diff.y.abs() > 0.0 {
-                                    state.move_things_with_undo(
-                                        &state.selected_things.clone(),
-                                        move_diff,
-                                    );
-                                }
-                            }
-                            working_move = None;
-                            state.selected_things.clear();
-                            state.mode = Mode::UsingTool(Tool::Brush);
-                        }
-                    }
+            canvas.update_pointer(
+                &mut state,
+                &brush,
+                CanvasPointer {
+                    position: mouse_drawing_pos,
+                    down: canvas_left_down,
+                    tool_color_open_or_closed: color_picker_info.is_some()
+                        || color_picker_closed_this_frame,
+                    sampled_color: pixel_color_at_mouse_pos,
                 },
-                Mode::PickingBackgroundColor(color_picker) => {
-                    if picker_owned
-                        && left_pressed
-                        && !color_picker
-                            .frame()
-                            .check_collision_point_rec(state.mouse_pos)
-                    {
-                        state.mode = Mode::UsingTool(Tool::Brush);
-                    }
+                Duration::from_secs_f32(delta_time),
+                measure_text,
+            );
+            if state.mode == Mode::PickingBackgroundColor {
+                if picker_owned
+                    && left_pressed
+                    && background_picker.is_some_and(|picker| {
+                        !picker.frame().check_collision_point_rec(state.mouse_pos)
+                    })
+                {
+                    state.mode = Mode::default();
                 }
-                Mode::TypingText => {
-                    if rl.is_key_down(KeyboardKey::KEY_BACKSPACE)
-                        && time_since_last_text_deletion >= delay_between_text_deletions
-                    {
-                        if let Some(text) = working_text.as_mut() {
-                            let _removed_char = text.content.pop();
-                        }
-                        time_since_last_text_deletion = Duration::ZERO;
-                    }
-
-                    if rl.is_key_down(KeyboardKey::KEY_ENTER) {
-                        dbg!("Exiting text tool");
-                        if let Some(mut text) = working_text {
-                            if !text.content.is_empty() {
-                                text.color = state.text_color;
-                                text.size = state.text_size;
-                                let thing = Thing {
-                                    kind: Renderable::Text(text),
-                                };
-                                state.add_thing_with_undo(thing);
-                            }
-                        }
-
-                        working_text = None;
-                        state.mode = Mode::UsingTool(Tool::Brush);
-                        close_color_picker(
-                            &mut color_picker_info,
-                            &mut color_picker_closed_this_frame,
-                        );
-                    }
-
-                    let char_pressed = if paste_pressed {
-                        None
-                    } else if state.is_playing_inputs && !state.replay_text_input.is_empty() {
-                        Some(state.replay_text_input.remove(0))
-                    } else {
-                        get_char_pressed()
-                    };
-
-                    // TODO: FIXME: BUG: Raylib's event automation doesn't track chars pressed (probably due to
-                    // platform differences). If we relied on key pressed instead, then:
-                    //      - We wouldn't be able to differ between uppercase and lowercase (KEY_A
-                    //      doesn't tell you if it's lower or uppercase)
-                    //      - We'd need to make our own "repeat key" logic, as holding a key looks like
-                    //      it only gets 1 key pressed raylib event fired off (makes sense)
-
-                    if let Some(ch) = char_pressed {
-                        append_input_to_working_text(
-                            ch,
-                            &mut working_text,
-                            state.text_size,
-                            state.text_color,
-                        )
-                    }
+            } else if typing {
+                let commit = rl.is_key_down(KeyboardKey::KEY_ENTER);
+                let codepoint = if paste_pressed {
+                    None
+                } else if state.is_playing_inputs && !state.replay_text_input.is_empty() {
+                    Some(state.replay_text_input.remove(0))
+                } else {
+                    get_char_pressed()
+                };
+                canvas.edit_text(
+                    &mut state,
+                    rl.is_key_down(KeyboardKey::KEY_BACKSPACE),
+                    commit,
+                    codepoint.and_then(char::from_u32),
+                );
+                if commit {
+                    color_picker_info = None;
                 }
             }
 
@@ -639,7 +439,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 Some(UiAction::ToggleClean) => {
                     ui.toggle_clean();
                     color_picker_info = None;
-                    if matches!(state.mode, Mode::PickingBackgroundColor(_)) {
+                    if state.mode == Mode::PickingBackgroundColor {
                         state.mode = Mode::default();
                     }
                 }
@@ -675,8 +475,14 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 Some(UiAction::ResetZoom) => state.camera.zoom = 1.0,
                 _ => {}
             }
-            if let Mode::PickingBackgroundColor(picker) = &mut state.mode {
-                picker.fit(screen_width, screen_height);
+            if state.mode == Mode::PickingBackgroundColor {
+                background_picker
+                    .get_or_insert_with(|| {
+                        GuiColorPickerInfo::new(state.mouse_pos, screen_width, screen_height)
+                    })
+                    .fit(screen_width, screen_height);
+            } else {
+                background_picker = None;
             }
             if let Some(picker) = &mut color_picker_info {
                 picker.fit(screen_width, screen_height);
@@ -688,167 +494,23 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             last_mouse_pos = state.mouse_pos;
         }
 
-        let camera_view_boundary = rrect(
-            state.camera.offset.x / state.camera.zoom + state.camera.target.x
-                - screen_width as f32 / state.camera.zoom,
-            state.camera.offset.y / state.camera.zoom + state.camera.target.y
-                - (screen_height as f32 / state.camera.zoom),
-            screen_width as f32 / state.camera.zoom,
-            screen_height as f32 / state.camera.zoom,
-        );
-
-        sync_image_textures(&mut image_textures, &state.things, &mut rl, &rl_thread);
+        renderer.sync_textures(&state.things, &mut rl, &rl_thread);
 
         {
             let mut drawing = rl.begin_drawing(&rl_thread);
-            {
-                let mut drawing_camera = drawing.begin_mode2D(state.camera);
-
-                drawing_camera.clear_background(state.background_color.0);
-
-                // Render from back to front. Each pass preserves insertion order within its layer
-                // and avoids allocating or sorting a render list every frame.
-                for layer in RENDER_LAYERS {
-                    for (thing_key, thing) in &state.things {
-                        if thing.kind.render_layer() != layer {
-                            continue;
-                        }
-
-                        let is_dragging_selected = state.mode == Mode::UsingTool(Tool::Move)
-                            && working_move.is_some()
-                            && state.selected_things.contains(&thing_key);
-                        if !is_dragging_selected
-                            && is_thing_in_camera_view(&camera_view_boundary, thing)
-                        {
-                            draw_thing(
-                                &mut drawing_camera,
-                                thing,
-                                image_textures.get(&thing_key).map(|(_, texture)| texture),
-                            );
-                        }
-                    }
-                }
-
-                // Debug and selection decoration are overlays and should not be covered by content.
-                if debugging && !ui.is_clean() {
-                    draw_bounding_boxes(&state.things, &mut drawing_camera, &font);
-                }
-                if working_move.is_none() {
-                    for selected_key in &state.selected_things {
-                        if let Some(thing) = state.things.get(*selected_key) {
-                            if let Some(bounds) = thing.bounding_box(&font) {
-                                drawing_camera.draw_rectangle_lines_ex(
-                                    bounds.rect(),
-                                    1.0,
-                                    Color::DARKRED,
-                                );
-                            }
-                        }
-                    }
-                }
-
-                if let Some(drag_box) = state.mouse_drag_box {
-                    drawing_camera.draw_rectangle_lines_ex(drag_box.rect(), 1.0, Color::TEAL);
-                }
-
-                // Draw move preview when dragging selected items
-                if state.mode == Mode::UsingTool(Tool::Move) {
-                    if let Some(working_move) = working_move {
-                        let move_diff = working_move.1 - working_move.0;
-
-                        // Keep the same back-to-front ordering in the move preview.
-                        for layer in RENDER_LAYERS {
-                            for selected_key in &state.selected_things {
-                                if let Some(thing) = state.things.get(*selected_key) {
-                                    if thing.kind.render_layer() == layer {
-                                        draw_thing_at_offset(
-                                            &mut drawing_camera,
-                                            thing,
-                                            move_diff,
-                                            image_textures
-                                                .get(selected_key)
-                                                .map(|(_, texture)| texture),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-
-                        // Draw bounding boxes for the preview
-                        for selected_key in &state.selected_things {
-                            if let Some(thing) = state.things.get(*selected_key) {
-                                if let Some(mut bbox) = thing.bounding_box(&font) {
-                                    // Offset the bounding box to show preview position
-                                    bbox.min.x += move_diff.x;
-                                    bbox.min.y += move_diff.y;
-                                    bbox.max.x += move_diff.x;
-                                    bbox.max.y += move_diff.y;
-                                    drawing_camera.draw_rectangle_lines_ex(
-                                        bbox.rect(),
-                                        1.0,
-                                        Color::LIME,
-                                    );
-                                }
-                            }
-                        }
-                    }
-
-                    if working_move.is_none() {
-                        if let Some(bounds) = resizable_selection_bounds(&state, &font) {
-                            drawing_camera.draw_rectangle_rec(
-                                resize_handle(bounds, state.camera.zoom),
-                                Color::DARKRED,
-                            );
-                        }
-                    }
-                }
-
-                // TODO: Do we want to treat the working_stroke as a special case to draw?
-                draw_stroke(
-                    &mut drawing_camera,
-                    &working_stroke,
-                    working_stroke.brush_size,
-                );
-
-                // Draw "world space" GUI elements for the current mode
-                if state.mode == Mode::UsingTool(Tool::Brush)
-                    && (!over_ui || canvas_left_was_down)
-                    && color_picker_info.is_none()
-                {
-                    draw_brush_marker(&mut drawing_camera, mouse_drawing_pos, &brush);
-                }
-
-                if state.mode == Mode::UsingTool(Tool::Text) && !over_ui {
-                    drawing_camera.draw_text(
-                        "Your text here",
-                        mouse_drawing_pos.x as i32,
-                        mouse_drawing_pos.y as i32,
-                        state.text_size.0 as i32,
-                        state.text_color.0,
-                    );
-                }
-
-                if let Some(working_text) = &working_text {
-                    if let Some(pos) = working_text.position {
-                        drawing_camera.draw_text(
-                            &working_text.content,
-                            pos.x as i32,
-                            pos.y as i32,
-                            state.text_size.0 as i32,
-                            state.text_color.0,
-                        );
-                    }
-                }
-
-                if debugging && !ui.is_clean() {
-                    debug_draw_center_crosshair(
-                        &mut drawing_camera,
-                        &state,
-                        screen_width,
-                        screen_height,
-                    );
-                }
-            }
+            renderer.draw(
+                &mut drawing,
+                &font,
+                &state,
+                &canvas,
+                &brush,
+                CanvasView {
+                    position: mouse_drawing_pos,
+                    show_brush: (!over_ui || canvas.pointer_down()) && color_picker_info.is_none(),
+                    show_text: !over_ui,
+                    debugging: debugging && !ui.is_clean(),
+                },
+            );
 
             let layout = ui.layout(screen_width, screen_height, &state, &brush);
             ui.draw(
@@ -881,7 +543,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             if !did_simulate || !picker_owned {
                 drawing.gui_lock();
             }
-            if let Mode::PickingBackgroundColor(picker) = state.mode {
+            if let Some(picker) = background_picker {
                 state.background_color.0 = draw_color_picker(
                     &mut drawing,
                     &ui_font,
@@ -898,10 +560,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         "Text color",
                         state.text_color.0,
                     );
-                    if let Some(ref mut text) = working_text {
-                        text.color = state.text_color;
-                    }
-                } else if state.mode == Mode::UsingTool(Tool::Brush) && !is_drawing {
+                } else if state.mode == Mode::UsingTool(Tool::Brush) && canvas.stroke().is_none() {
                     state.foreground_color.0 = draw_color_picker(
                         &mut drawing,
                         &ui_font,
@@ -971,103 +630,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     }
 }
 
-const RESIZE_HANDLE_SCREEN_SIZE: f32 = 14.0;
-
-struct WorkingResize {
-    anchor: Vector2,
-    diagonal: Vector2,
-    changes: Vec<ResizeChange>,
-}
-
-fn resizable_selection_bounds(state: &State, font: &WeakFont) -> Option<BoundingBox2D> {
-    state
-        .selected_things
-        .iter()
-        .filter_map(|key| state.things.get(*key))
-        .filter(|thing| matches!(thing.kind, Renderable::Text(_) | Renderable::Image(_)))
-        .filter_map(|thing| thing.bounding_box(font))
-        .fold(None::<BoundingBox2D>, |combined, bounds| {
-            Some(match combined {
-                None => bounds,
-                Some(combined) => BoundingBox2D {
-                    min: rvec2(
-                        combined.min.x.min(bounds.min.x),
-                        combined.min.y.min(bounds.min.y),
-                    ),
-                    max: rvec2(
-                        combined.max.x.max(bounds.max.x),
-                        combined.max.y.max(bounds.max.y),
-                    ),
-                },
-            })
-        })
-}
-
-fn resize_handle(bounds: BoundingBox2D, zoom: f32) -> Rectangle {
-    let size = RESIZE_HANDLE_SCREEN_SIZE / zoom;
-    rrect(
-        bounds.max.x - size / 2.0,
-        bounds.max.y - size / 2.0,
-        size,
-        size,
-    )
-}
-
-fn resize_scale(resize: &WorkingResize, mouse_position: Vector2) -> f32 {
-    let current_diagonal = mouse_position - resize.anchor;
-    let denominator = resize.diagonal.x.powi(2) + resize.diagonal.y.powi(2);
-    if denominator <= f32::EPSILON {
-        return 1.0;
-    }
-
-    ((current_diagonal.x * resize.diagonal.x + current_diagonal.y * resize.diagonal.y)
-        / denominator)
-        .max(0.05)
-}
-
-fn sync_image_textures(
-    textures: &mut HashMap<ThingKey, (usize, Texture2D)>,
-    things: &Things,
-    rl: &mut RaylibHandle,
-    thread: &RaylibThread,
-) {
-    textures.retain(|key, _| {
-        matches!(
-            things.get(*key).map(|thing| &thing.kind),
-            Some(Renderable::Image(_))
-        )
-    });
-
-    for (key, thing) in things {
-        let Renderable::Image(canvas_image) = &thing.kind else {
-            continue;
-        };
-        // SlotMap keys can be reused when a different drawing is loaded. The allocation identity
-        // lets us invalidate that key without hashing every embedded image on every frame.
-        let data_identity = canvas_image.png_data.as_ptr() as usize;
-        if textures
-            .get(&key)
-            .is_some_and(|(cached_identity, _)| *cached_identity == data_identity)
-        {
-            continue;
-        }
-
-        let image = match Image::load_image_from_mem(".png", &canvas_image.png_data) {
-            Ok(image) => image,
-            Err(err) => {
-                error!("Could not decode pasted image: {err}");
-                continue;
-            }
-        };
-        match rl.load_texture_from_image(thread, &image) {
-            Ok(texture) => {
-                textures.insert(key, (data_identity, texture));
-            }
-            Err(err) => error!("Could not upload pasted image to the GPU: {err}"),
-        }
-    }
-}
-
 fn apply_mouse_drag_to_camera(mouse_pos: Vector2, last_mouse_pos: Vector2, camera: &mut Camera2D) {
     // TODO(reece): Dragging and drawing can be done together at the moment, but it's very jaggy
     let mouse_diff = mouse_pos - last_mouse_pos;
@@ -1114,437 +676,6 @@ fn clamp_camera_zoom(camera: &mut Camera2D) {
 fn clamp_brush_size(brush: &mut Brush) {
     if brush.brush_size < 1.0 {
         brush.brush_size = 1.0;
-    }
-}
-
-fn is_thing_in_camera_view(camera_boundary: &Rectangle, thing: &Thing) -> bool {
-    match &thing.kind {
-        Renderable::Image(image) => camera_boundary.check_collision_recs(&image.rect),
-        Renderable::Text(text) => text.position.is_some_and(|position| {
-            let approximate_bounds = rrect(
-                position.x,
-                position.y,
-                (text.size.0 as usize * text.content.len()) as f32,
-                text.size.0 as f32,
-            );
-            camera_boundary.check_collision_recs(&approximate_bounds)
-        }),
-        Renderable::Stroke(stroke) => is_stroke_in_camera_view(camera_boundary, stroke),
-    }
-}
-
-fn is_stroke_in_camera_view(camera_boundary: &Rectangle, stroke: &Stroke) -> bool {
-    for point in &stroke.points {
-        if camera_boundary.check_collision_point_rec(point) {
-            return true;
-        }
-    }
-    return false;
-}
-
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
-pub(crate) struct Point {
-    pub x: f32,
-    pub y: f32,
-}
-
-impl From<&Point> for ffi::Vector2 {
-    fn from(val: &Point) -> Self {
-        ffi::Vector2 { x: val.x, y: val.y }
-    }
-}
-
-impl Display for Point {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let display_str = format!("{},{}", self.x, self.y);
-        f.write_str(&display_str)
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
-pub(crate) struct Stroke {
-    pub points: Vec<Point>,
-    pub color: Color,
-    pub brush_size: f32,
-    // TODO(reece): Could store the brush used in the stroke so we know the parameters of each
-    // stroke
-}
-
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
-pub enum Renderable {
-    Stroke(Stroke),
-    Text(Text),
-    Image(CanvasImage),
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum RenderLayer {
-    Image,
-    Text,
-    Stroke,
-}
-
-const RENDER_LAYERS: [RenderLayer; 3] =
-    [RenderLayer::Image, RenderLayer::Text, RenderLayer::Stroke];
-
-impl Renderable {
-    fn render_layer(&self) -> RenderLayer {
-        match self {
-            Self::Image(_) => RenderLayer::Image,
-            Self::Text(_) => RenderLayer::Text,
-            Self::Stroke(_) => RenderLayer::Stroke,
-        }
-    }
-}
-
-/// A pasted image is positioned and selected like every other renderable. The compressed PNG is
-/// embedded in the drawing so a save remains a single portable file; only the GPU texture is kept
-/// outside serialized state.
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
-pub(crate) struct CanvasImage {
-    pub rect: Rectangle,
-    #[serde(with = "base64_bytes")]
-    pub png_data: Vec<u8>,
-}
-
-mod base64_bytes {
-    use super::*;
-    use serde::de::Error as _;
-
-    pub fn serialize<S>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&BASE64.encode(bytes))
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let encoded = String::deserialize(deserializer)?;
-        BASE64.decode(encoded).map_err(D::Error::custom)
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
-pub(crate) struct Thing {
-    pub kind: Renderable,
-}
-
-#[derive(Debug, Copy, Clone)]
-pub struct BoundingBox2D {
-    // Looks like Raylib doesn't like negative widths or heights for rectangle
-    // drawing https://github.com/raysan5/raylib/issues/671, so we just keep track of the points
-    // that we can convert to a rectangle later
-    pub min: Vector2,
-    pub max: Vector2,
-}
-
-impl BoundingBox2D {
-    pub fn rect(&self) -> Rectangle {
-        let x = self.min.x.min(self.max.x);
-        let y = self.min.y.min(self.max.y);
-        let width = (self.min.x - self.max.x).abs();
-        let height = (self.min.y - self.max.y).abs();
-
-        Rectangle {
-            x,
-            y,
-            width,
-            height,
-        }
-    }
-}
-
-impl Thing {
-    pub fn bounding_box(&self, font: &raylib::text::WeakFont) -> Option<BoundingBox2D> {
-        match &self.kind {
-            Renderable::Stroke(stroke) => {
-                let (min_x, max_x, min_y, max_y) = stroke.points.iter().fold(
-                    (
-                        f32::INFINITY,
-                        f32::NEG_INFINITY,
-                        f32::INFINITY,
-                        f32::NEG_INFINITY,
-                    ),
-                    |(min_x, max_x, min_y, max_y), point| {
-                        (
-                            min_x.min(point.x),
-                            max_x.max(point.x),
-                            min_y.min(point.y),
-                            max_y.max(point.y),
-                        )
-                    },
-                );
-
-                return Some(BoundingBox2D {
-                    min: rvec2(min_x, min_y),
-                    max: rvec2(max_x, max_y),
-                });
-            }
-            Renderable::Text(text) => {
-                if let Some(position) = text.position {
-                    let c_text = std::ffi::CString::new(text.content.as_str()).unwrap();
-                    let ffi_font: &raylib::ffi::Font = font.as_ref();
-                    let text_dimensions = unsafe {
-                        raylib::ffi::MeasureTextEx(
-                            *ffi_font,
-                            c_text.as_ptr(),
-                            text.size.0 as f32,
-                            0.0,
-                        )
-                    };
-
-                    // Add a proportional buffer to the measured dimensions. Bounding box is too
-                    // small in longer strings otherwise.
-                    // This scales with the actual text size, not a fixed amount
-                    let width_buffer = text_dimensions.x * 0.25;
-
-                    return Some(BoundingBox2D {
-                        min: position,
-                        max: rvec2(
-                            position.x + text_dimensions.x + width_buffer,
-                            position.y + text_dimensions.y,
-                        ),
-                    });
-                }
-                None
-            }
-            Renderable::Image(image) => Some(BoundingBox2D {
-                min: rvec2(image.rect.x, image.rect.y),
-                max: rvec2(
-                    image.rect.x + image.rect.width,
-                    image.rect.y + image.rect.height,
-                ),
-            }),
-        }
-    }
-}
-
-impl Stroke {
-    pub fn new(color: Color, brush_size: f32) -> Self {
-        let default_num_of_points = 30;
-        Stroke {
-            points: Vec::with_capacity(default_num_of_points),
-            color,
-            brush_size,
-        }
-    }
-}
-
-// TODO: things and things_graveyard should have different key types probably
-new_key_type! { pub(crate) struct ThingKey; }
-pub(crate) type Things = SlotMap<ThingKey, Thing>;
-
-new_key_type! { pub(crate) struct TextKey; }
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
-pub(crate) enum ResizeGeometry {
-    Text { position: Vector2, size: TextSize },
-    Image { rect: Rectangle },
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
-pub(crate) struct ResizeChange {
-    pub key: ThingKey,
-    pub before: ResizeGeometry,
-    pub after: ResizeGeometry,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub(crate) enum Action {
-    AddThing(ThingKey),
-    RemoveThing(ThingKey),
-    MoveThings(Vec<ThingKey>, Vector2),
-    ResizeThings(Vec<ResizeChange>),
-}
-
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
-pub(crate) struct Text {
-    pub content: String,
-    pub position: Option<Vector2>,
-    #[serde(default)]
-    pub size: TextSize,
-    #[serde(default)]
-    pub color: TextColor,
-    // TODO: Add support for different fonts per text
-}
-
-type CameraZoomPercentageDiff = i32;
-type DiffPerSecond = i32;
-
-#[derive(Debug, PartialEq, Eq, Hash)]
-pub(crate) enum HoldCommand {
-    CameraZoom(CameraZoomPercentageDiff),
-    PanCameraHorizontal(DiffPerSecond),
-    PanCameraVertical(DiffPerSecond),
-    ChangeBrushSize(DiffPerSecond),
-    ChangeTextSize(DiffPerSecond),
-    SpawnBrushStrokes,
-}
-
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub(crate) enum PressCommand {
-    Undo,
-    Redo,
-    UseTextTool,
-    ToggleDebugging,
-    Save,
-    SaveAs,
-    Load,
-    ChangeBrushType(BrushType),
-    PickBackgroundColor,
-    ToggleKeymapWindow,
-    UseColorPicker,
-    ToggleRecording,
-    LoadAndPlayRecordedInputs,
-    UseSelectionPicker,
-    RecordLocation,
-}
-
-type KeyboardKeyCombo = Vec<KeyboardKey>;
-type PressKeyMappings = Vec<(KeyboardKeyCombo, PressCommand)>;
-type HoldKeyMappings = Vec<(KeyboardKey, HoldCommand)>;
-
-pub(crate) struct Keymap {
-    pub on_press: PressKeyMappings,
-    pub on_hold: HoldKeyMappings,
-}
-
-fn default_keymap() -> Keymap {
-    let on_press = PressKeyMappings::from([
-        (vec![KeyboardKey::KEY_M], PressCommand::ToggleDebugging),
-        (
-            vec![KeyboardKey::KEY_S, KeyboardKey::KEY_LEFT_CONTROL],
-            PressCommand::Save,
-        ),
-        (
-            vec![
-                KeyboardKey::KEY_S,
-                KeyboardKey::KEY_LEFT_CONTROL,
-                KeyboardKey::KEY_LEFT_ALT,
-            ],
-            PressCommand::SaveAs,
-        ),
-        (
-            vec![KeyboardKey::KEY_O, KeyboardKey::KEY_LEFT_CONTROL],
-            PressCommand::Load,
-        ),
-        (vec![KeyboardKey::KEY_Z], PressCommand::Undo),
-        (vec![KeyboardKey::KEY_R], PressCommand::Redo),
-        (
-            vec![KeyboardKey::KEY_E],
-            PressCommand::ChangeBrushType(BrushType::Deleting),
-        ),
-        (
-            vec![KeyboardKey::KEY_Q],
-            PressCommand::ChangeBrushType(BrushType::Drawing),
-        ),
-        (vec![KeyboardKey::KEY_T], PressCommand::UseTextTool),
-        (vec![KeyboardKey::KEY_B], PressCommand::PickBackgroundColor),
-        (
-            vec![KeyboardKey::KEY_SLASH],
-            PressCommand::ToggleKeymapWindow,
-        ),
-        (vec![KeyboardKey::KEY_C], PressCommand::UseColorPicker),
-        (vec![KeyboardKey::KEY_V], PressCommand::ToggleRecording),
-        (
-            vec![KeyboardKey::KEY_APOSTROPHE],
-            PressCommand::LoadAndPlayRecordedInputs,
-        ),
-        (vec![KeyboardKey::KEY_G], PressCommand::UseSelectionPicker),
-        (vec![KeyboardKey::KEY_U], PressCommand::RecordLocation),
-    ]);
-    let on_hold = HoldKeyMappings::from([
-        (KeyboardKey::KEY_A, HoldCommand::PanCameraHorizontal(-250)),
-        (KeyboardKey::KEY_D, HoldCommand::PanCameraHorizontal(250)),
-        (KeyboardKey::KEY_S, HoldCommand::PanCameraVertical(250)),
-        (KeyboardKey::KEY_W, HoldCommand::PanCameraVertical(-250)),
-        (KeyboardKey::KEY_L, HoldCommand::CameraZoom(-5)),
-        (KeyboardKey::KEY_K, HoldCommand::CameraZoom(5)),
-        (
-            KeyboardKey::KEY_LEFT_BRACKET,
-            HoldCommand::ChangeBrushSize(-50),
-        ),
-        (
-            KeyboardKey::KEY_RIGHT_BRACKET,
-            HoldCommand::ChangeBrushSize(50),
-        ),
-        (
-            KeyboardKey::KEY_LEFT_BRACKET,
-            HoldCommand::ChangeTextSize(-50),
-        ),
-        (
-            KeyboardKey::KEY_RIGHT_BRACKET,
-            HoldCommand::ChangeTextSize(50),
-        ),
-        (KeyboardKey::KEY_H, HoldCommand::SpawnBrushStrokes),
-    ]);
-
-    return Keymap { on_press, on_hold };
-}
-
-pub(crate) struct Brush {
-    pub brush_type: BrushType,
-    pub brush_size: f32,
-}
-
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub(crate) enum BrushType {
-    Drawing,
-    Deleting,
-}
-
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-pub(crate) enum Tool {
-    Brush,
-    Text,
-    ColorPicker,
-    Selection,
-    Move,
-}
-
-#[derive(Debug, PartialEq, Clone, Copy)]
-pub(crate) enum Mode {
-    UsingTool(Tool),
-    PickingBackgroundColor(GuiColorPickerInfo),
-    TypingText,
-}
-
-impl Default for Mode {
-    fn default() -> Self {
-        Self::UsingTool(Tool::Brush)
-    }
-}
-
-#[derive(Debug, PartialEq, Clone, Copy)]
-pub(crate) struct GuiColorPickerInfo {
-    pub bounds: Rectangle,
-}
-
-impl GuiColorPickerInfo {
-    pub(crate) fn new(position: Vector2, width: i32, height: i32) -> Self {
-        let mut picker = Self {
-            bounds: rrect(position.x - 50.0, position.y - 50.0, 100.0, 100.0),
-        };
-        picker.fit(width, height);
-        picker
-    }
-
-    fn fit(&mut self, width: i32, height: i32) {
-        let frame = self.frame();
-        self.bounds.x += frame
-            .x
-            .clamp(8.0, (width as f32 - frame.width - 8.0).max(8.0))
-            - frame.x;
-        self.bounds.y += frame
-            .y
-            .clamp(8.0, (height as f32 - frame.height - 8.0).max(8.0))
-            - frame.y;
-    }
-
-    pub(crate) fn frame(&self) -> Rectangle {
-        rrect(self.bounds.x - 12.0, self.bounds.y - 36.0, 156.0, 148.0)
     }
 }
 

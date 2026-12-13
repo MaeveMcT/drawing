@@ -66,7 +66,7 @@ mod tests {
     use raylib::color::Color;
 
     use crate::{
-        app::{Renderable, Stroke, Thing},
+        document::{Renderable, Stroke, Thing},
         test_snapshot::StateSnapshot,
     };
 

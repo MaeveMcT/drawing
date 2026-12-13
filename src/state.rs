@@ -5,10 +5,43 @@ use raylib::math::Vector2;
 use raylib::{camera::Camera2D, color::Color};
 use serde::{Deserialize, Serialize};
 
-use crate::app::{
-    Action, BoundingBox2D, Mode, Renderable, ResizeChange, ResizeGeometry, Thing, ThingKey, Things,
-    Tool,
+use crate::document::{
+    Action, BoundingBox2D, Renderable, ResizeChange, ResizeGeometry, TextColor, TextSize, Thing,
+    ThingKey, Things,
 };
+
+pub(crate) struct Brush {
+    pub brush_type: BrushType,
+    pub brush_size: f32,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+pub(crate) enum BrushType {
+    Drawing,
+    Deleting,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+pub(crate) enum Tool {
+    Brush,
+    Text,
+    ColorPicker,
+    Selection,
+    Move,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub(crate) enum Mode {
+    UsingTool(Tool),
+    PickingBackgroundColor,
+    TypingText,
+}
+
+impl Default for Mode {
+    fn default() -> Self {
+        Self::UsingTool(Tool::Brush)
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct BackgroundColor(pub Color);
@@ -23,15 +56,6 @@ impl Default for BackgroundColor {
 pub struct ForegroundColor(pub Color);
 
 impl Default for ForegroundColor {
-    fn default() -> Self {
-        Self(Color::BLACK)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-pub struct TextColor(pub Color);
-
-impl Default for TextColor {
     fn default() -> Self {
         Self(Color::BLACK)
     }
@@ -76,14 +100,6 @@ pub struct State {
     pub replay_text_input: Vec<u32>,
     #[serde(default)]
     pub locations: Vec<Vector2>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-pub struct TextSize(pub u32);
-impl Default for TextSize {
-    fn default() -> Self {
-        Self(50)
-    }
 }
 
 impl State {
@@ -358,10 +374,7 @@ struct Camera2DDef {
 mod tests {
     use raylib::prelude::Color;
 
-    use crate::{
-        app::{CanvasImage, Renderable, Stroke, Text, Thing},
-        state::{TextColor, TextSize},
-    };
+    use crate::document::{CanvasImage, Renderable, Stroke, Text, TextColor, TextSize, Thing};
 
     use super::State;
 
@@ -375,7 +388,7 @@ mod tests {
         };
 
         let stroke = Thing {
-            kind: crate::app::Renderable::Stroke(stroke),
+            kind: Renderable::Stroke(stroke),
         };
         let text = Text {
             content: "Stuff".to_string(),
@@ -385,7 +398,7 @@ mod tests {
         };
 
         let text = Thing {
-            kind: crate::app::Renderable::Text(text),
+            kind: Renderable::Text(text),
         };
         state.add_thing_with_undo(stroke);
         assert_eq!(state.things.len(), 1);
@@ -424,7 +437,7 @@ mod tests {
         };
 
         let stroke = Thing {
-            kind: crate::app::Renderable::Stroke(stroke),
+            kind: Renderable::Stroke(stroke),
         };
         state.add_thing_with_undo(stroke);
         assert_eq!(state.things.len(), 1);
@@ -496,7 +509,7 @@ mod tests {
         };
 
         let text = Thing {
-            kind: crate::app::Renderable::Text(text),
+            kind: Renderable::Text(text),
         };
         state.add_thing_with_undo(text);
         assert_eq!(state.things.len(), 1);

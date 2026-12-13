@@ -1,11 +1,18 @@
-use crate::app::{Brush, Renderable, Stroke, Thing, Things};
-use raylib::color::Color;
-use raylib::drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2D};
-use raylib::math::{rrect, rvec2, Vector2};
-use raylib::text::WeakFont;
-use raylib::texture::Texture2D;
+use std::collections::HashMap;
 
-pub fn draw_stroke(drawing: &mut RaylibMode2D<RaylibDrawHandle>, stroke: &Stroke, brush_size: f32) {
+use crate::canvas::{selection_handle, Canvas};
+use crate::document::{Renderable, Stroke, Text, Thing, ThingKey, Things};
+use crate::gui::debug_draw_center_crosshair;
+use crate::state::{Brush, Mode, State, Tool};
+use log::error;
+use raylib::color::Color;
+use raylib::drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2D, RaylibMode2DExt};
+use raylib::math::{rrect, rvec2, Rectangle, Vector2};
+use raylib::text::WeakFont;
+use raylib::texture::{Image, Texture2D};
+use raylib::{RaylibHandle, RaylibThread};
+
+fn draw_stroke(drawing: &mut RaylibMode2D<RaylibDrawHandle>, stroke: &Stroke, brush_size: f32) {
     if stroke.points.is_empty() {
         return;
     }
@@ -14,7 +21,7 @@ pub fn draw_stroke(drawing: &mut RaylibMode2D<RaylibDrawHandle>, stroke: &Stroke
     drawing.draw_spline_basis(points, brush_size, stroke.color);
 }
 
-pub fn draw_stroke_at_offset(
+fn draw_stroke_at_offset(
     drawing: &mut RaylibMode2D<RaylibDrawHandle>,
     stroke: &Stroke,
     brush_size: f32,
@@ -32,7 +39,7 @@ pub fn draw_stroke_at_offset(
     drawing.draw_spline_basis(&points, brush_size, stroke.color);
 }
 
-pub fn draw_thing(
+fn draw_thing(
     drawing: &mut RaylibMode2D<RaylibDrawHandle>,
     thing: &Thing,
     image_texture: Option<&Texture2D>,
@@ -65,7 +72,7 @@ pub fn draw_thing(
     }
 }
 
-pub fn draw_thing_at_offset(
+fn draw_thing_at_offset(
     drawing: &mut RaylibMode2D<RaylibDrawHandle>,
     thing: &Thing,
     offset: Vector2,
@@ -108,7 +115,7 @@ pub fn draw_thing_at_offset(
     }
 }
 
-pub fn draw_brush_marker(
+fn draw_brush_marker(
     drawing: &mut RaylibMode2D<RaylibDrawHandle>,
     drawing_pos: Vector2,
     brush: &Brush,
@@ -122,13 +129,268 @@ pub fn draw_brush_marker(
     );
 }
 
-pub fn draw_bounding_boxes(
+fn draw_bounding_boxes(
     things: &Things,
     drawing_camera: &mut RaylibMode2D<'_, RaylibDrawHandle<'_>>,
     font: &WeakFont,
 ) {
     for (_, thing) in things {
-        let bounding_box = thing.bounding_box(font).unwrap();
+        let bounding_box = thing
+            .bounding_box(&|text| measure_canvas_text(font, text))
+            .unwrap();
         drawing_camera.draw_rectangle_lines_ex(bounding_box.rect(), 1.0, Color::PURPLE);
     }
+}
+
+pub(crate) fn measure_canvas_text(font: &WeakFont, text: &Text) -> Vector2 {
+    let content = std::ffi::CString::new(text.content.as_str()).unwrap();
+    let size = unsafe {
+        raylib::ffi::MeasureTextEx(*font.as_ref(), content.as_ptr(), text.size.0 as f32, 0.0)
+    };
+    rvec2(size.x, size.y)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RenderLayer {
+    Image,
+    Text,
+    Stroke,
+}
+
+const RENDER_LAYERS: [RenderLayer; 3] =
+    [RenderLayer::Image, RenderLayer::Text, RenderLayer::Stroke];
+
+impl Renderable {
+    fn render_layer(&self) -> RenderLayer {
+        match self {
+            Self::Image(_) => RenderLayer::Image,
+            Self::Text(_) => RenderLayer::Text,
+            Self::Stroke(_) => RenderLayer::Stroke,
+        }
+    }
+}
+
+pub(crate) struct CanvasView {
+    pub position: Vector2,
+    pub show_brush: bool,
+    pub show_text: bool,
+    pub debugging: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct CanvasRenderer {
+    textures: HashMap<ThingKey, (usize, Texture2D)>,
+}
+
+impl CanvasRenderer {
+    pub(crate) fn draw(
+        &self,
+        drawing: &mut RaylibDrawHandle,
+        font: &WeakFont,
+        state: &State,
+        canvas: &Canvas,
+        brush: &Brush,
+        cursor: CanvasView,
+    ) {
+        let screen_width = drawing.get_screen_width();
+        let screen_height = drawing.get_screen_height();
+        let measure_text = |text: &Text| measure_canvas_text(font, text);
+        let move_offset = canvas.move_offset();
+        let camera_view_boundary = rrect(
+            state.camera.offset.x / state.camera.zoom + state.camera.target.x
+                - screen_width as f32 / state.camera.zoom,
+            state.camera.offset.y / state.camera.zoom + state.camera.target.y
+                - (screen_height as f32 / state.camera.zoom),
+            screen_width as f32 / state.camera.zoom,
+            screen_height as f32 / state.camera.zoom,
+        );
+
+        let mut drawing_camera = drawing.begin_mode2D(state.camera);
+
+        drawing_camera.clear_background(state.background_color.0);
+
+        // Render from back to front. Each pass preserves insertion order within its layer
+        // and avoids allocating or sorting a render list every frame.
+        for layer in RENDER_LAYERS {
+            for (thing_key, thing) in &state.things {
+                if thing.kind.render_layer() != layer {
+                    continue;
+                }
+
+                let is_dragging_selected = state.mode == Mode::UsingTool(Tool::Move)
+                    && move_offset.is_some()
+                    && state.selected_things.contains(&thing_key);
+                if !is_dragging_selected && is_thing_in_camera_view(&camera_view_boundary, thing) {
+                    draw_thing(
+                        &mut drawing_camera,
+                        thing,
+                        self.textures.get(&thing_key).map(|(_, texture)| texture),
+                    );
+                }
+            }
+        }
+
+        // Debug and selection decoration are overlays and should not be covered by content.
+        if cursor.debugging {
+            draw_bounding_boxes(&state.things, &mut drawing_camera, font);
+        }
+        if move_offset.is_none() {
+            for selected_key in &state.selected_things {
+                if let Some(thing) = state.things.get(*selected_key) {
+                    if let Some(bounds) = thing.bounding_box(&measure_text) {
+                        drawing_camera.draw_rectangle_lines_ex(bounds.rect(), 1.0, Color::DARKRED);
+                    }
+                }
+            }
+        }
+
+        if let Some(drag_box) = state.mouse_drag_box {
+            drawing_camera.draw_rectangle_lines_ex(drag_box.rect(), 1.0, Color::TEAL);
+        }
+
+        // Draw move preview when dragging selected items
+        if state.mode == Mode::UsingTool(Tool::Move) {
+            if let Some(move_diff) = move_offset {
+                // Keep the same back-to-front ordering in the move preview.
+                for layer in RENDER_LAYERS {
+                    for selected_key in &state.selected_things {
+                        if let Some(thing) = state.things.get(*selected_key) {
+                            if thing.kind.render_layer() == layer {
+                                draw_thing_at_offset(
+                                    &mut drawing_camera,
+                                    thing,
+                                    move_diff,
+                                    self.textures.get(selected_key).map(|(_, texture)| texture),
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // Draw bounding boxes for the preview
+                for selected_key in &state.selected_things {
+                    if let Some(thing) = state.things.get(*selected_key) {
+                        if let Some(mut bbox) = thing.bounding_box(&measure_text) {
+                            // Offset the bounding box to show preview position
+                            bbox.min.x += move_diff.x;
+                            bbox.min.y += move_diff.y;
+                            bbox.max.x += move_diff.x;
+                            bbox.max.y += move_diff.y;
+                            drawing_camera.draw_rectangle_lines_ex(bbox.rect(), 1.0, Color::LIME);
+                        }
+                    }
+                }
+            }
+
+            if move_offset.is_none() {
+                if let Some((_, handle)) = selection_handle(state, &measure_text) {
+                    drawing_camera.draw_rectangle_rec(handle, Color::DARKRED);
+                }
+            }
+        }
+
+        if let Some(stroke) = canvas.stroke() {
+            draw_stroke(&mut drawing_camera, stroke, stroke.brush_size);
+        }
+
+        // Draw "world space" GUI elements for the current mode
+        if state.mode == Mode::UsingTool(Tool::Brush) && cursor.show_brush {
+            draw_brush_marker(&mut drawing_camera, cursor.position, brush);
+        }
+
+        if state.mode == Mode::UsingTool(Tool::Text) && cursor.show_text {
+            drawing_camera.draw_text(
+                "Your text here",
+                cursor.position.x as i32,
+                cursor.position.y as i32,
+                state.text_size.0 as i32,
+                state.text_color.0,
+            );
+        }
+
+        if let Some(working_text) = canvas.text() {
+            if let Some(pos) = working_text.position {
+                drawing_camera.draw_text(
+                    &working_text.content,
+                    pos.x as i32,
+                    pos.y as i32,
+                    state.text_size.0 as i32,
+                    state.text_color.0,
+                );
+            }
+        }
+
+        if cursor.debugging {
+            debug_draw_center_crosshair(&mut drawing_camera, state, screen_width, screen_height);
+        }
+    }
+
+    pub(crate) fn sync_textures(
+        &mut self,
+        things: &Things,
+        rl: &mut RaylibHandle,
+        thread: &RaylibThread,
+    ) {
+        self.textures.retain(|key, _| {
+            matches!(
+                things.get(*key).map(|thing| &thing.kind),
+                Some(Renderable::Image(_))
+            )
+        });
+
+        for (key, thing) in things {
+            let Renderable::Image(canvas_image) = &thing.kind else {
+                continue;
+            };
+            // SlotMap keys can be reused when a different drawing is loaded. The allocation identity
+            // lets us invalidate that key without hashing every embedded image on every frame.
+            let data_identity = canvas_image.png_data.as_ptr() as usize;
+            if self
+                .textures
+                .get(&key)
+                .is_some_and(|(cached_identity, _)| *cached_identity == data_identity)
+            {
+                continue;
+            }
+
+            let image = match Image::load_image_from_mem(".png", &canvas_image.png_data) {
+                Ok(image) => image,
+                Err(err) => {
+                    error!("Could not decode pasted image: {err}");
+                    continue;
+                }
+            };
+            match rl.load_texture_from_image(thread, &image) {
+                Ok(texture) => {
+                    self.textures.insert(key, (data_identity, texture));
+                }
+                Err(err) => error!("Could not upload pasted image to the GPU: {err}"),
+            }
+        }
+    }
+}
+
+fn is_thing_in_camera_view(camera_boundary: &Rectangle, thing: &Thing) -> bool {
+    match &thing.kind {
+        Renderable::Image(image) => camera_boundary.check_collision_recs(&image.rect),
+        Renderable::Text(text) => text.position.is_some_and(|position| {
+            let approximate_bounds = rrect(
+                position.x,
+                position.y,
+                (text.size.0 as usize * text.content.len()) as f32,
+                text.size.0 as f32,
+            );
+            camera_boundary.check_collision_recs(&approximate_bounds)
+        }),
+        Renderable::Stroke(stroke) => is_stroke_in_camera_view(camera_boundary, stroke),
+    }
+}
+
+fn is_stroke_in_camera_view(camera_boundary: &Rectangle, stroke: &Stroke) -> bool {
+    for point in &stroke.points {
+        if camera_boundary.check_collision_point_rec(point) {
+            return true;
+        }
+    }
+    return false;
 }

@@ -8,9 +8,9 @@ use raylib::{
 };
 
 use crate::{
-    app::{Brush, BrushType, Mode, PressCommand, Tool},
     gui::{surface, BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK},
-    state::State,
+    input::PressCommand,
+    state::{Brush, BrushType, Mode, State, Tool},
 };
 const LAYER: Color = Color::new(244, 244, 244, 255);
 const HOVER: Color = Color::new(232, 232, 232, 255);

@@ -10,16 +10,129 @@ use image::{DynamicImage, ImageFormat, RgbaImage};
 use log::{debug, error, info};
 use raylib::automation::{AutomationEvent, AutomationEventList};
 use raylib::color::Color;
-use raylib::math::rrect;
-use raylib::RaylibHandle;
+use raylib::{consts::KeyboardKey, RaylibHandle};
 
-use crate::app::{
-    Brush, CanvasImage, GuiColorPickerInfo, HoldCommand, Keymap, Mode, Point, PressCommand,
-    Renderable, Stroke, Text, Thing, Tool, RECORDING_OUTPUT_PATH,
-};
+use crate::canvas::Paste;
+use crate::document::{Point, Renderable, Stroke, Thing};
 use crate::persistence::{self, save, save_with_file_picker};
 use crate::replay::{load_replay, play_replay};
-use crate::state::{State, TextColor, TextSize};
+use crate::state::{Brush, BrushType, Mode, State, Tool};
+
+const RECORDING_OUTPUT_PATH: &str = "recording.rae";
+
+type CameraZoomPercentageDiff = i32;
+type DiffPerSecond = i32;
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) enum HoldCommand {
+    CameraZoom(CameraZoomPercentageDiff),
+    PanCameraHorizontal(DiffPerSecond),
+    PanCameraVertical(DiffPerSecond),
+    ChangeBrushSize(DiffPerSecond),
+    ChangeTextSize(DiffPerSecond),
+    SpawnBrushStrokes,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+pub(crate) enum PressCommand {
+    Undo,
+    Redo,
+    UseTextTool,
+    ToggleDebugging,
+    Save,
+    SaveAs,
+    Load,
+    ChangeBrushType(BrushType),
+    PickBackgroundColor,
+    ToggleKeymapWindow,
+    UseColorPicker,
+    ToggleRecording,
+    LoadAndPlayRecordedInputs,
+    UseSelectionPicker,
+    RecordLocation,
+}
+
+type KeyboardKeyCombo = Vec<KeyboardKey>;
+type PressKeyMappings = Vec<(KeyboardKeyCombo, PressCommand)>;
+type HoldKeyMappings = Vec<(KeyboardKey, HoldCommand)>;
+
+pub(crate) struct Keymap {
+    pub on_press: PressKeyMappings,
+    pub on_hold: HoldKeyMappings,
+}
+
+pub(crate) fn default_keymap() -> Keymap {
+    let on_press = PressKeyMappings::from([
+        (vec![KeyboardKey::KEY_M], PressCommand::ToggleDebugging),
+        (
+            vec![KeyboardKey::KEY_S, KeyboardKey::KEY_LEFT_CONTROL],
+            PressCommand::Save,
+        ),
+        (
+            vec![
+                KeyboardKey::KEY_S,
+                KeyboardKey::KEY_LEFT_CONTROL,
+                KeyboardKey::KEY_LEFT_ALT,
+            ],
+            PressCommand::SaveAs,
+        ),
+        (
+            vec![KeyboardKey::KEY_O, KeyboardKey::KEY_LEFT_CONTROL],
+            PressCommand::Load,
+        ),
+        (vec![KeyboardKey::KEY_Z], PressCommand::Undo),
+        (vec![KeyboardKey::KEY_R], PressCommand::Redo),
+        (
+            vec![KeyboardKey::KEY_E],
+            PressCommand::ChangeBrushType(BrushType::Deleting),
+        ),
+        (
+            vec![KeyboardKey::KEY_Q],
+            PressCommand::ChangeBrushType(BrushType::Drawing),
+        ),
+        (vec![KeyboardKey::KEY_T], PressCommand::UseTextTool),
+        (vec![KeyboardKey::KEY_B], PressCommand::PickBackgroundColor),
+        (
+            vec![KeyboardKey::KEY_SLASH],
+            PressCommand::ToggleKeymapWindow,
+        ),
+        (vec![KeyboardKey::KEY_C], PressCommand::UseColorPicker),
+        (vec![KeyboardKey::KEY_V], PressCommand::ToggleRecording),
+        (
+            vec![KeyboardKey::KEY_APOSTROPHE],
+            PressCommand::LoadAndPlayRecordedInputs,
+        ),
+        (vec![KeyboardKey::KEY_G], PressCommand::UseSelectionPicker),
+        (vec![KeyboardKey::KEY_U], PressCommand::RecordLocation),
+    ]);
+    let on_hold = HoldKeyMappings::from([
+        (KeyboardKey::KEY_A, HoldCommand::PanCameraHorizontal(-250)),
+        (KeyboardKey::KEY_D, HoldCommand::PanCameraHorizontal(250)),
+        (KeyboardKey::KEY_S, HoldCommand::PanCameraVertical(250)),
+        (KeyboardKey::KEY_W, HoldCommand::PanCameraVertical(-250)),
+        (KeyboardKey::KEY_L, HoldCommand::CameraZoom(-5)),
+        (KeyboardKey::KEY_K, HoldCommand::CameraZoom(5)),
+        (
+            KeyboardKey::KEY_LEFT_BRACKET,
+            HoldCommand::ChangeBrushSize(-50),
+        ),
+        (
+            KeyboardKey::KEY_RIGHT_BRACKET,
+            HoldCommand::ChangeBrushSize(50),
+        ),
+        (
+            KeyboardKey::KEY_LEFT_BRACKET,
+            HoldCommand::ChangeTextSize(-50),
+        ),
+        (
+            KeyboardKey::KEY_RIGHT_BRACKET,
+            HoldCommand::ChangeTextSize(50),
+        ),
+        (KeyboardKey::KEY_H, HoldCommand::SpawnBrushStrokes),
+    ]);
+
+    return Keymap { on_press, on_hold };
+}
 
 pub fn process_key_down_events(
     keymap: &Keymap,
@@ -70,7 +183,7 @@ pub fn process_key_down_events(
                         generated_stroke.points = generated_points;
 
                         let thing = Thing {
-                            kind: crate::app::Renderable::Stroke(generated_stroke),
+                            kind: Renderable::Stroke(generated_stroke),
                         };
                         state.add_thing_with_undo(thing);
                     }
@@ -190,11 +303,7 @@ pub(crate) fn execute_press_command(
             // TODO: Exit text mode without 'saving'
         }
         PickBackgroundColor => {
-            state.mode = Mode::PickingBackgroundColor(GuiColorPickerInfo::new(
-                state.mouse_pos,
-                rl.get_screen_width(),
-                rl.get_screen_height(),
-            ));
+            state.mode = Mode::PickingBackgroundColor;
         }
         UseColorPicker => {
             state.mode = Mode::UsingTool(Tool::ColorPicker);
@@ -345,87 +454,44 @@ pub fn set_clipboard_text_for_test(path: &Path) -> Result<TestClipboardGuard, St
     Ok(guard)
 }
 
-/// Paste clipboard text into the active text object, or create a text/image renderable at `position`.
-/// Images take precedence outside text-entry mode because some clipboard providers expose both.
-pub fn paste_clipboard(
-    state: &mut State,
-    position: raylib::math::Vector2,
-    working_text: Option<&mut Text>,
-) {
+pub(crate) fn read_clipboard(text_only: bool) -> Option<Paste> {
     let mut clipboard = match Clipboard::new() {
         Ok(clipboard) => clipboard,
         Err(err) => {
             error!("Could not open clipboard: {err}");
-            return;
+            return None;
         }
     };
 
-    if let Some(text) = working_text {
-        match clipboard.get_text() {
-            Ok(content) => text.content.push_str(&content),
-            Err(err) => debug!("Clipboard does not contain text: {err}"),
-        }
-        return;
-    }
+    if !text_only {
+        if let Ok(image) = clipboard.get_image() {
+            let width = image.width as u32;
+            let height = image.height as u32;
+            let Some(rgba) = RgbaImage::from_raw(width, height, image.bytes.into_owned()) else {
+                error!("Clipboard returned invalid RGBA image data");
+                return None;
+            };
+            let mut png_data = Vec::new();
+            if let Err(err) = DynamicImage::ImageRgba8(rgba)
+                .write_to(&mut Cursor::new(&mut png_data), ImageFormat::Png)
+            {
+                error!("Could not encode clipboard image: {err}");
+                return None;
+            }
 
-    if let Ok(image) = clipboard.get_image() {
-        let width = image.width as u32;
-        let height = image.height as u32;
-        let Some(rgba) = RgbaImage::from_raw(width, height, image.bytes.into_owned()) else {
-            error!("Clipboard returned invalid RGBA image data");
-            return;
-        };
-        let mut png_data = Vec::new();
-        if let Err(err) = DynamicImage::ImageRgba8(rgba)
-            .write_to(&mut Cursor::new(&mut png_data), ImageFormat::Png)
-        {
-            error!("Could not encode clipboard image: {err}");
-            return;
-        }
-
-        state.add_thing_with_undo(Thing {
-            kind: Renderable::Image(CanvasImage {
-                rect: rrect(position.x, position.y, width as i32, height as i32),
+            return Some(Paste::Image {
+                width,
+                height,
                 png_data,
-            }),
-        });
-        return;
+            });
+        }
     }
 
     match clipboard.get_text() {
-        Ok(content) if !content.is_empty() => state.add_thing_with_undo(Thing {
-            kind: Renderable::Text(Text {
-                content,
-                position: Some(position),
-                size: state.text_size,
-                color: state.text_color,
-            }),
-        }),
-        Ok(_) => {}
-        Err(err) => debug!("Clipboard does not contain text or an image: {err}"),
-    }
-}
-
-pub fn append_input_to_working_text(
-    ch: u32,
-    working_text: &mut Option<Text>,
-    text_size: TextSize,
-    text_color: TextColor,
-) {
-    if working_text.is_none() {
-        let _ = working_text.insert(Text {
-            content: "".to_string(),
-            position: None,
-            size: text_size,
-            color: text_color,
-        });
-    }
-
-    let ch = char::from_u32(ch);
-    match ch {
-        Some(c) => working_text.as_mut().unwrap().content.push(c), // Was a safe
-        // unwrap at the time
-        None => (), // TODO: FIXME: Some sort of logging/let the user know for
-                    // unrepresentable character?
+        Ok(content) => Some(Paste::Text(content)),
+        Err(err) => {
+            debug!("Could not read clipboard text: {err}");
+            None
+        }
     }
 }

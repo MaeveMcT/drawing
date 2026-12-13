@@ -4,6 +4,8 @@ use app::TestSettings;
 use clap::{Parser, Subcommand};
 
 mod app;
+mod canvas;
+mod document;
 mod gui;
 mod input;
 mod persistence;

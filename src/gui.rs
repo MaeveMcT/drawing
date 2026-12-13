@@ -9,7 +9,7 @@ use raylib::{
     RaylibHandle,
 };
 
-use crate::{app::GuiColorPickerInfo, state::State};
+use crate::{document::Renderable, state::State};
 
 pub(crate) const SURFACE: Color = Color::WHITE;
 pub(crate) const TEXT: Color = Color::new(22, 22, 22, 255);
@@ -84,7 +84,7 @@ pub fn debug_draw_info(
     let number_of_strokes = state
         .things
         .values()
-        .filter(|thing| matches!(thing.kind, crate::app::Renderable::Stroke(_)))
+        .filter(|thing| matches!(thing.kind, Renderable::Stroke(_)))
         .count();
     let bounds = rrect(16, drawing.get_screen_height() - 88, 240, 72);
     surface(drawing, bounds);
@@ -169,4 +169,35 @@ pub fn draw_color_dropper_icon(
         0.0,
         Color::WHITE,
     );
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub(crate) struct GuiColorPickerInfo {
+    pub bounds: Rectangle,
+}
+
+impl GuiColorPickerInfo {
+    pub(crate) fn new(position: Vector2, width: i32, height: i32) -> Self {
+        let mut picker = Self {
+            bounds: rrect(position.x - 50.0, position.y - 50.0, 100.0, 100.0),
+        };
+        picker.fit(width, height);
+        picker
+    }
+
+    pub(crate) fn fit(&mut self, width: i32, height: i32) {
+        let frame = self.frame();
+        self.bounds.x += frame
+            .x
+            .clamp(8.0, (width as f32 - frame.width - 8.0).max(8.0))
+            - frame.x;
+        self.bounds.y += frame
+            .y
+            .clamp(8.0, (height as f32 - frame.height - 8.0).max(8.0))
+            - frame.y;
+    }
+
+    pub(crate) fn frame(&self) -> Rectangle {
+        rrect(self.bounds.x - 12.0, self.bounds.y - 36.0, 156.0, 148.0)
+    }
 }

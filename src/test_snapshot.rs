@@ -7,8 +7,8 @@ use raylib::{
 use serde::Serialize;
 
 use crate::{
-    app::{CanvasImage, Point, Renderable, Stroke, Text},
-    state::{State, TextColor, TextSize},
+    document::{CanvasImage, Point, Renderable, Stroke, Text, TextColor, TextSize},
+    state::State,
 };
 
 /// The observable drawing state used by replay tests.
