@@ -31,11 +31,8 @@ Keys cannot be rebound yet until an interface is built for that.
   precision, brush sizes, hit testing, selection handles, culling, and rendering at the new limits.
 
 #### Text Tool
-- Delete mode will only delete brush strokes at this time. Text cannot be removed.
-- Text font cannot be changed.
-- Text size cannot be changed.
-- Text colour cannot be changed.
-- Backspace cannot be held down to remove characters. Backspace must be pressed multiple times if needed.
+- The eraser only removes brush strokes.
+- Canvas text uses the Raylib default font. You can change size and color before committing text, but you cannot edit existing text.
 
 ### Save file
 There is no stable save versioning at the moment. Save files can and will break with changes to the program until a stable save versioning system is implemented.
@@ -89,14 +86,16 @@ Two types of key inputs:
 | Ctrl + Mouse wheel | Change text size in text or typing mode|
 
 ### Text Tool
-With the Text Tool selected, hover the mouse where you want the text to begin and start to type. Press ENTER to finish.  
-Press BACKSPACE to remove characters.
+Select the text tool, click where the text should begin, and type. Use the dock’s color swatch and size controls to adjust the draft. Press **Enter** to commit it or hold **Backspace** to remove characters.
 
-### Dependencies
-TODO
+### Build and run
 
-### Build
-TODO
+Install a Rust toolchain, CMake, and a C toolchain with Clang/libclang for the native Raylib build. From the repository root:
+
+```sh
+cargo build --locked
+cargo run --locked
+```
 
 ### Testing
 
