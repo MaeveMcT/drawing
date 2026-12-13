@@ -12,7 +12,6 @@ use raylib::{
     automation::AutomationEvent,
     prelude::{Vector2, *},
 };
-use slotmap::SlotMap;
 use std::{
     cmp,
     collections::HashMap,
@@ -108,31 +107,10 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     };
 
     let mut state = State {
-        things: SlotMap::with_key(),
-        undo_actions: Vec::new(),
-        redo_actions: Vec::new(),
-        things_graveyard: SlotMap::with_key(),
-        output_path: None,
         camera,
-        background_color: Default::default(),
-        foreground_color: Default::default(),
-        mode: Mode::UsingTool(Tool::Brush),
-        mouse_pos: rvec2(0, 0),
-        text_size: TextSize(50),
-        text_color: Default::default(),
-        is_recording_inputs: false,
-        is_playing_inputs: false,
-        current_play_frame: 0,
-        play_frame_counter: 0,
-        selected_things: vec![],
-        mouse_drag_box: None,
-        replay_text_input: vec![],
-        locations: Vec::new(),
+        locations: vec![rvec2(500, 500), rvec2(1500, 500), rvec2(3500, 500)],
+        ..State::default()
     };
-
-    state.locations.push(rvec2(500, 500));
-    state.locations.push(rvec2(1500, 500));
-    state.locations.push(rvec2(3500, 500));
 
     let mut ui = WhiteboardUi::default();
 

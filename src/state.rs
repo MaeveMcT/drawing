@@ -4,6 +4,7 @@ use raylib::check_collision_circles;
 use raylib::math::Vector2;
 use raylib::{camera::Camera2D, color::Color};
 use serde::{Deserialize, Serialize};
+use slotmap::SecondaryMap;
 
 use crate::document::{
     Action, BoundingBox2D, Renderable, ResizeChange, ResizeGeometry, TextColor, TextSize, Thing,
@@ -67,6 +68,8 @@ pub struct State {
     pub undo_actions: Vec<Action>,
     pub redo_actions: Vec<Action>,
     pub things_graveyard: Things,
+    #[serde(default, skip_serializing_if = "SecondaryMap::is_empty")]
+    pub(crate) removed_thing_keys: SecondaryMap<ThingKey, ThingKey>,
     pub output_path: Option<PathBuf>,
     #[serde(with = "Camera2DDef")]
     #[serde(default)]
@@ -112,16 +115,11 @@ impl State {
         self.things.insert(thing)
     }
 
-    pub fn remove_thing(&mut self, key: ThingKey) -> Option<ThingKey> {
-        if let Some(thing) = self.things.remove(key) {
-            return Some(self.add_thing_to_graveyard(thing));
-        }
-        dbg!(
-            "Tried to remove thing with key {} but it was already gone",
-            key
-        );
-
-        None
+    fn remove_thing(&mut self, key: ThingKey) -> Option<ThingKey> {
+        let thing = self.things.remove(key)?;
+        let removed_key = self.things_graveyard.insert(thing);
+        self.removed_thing_keys.insert(removed_key, key);
+        Some(removed_key)
     }
 
     pub fn move_things_with_undo(&mut self, thing_keys: &[ThingKey], move_diff: Vector2) {
@@ -231,20 +229,23 @@ impl State {
         }
     }
 
-    pub fn add_thing_to_graveyard(&mut self, thing: Thing) -> ThingKey {
-        self.things_graveyard.insert(thing)
-    }
-
-    pub fn restore_thing(&mut self, key: ThingKey) -> Option<ThingKey> {
-        if let Some(thing) = self.things_graveyard.remove(key) {
-            return Some(self.add_thing(thing));
+    fn restore_thing(&mut self, removed_key: ThingKey) -> Option<ThingKey> {
+        let thing = self.things_graveyard.remove(removed_key)?;
+        let restored_key = self.things.insert(thing);
+        if let Some(previous_key) = self.removed_thing_keys.remove(removed_key) {
+            for action in &mut self.undo_actions {
+                retarget_live_key(action, HistoryStack::Undo, previous_key, restored_key);
+            }
+            for action in &mut self.redo_actions {
+                retarget_live_key(action, HistoryStack::Redo, previous_key, restored_key);
+            }
+            for key in &mut self.selected_things {
+                if *key == previous_key {
+                    *key = restored_key;
+                }
+            }
         }
-        dbg!(
-            "Tried to restore thing with key {} but it couldn't find it",
-            key
-        );
-
-        None
+        Some(restored_key)
     }
 
     pub fn undo(&mut self) {
@@ -357,6 +358,35 @@ impl State {
 
     pub fn using_text_tool_or_typing(&self) -> bool {
         return self.mode == Mode::UsingTool(Tool::Text) || self.mode == Mode::TypingText;
+    }
+}
+
+enum HistoryStack {
+    Undo,
+    Redo,
+}
+
+fn retarget_live_key(
+    action: &mut Action,
+    stack: HistoryStack,
+    previous: ThingKey,
+    restored: ThingKey,
+) {
+    let retarget = |key: &mut ThingKey| {
+        if *key == previous {
+            *key = restored;
+        }
+    };
+    match (action, stack) {
+        (Action::AddThing(key), HistoryStack::Undo)
+        | (Action::RemoveThing(key), HistoryStack::Redo) => retarget(key),
+        (Action::MoveThings(keys, _), _) => keys.iter_mut().for_each(retarget),
+        (Action::ResizeThings(changes), _) => {
+            for change in changes {
+                retarget(&mut change.key);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -496,6 +526,36 @@ mod tests {
             panic!("expected image")
         };
         assert_eq!(image.rect, raylib::math::rrect(60, 80, 200, 100));
+    }
+
+    #[test]
+    fn redo_resize_targets_text_restored_by_redo_add() {
+        use raylib::math::rvec2;
+
+        let mut state = State::default();
+        state.add_thing_with_undo(Thing {
+            kind: Renderable::Text(Text {
+                content: "text".into(),
+                position: Some(rvec2(10, 20)),
+                size: TextSize(20),
+                color: TextColor::default(),
+            }),
+        });
+        let key = state.things.keys().next().unwrap();
+        let mut changes = state.capture_resize_changes(&[key]);
+        state.preview_resize(&mut changes, rvec2(0, 0), 2.0);
+        state.commit_resize_with_undo(changes);
+        state.undo();
+        state.undo();
+        assert!(state.things.is_empty());
+
+        state.redo();
+        state.redo();
+        let Renderable::Text(text) = &state.things.values().next().unwrap().kind else {
+            panic!("expected restored text");
+        };
+        assert_eq!(text.position, Some(rvec2(20, 40)));
+        assert_eq!(text.size, TextSize(40));
     }
 
     #[test]
