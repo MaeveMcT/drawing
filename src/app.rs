@@ -1,10 +1,11 @@
 use crate::gui::{
-    debug_draw_center_crosshair, draw_color_dropper_icon, draw_color_dropper_preview, draw_info_ui,
-    draw_keymap, is_clicking_gui,
+    debug_draw_center_crosshair, draw_color_dropper_icon, draw_color_dropper_preview,
+    draw_color_picker, style_widgets, surface, SECONDARY, TEXT,
 };
 use crate::replay::{
     debug_replay_after_frame, load_replay, play_replay, replay_inputs, ReplayDebugger,
 };
+use crate::whiteboard_ui::{Layout, UiAction, WhiteboardUi};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use log::{debug, error};
 use raylib::{
@@ -23,8 +24,8 @@ use std::{
 };
 
 use crate::input::{
-    get_char_pressed, is_mouse_button_down, is_mouse_button_pressed, paste_clipboard,
-    process_key_down_events, process_key_pressed_events, was_mouse_button_released,
+    execute_press_command, get_char_pressed, paste_clipboard, process_key_down_events,
+    process_key_pressed_events,
 };
 use crate::render::{
     draw_bounding_boxes, draw_brush_marker, draw_stroke, draw_thing, draw_thing_at_offset,
@@ -53,8 +54,20 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let (mut rl, rl_thread) = raylib::init()
         .size(screen_width, screen_height)
         .resizable()
-        .title("Window")
+        .title("Draw app")
         .build();
+    rl.set_window_min_size(480, 360);
+    rl.set_exit_key(None);
+    let ui_font = rl
+        .load_font_from_memory(
+            &rl_thread,
+            ".ttf",
+            include_bytes!("../assets/ibm-plex-sans-regular.ttf"),
+            28,
+            None,
+        )
+        .expect("Could not load IBM Plex Sans");
+    style_widgets(&mut rl, &ui_font);
 
     let mut replay_debugger = test_options
         .as_ref()
@@ -92,9 +105,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         zoom: 1.0,
     };
 
-    let outline_color = Color::BLACK; // TODO: Using black as a stand in until we do something that
-                                      // reacts to the background color
-
     let initial_brush_size = 10.0;
 
     let mut brush = Brush {
@@ -129,9 +139,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     state.locations.push(rvec2(1500, 500));
     state.locations.push(rvec2(3500, 500));
 
-    let show_location_gui = true;
-    let mut location_list_view_focus = 0;
-    let mut location_selected_location_index = -1;
+    let mut ui = WhiteboardUi::default();
 
     if let Some(replay_path) = replay_path {
         if let Some(()) = load_replay(
@@ -162,8 +170,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
 
     let font = rl.get_font_default();
 
-    let ui_font_size = 20.0; // TODO: Make user configurable
-
     let mut time_since_last_text_deletion = Duration::ZERO;
     let delay_between_text_deletions = Duration::from_millis(100); // TODO: Make user configurable
 
@@ -174,16 +180,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         .collect();
     let mut paste_was_processed = false;
 
-    let mut mouse_buttons_pressed_this_frame = HashMap::from([
-        (MouseButton::MOUSE_BUTTON_LEFT, false),
-        (MouseButton::MOUSE_BUTTON_RIGHT, false),
-        (MouseButton::MOUSE_BUTTON_MIDDLE, false),
-    ]);
-    let mut mouse_buttons_pressed_last_frame = HashMap::from([
-        (MouseButton::MOUSE_BUTTON_LEFT, false),
-        (MouseButton::MOUSE_BUTTON_RIGHT, false),
-        (MouseButton::MOUSE_BUTTON_MIDDLE, false),
-    ]);
+    let mut canvas_left_was_down = false;
+    let mut left_was_down = false;
+    let mut middle_gesture = CanvasGesture::default();
+    let mut right_gesture = CanvasGesture::default();
+    let mut overlay_keys = OverlayKeys::default();
     while !rl.window_should_close() {
         let delta_time = rl.get_frame_time();
         let current_fps = rl.get_fps();
@@ -226,60 +227,93 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         let simulated_mouse_pos = replay_mouse_pos.unwrap_or(live_mouse_pos);
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
 
-        let keymap_panel_padding_percent = 0.10;
-        let keymap_panel_padding_x = screen_width as f32 * keymap_panel_padding_percent;
-        let keymap_panel_padding_y = screen_height as f32 * keymap_panel_padding_percent;
-        let keymap_panel_bounds = rrect(
-            keymap_panel_padding_x,
-            keymap_panel_padding_y,
-            screen_width as f32 - (keymap_panel_padding_x * 2.0),
-            screen_height as f32 - (keymap_panel_padding_y * 2.0),
-        );
+        let layout = ui.layout(screen_width, screen_height, &state, &brush);
+        let over_ui = layout.contains(simulated_mouse_pos);
+        let mut picker_owned = false;
 
-        // NOTE: Make sure any icons we don't want interfering with this color have a transparent
-        // pixel at the mouse pos (or draw it away from the mouse pos a bit)
-        let pixel_color_at_mouse_pos = rl.load_image_from_screen(&rl_thread).get_color(
-            simulated_mouse_pos.x.clamp(0.0, (screen_width - 1) as f32) as i32,
-            simulated_mouse_pos.y.clamp(0.0, (screen_height - 1) as f32) as i32,
-        );
+        let pixel_color_at_mouse_pos =
+            if state.mode == Mode::UsingTool(Tool::ColorPicker) && !over_ui {
+                rl.load_image_from_screen(&rl_thread).get_color(
+                    simulated_mouse_pos.x.clamp(0.0, (screen_width - 1) as f32) as i32,
+                    simulated_mouse_pos.y.clamp(0.0, (screen_height - 1) as f32) as i32,
+                )
+            } else {
+                state.foreground_color.0
+            };
 
         if did_simulate {
             time_since_last_text_deletion += Duration::from_secs_f32(delta_time);
             state.mouse_pos = simulated_mouse_pos;
 
             let mut color_picker_closed_this_frame = false;
+            let picker_is_open = color_picker_info.is_some()
+                || matches!(state.mode, Mode::PickingBackgroundColor(_));
+            let left_down = rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT);
+            let left_pressed = left_down && !left_was_down;
+            left_was_down = left_down;
+            let pointer = ui.pointer(&layout, simulated_mouse_pos, left_down, picker_is_open);
+            picker_owned = pointer.picker_owned;
+            let canvas_left_down = pointer.canvas_down;
+            let canvas_left_released = canvas_left_was_down && !canvas_left_down;
+            canvas_left_was_down = canvas_left_down;
+            let right_pressed = right_gesture.start(
+                rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_RIGHT),
+                !over_ui,
+            );
+            middle_gesture.start(
+                rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_MIDDLE),
+                !over_ui && !picker_is_open,
+            );
+            let escape_pressed = overlay_keys.pressed(&rl, KeyboardKey::KEY_ESCAPE);
+            if escape_pressed && picker_is_open {
+                color_picker_info = None;
+                if matches!(state.mode, Mode::PickingBackgroundColor(_)) {
+                    state.mode = Mode::default();
+                }
+            } else if escape_pressed && !ui.has_focus() {
+                return;
+            }
+            if !state.using_text_tool_or_typing() && state.mode != Mode::UsingTool(Tool::Brush) {
+                color_picker_info = None;
+            }
+            let keyboard_action = overlay_keys.update(
+                &rl,
+                &mut ui,
+                &layout,
+                state.mode,
+                picker_is_open,
+                escape_pressed,
+            );
+            let ui_action = pointer.action.or_else(|| {
+                keyboard_action.filter(|action| {
+                    !canvas_left_down
+                        || matches!(
+                            action,
+                            UiAction::ToggleClean
+                                | UiAction::ToggleDock
+                                | UiAction::ToggleLocations
+                        )
+                })
+            });
 
-            // color picker activate check
-            if (state.mode == Mode::UsingTool(Tool::Brush) || state.using_text_tool_or_typing())
-                && is_mouse_button_down(
-                    &mut rl,
-                    MouseButton::MOUSE_BUTTON_RIGHT,
-                    &mut mouse_buttons_pressed_this_frame,
-                )
+            if right_pressed
+                && !canvas_left_down
+                && (state.mode == Mode::UsingTool(Tool::Brush) || state.using_text_tool_or_typing())
             {
-                debug!("Making colour picker active");
-                let picker_width = 100;
-                let picker_height = 100;
-                color_picker_info = Some(GuiColorPickerInfo {
-                    initiation_pos: state.mouse_pos,
-                    bounds: rrect(
-                        state.mouse_pos.x - (picker_width as f32 / 2.0),
-                        state.mouse_pos.y - (picker_height as f32 / 2.0),
-                        picker_width,
-                        picker_height,
-                    ),
-                    picker_slider_x_padding: 30.0,
-                });
+                color_picker_info = Some(GuiColorPickerInfo::new(
+                    state.mouse_pos,
+                    screen_width,
+                    screen_height,
+                ));
             }
 
             // color picker closer check
             if let Some(picker_info) = &color_picker_info {
-                if !is_clicking_gui(state.mouse_pos, picker_info.bounds_with_slider())
-                    && is_mouse_button_down(
-                        &mut rl,
-                        MouseButton::MOUSE_BUTTON_LEFT,
-                        &mut mouse_buttons_pressed_this_frame,
-                    )
+                if picker_owned
+                    && left_pressed
+                    && !picker_info
+                        .frame()
+                        .check_collision_point_rec(state.mouse_pos)
                 {
                     close_color_picker(&mut color_picker_info, &mut color_picker_closed_this_frame);
                 }
@@ -301,9 +335,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 paste_clipboard(&mut state, mouse_drawing_pos, text_target);
             }
 
-            let is_mouse_over_location_list = show_location_gui
-                && LOCATION_LIST_BOUNDS.check_collision_point_rec(state.mouse_pos);
-
             match state.mode {
                 Mode::UsingTool(tool) => match tool {
                     Tool::Brush => {
@@ -311,13 +342,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         // color picker - Maybe a little delay before drawing after clicking off the
                         // picker?
 
-                        if is_mouse_button_down(
-                            &mut rl,
-                            MouseButton::MOUSE_BUTTON_LEFT,
-                            &mut mouse_buttons_pressed_this_frame,
-                        ) && !is_mouse_over_location_list
-                            && !is_color_picker_active(&color_picker_info)
-                        {
+                        if canvas_left_down && color_picker_info.is_none() {
                             if brush.brush_type == BrushType::Deleting {
                                 let strokes_to_delete =
                                     state.strokes_within_point(mouse_drawing_pos, brush.brush_size);
@@ -337,11 +362,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                                 working_stroke.points.push(point);
                             }
                         }
-                        if was_mouse_button_released(
-                            &mut rl,
-                            MouseButton::MOUSE_BUTTON_LEFT,
-                            &mouse_buttons_pressed_last_frame,
-                        ) {
+                        if canvas_left_released {
                             dbg!("Left mouse release");
                             // Finished drawing
                             // TODO: FIXME: Do not allow text tool if currently drawing, otherwise we won't be able to end
@@ -358,12 +379,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         }
                     }
                     Tool::Text => {
-                        if is_mouse_button_down(
-                            &mut rl,
-                            MouseButton::MOUSE_BUTTON_LEFT,
-                            &mut mouse_buttons_pressed_this_frame,
-                        ) && !is_mouse_over_location_list
-                            && !is_color_picker_active(&color_picker_info)
+                        if canvas_left_down
+                            && color_picker_info.is_none()
                             && !color_picker_closed_this_frame
                         {
                             debug!("Hit left click on text tool");
@@ -380,12 +397,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         }
                     }
                     Tool::ColorPicker => {
-                        if is_mouse_button_down(
-                            &mut rl,
-                            MouseButton::MOUSE_BUTTON_LEFT,
-                            &mut mouse_buttons_pressed_this_frame,
-                        ) && !is_mouse_over_location_list
-                        {
+                        if canvas_left_down {
                             // NOTE: This literally is whatever color is at the screen. This includes
                             // GUI elements! If it gets annoying enough, it can be changed, but this
                             // was simpler
@@ -396,12 +408,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         }
                     }
                     Tool::Selection => {
-                        if is_mouse_button_down(
-                            &mut rl,
-                            MouseButton::MOUSE_BUTTON_LEFT,
-                            &mut mouse_buttons_pressed_this_frame,
-                        ) && !is_mouse_over_location_list
-                        {
+                        if canvas_left_down {
                             if let Some(drag_box) = state.mouse_drag_box {
                                 let drag_box = BoundingBox2D {
                                     min: drag_box.min,
@@ -440,12 +447,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         }
                     }
                     Tool::Move => {
-                        if is_mouse_button_down(
-                            &mut rl,
-                            MouseButton::MOUSE_BUTTON_LEFT,
-                            &mut mouse_buttons_pressed_this_frame,
-                        ) && !is_mouse_over_location_list
-                        {
+                        if canvas_left_down {
                             if let Some(resize) = working_resize.as_mut() {
                                 let scale = resize_scale(resize, mouse_drawing_pos);
                                 state.preview_resize(&mut resize.changes, resize.anchor, scale);
@@ -472,11 +474,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                             }
                         }
 
-                        if was_mouse_button_released(
-                            &mut rl,
-                            MouseButton::MOUSE_BUTTON_LEFT,
-                            &mouse_buttons_pressed_last_frame,
-                        ) {
+                        if canvas_left_released {
                             if let Some(mut resize) = working_resize.take() {
                                 let scale = resize_scale(&resize, mouse_drawing_pos);
                                 state.preview_resize(&mut resize.changes, resize.anchor, scale);
@@ -498,11 +496,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     }
                 },
                 Mode::PickingBackgroundColor(color_picker) => {
-                    if is_mouse_button_pressed(
-                        &mut rl,
-                        MouseButton::MOUSE_BUTTON_LEFT,
-                        &mut mouse_buttons_pressed_this_frame,
-                    ) && !is_clicking_gui(state.mouse_pos, color_picker.bounds_with_slider())
+                    if picker_owned
+                        && left_pressed
+                        && !color_picker
+                            .frame()
+                            .check_collision_point_rec(state.mouse_pos)
                     {
                         state.mode = Mode::UsingTool(Tool::Brush);
                     }
@@ -562,16 +560,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         )
                     }
                 }
-                Mode::ShowingKeymapPanel => {
-                    if is_mouse_button_pressed(
-                        &mut rl,
-                        MouseButton::MOUSE_BUTTON_LEFT,
-                        &mut mouse_buttons_pressed_this_frame,
-                    ) && !is_clicking_gui(state.mouse_pos, keymap_panel_bounds)
-                    {
-                        state.mode = Mode::default();
-                    }
-                }
             }
 
             if state.mode != Mode::TypingText {
@@ -580,7 +568,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 // that yet
                 // Ctrl/Cmd+V must not also trigger the plain-V recording shortcut.
                 if !paste_pressed {
-                    process_key_pressed_events(
+                    let toggle_help = process_key_pressed_events(
                         &keymap,
                         &mut debugging,
                         &mut rl,
@@ -590,6 +578,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         &mut automation_events_list,
                         &mut automation_events,
                     );
+                    if toggle_help {
+                        ui.toggle_help();
+                    }
                 }
                 process_key_down_events(
                     &keymap,
@@ -602,16 +593,19 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 );
             }
 
-            // TODO: Configurable mouse buttons
-            if is_mouse_button_down(
-                &mut rl,
-                MouseButton::MOUSE_BUTTON_MIDDLE,
-                &mut mouse_buttons_pressed_this_frame,
-            ) {
+            if middle_gesture.canvas_owned {
                 apply_mouse_drag_to_camera(state.mouse_pos, last_mouse_pos, &mut state.camera);
             }
 
-            let mouse_wheel_diff = rl.get_mouse_wheel_move();
+            let wheel = rl.get_mouse_wheel_move();
+            let mouse_wheel_diff = if wheel != 0.0
+                && !canvas_left_down
+                && (picker_is_open || ui.scroll(&layout, simulated_mouse_pos, wheel))
+            {
+                0.0
+            } else {
+                wheel
+            };
             if rl.is_key_up(KeyboardKey::KEY_LEFT_CONTROL) {
                 apply_mouse_wheel_zoom(mouse_wheel_diff, &mut state.camera);
             }
@@ -626,8 +620,69 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
 
-            clamp_brush_size(&mut brush);
+            match ui_action {
+                Some(UiAction::Command(PressCommand::ToggleKeymapWindow)) => ui.toggle_help(),
+                Some(UiAction::Command(command)) if state.mode != Mode::TypingText => {
+                    color_picker_info = None;
+                    execute_press_command(
+                        command,
+                        &mut debugging,
+                        &mut rl,
+                        &mut brush,
+                        &mut state,
+                        &mut automation_events_list,
+                        &mut automation_events,
+                    );
+                }
+                Some(UiAction::ToggleDock) => ui.toggle_dock(),
+                Some(UiAction::ToggleLocations) => ui.toggle_locations(),
+                Some(UiAction::ToggleClean) => {
+                    ui.toggle_clean();
+                    color_picker_info = None;
+                    if matches!(state.mode, Mode::PickingBackgroundColor(_)) {
+                        state.mode = Mode::default();
+                    }
+                }
+                Some(UiAction::JumpLocation(index)) => {
+                    if let Some(location) = state.locations.get(index) {
+                        state.camera.target = *location;
+                    }
+                }
+                Some(UiAction::OpenToolColor) => {
+                    if state.mode == Mode::UsingTool(Tool::Brush)
+                        || state.using_text_tool_or_typing()
+                    {
+                        if color_picker_info.is_some() {
+                            color_picker_info = None;
+                        } else {
+                            color_picker_info = Some(GuiColorPickerInfo::new(
+                                state.mouse_pos,
+                                screen_width,
+                                screen_height,
+                            ));
+                        }
+                    }
+                }
+                Some(UiAction::AdjustToolSize(delta)) => {
+                    if state.using_text_tool_or_typing() {
+                        apply_mouse_wheel_text_size(delta, &mut state.text_size);
+                        state.text_size.0 = state.text_size.0.max(1);
+                    } else if state.mode == Mode::UsingTool(Tool::Brush) {
+                        brush.brush_size += delta;
+                    }
+                }
+                Some(UiAction::Zoom(delta)) => apply_mouse_wheel_zoom(delta, &mut state.camera),
+                Some(UiAction::ResetZoom) => state.camera.zoom = 1.0,
+                _ => {}
+            }
+            if let Mode::PickingBackgroundColor(picker) = &mut state.mode {
+                picker.fit(screen_width, screen_height);
+            }
+            if let Some(picker) = &mut color_picker_info {
+                picker.fit(screen_width, screen_height);
+            }
 
+            clamp_brush_size(&mut brush);
             clamp_camera_zoom(&mut state.camera);
 
             last_mouse_pos = state.mouse_pos;
@@ -641,13 +696,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             screen_width as f32 / state.camera.zoom,
             screen_height as f32 / state.camera.zoom,
         );
-
-        if state.is_playing_inputs && replay_debugger.is_none() {
-            let should_quit = replay_inputs(&mut state, &test_options, &automation_events);
-            if should_quit {
-                return;
-            }
-        }
 
         sync_image_textures(&mut image_textures, &state.things, &mut rl, &rl_thread);
 
@@ -682,7 +730,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
 
                 // Debug and selection decoration are overlays and should not be covered by content.
-                if debugging {
+                if debugging && !ui.is_clean() {
                     draw_bounding_boxes(&state.things, &mut drawing_camera, &font);
                 }
                 if working_move.is_none() {
@@ -763,11 +811,14 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 );
 
                 // Draw "world space" GUI elements for the current mode
-                if should_show_brush_marker(state.mode) {
+                if state.mode == Mode::UsingTool(Tool::Brush)
+                    && (!over_ui || canvas_left_was_down)
+                    && color_picker_info.is_none()
+                {
                     draw_brush_marker(&mut drawing_camera, mouse_drawing_pos, &brush);
                 }
 
-                if state.mode == Mode::UsingTool(Tool::Text) {
+                if state.mode == Mode::UsingTool(Tool::Text) && !over_ui {
                     drawing_camera.draw_text(
                         "Your text here",
                         mouse_drawing_pos.x as i32,
@@ -789,7 +840,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     }
                 }
 
-                if debugging {
+                if debugging && !ui.is_clean() {
                     debug_draw_center_crosshair(
                         &mut drawing_camera,
                         &state,
@@ -799,109 +850,92 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
 
-            // While replay simulation is paused, regular app controls remain visible but cannot
-            // mutate state. Replay debugger controls are unlocked separately below.
-            if replay_debugger.is_some() && !did_simulate {
-                drawing.gui_lock();
-            }
+            let layout = ui.layout(screen_width, screen_height, &state, &brush);
+            ui.draw(
+                &mut drawing,
+                &ui_font,
+                &layout,
+                &state,
+                &brush,
+                simulated_mouse_pos,
+            );
 
-            // Draw non "world space" GUI elements for the current mode
-            match state.mode {
-                Mode::UsingTool(Tool::ColorPicker) => {
-                    draw_color_dropper_preview(
-                        &mut drawing,
-                        state.mouse_pos,
-                        screen_height,
-                        outline_color,
-                        pixel_color_at_mouse_pos,
-                    );
-
-                    draw_color_dropper_icon(
-                        &mut drawing,
-                        state.mouse_pos,
-                        color_dropper_scaled_width,
-                        color_dropper_scaled_height,
-                        &color_dropper_icon,
-                        color_dropper_source_rect,
-                    );
-                }
-                Mode::PickingBackgroundColor(_) => {}
-                Mode::TypingText => {}
-                Mode::ShowingKeymapPanel => {}
-                Mode::UsingTool(_) => {}
-            }
-
-            if let Mode::PickingBackgroundColor(color_picker) = state.mode {
-                state.background_color.0 =
-                    drawing.gui_color_picker(color_picker.bounds, "", state.background_color.0);
-            }
-
-            if let Some(picker_info) = &mut color_picker_info {
-                if state.using_text_tool_or_typing() {
-                    state.text_color.0 =
-                        drawing.gui_color_picker(picker_info.bounds, "", state.text_color.0);
-                    if let Some(ref mut text) = working_text {
-                        text.color = state.text_color;
-                    }
-                }
-
-                if state.mode == Mode::UsingTool(Tool::Brush) && !is_drawing {
-                    // Hide when not drawing
-                    state.foreground_color.0 =
-                        drawing.gui_color_picker(picker_info.bounds, "", state.foreground_color.0);
-                }
-                // TODO: Scale the GUI?
-                if debugging {
-                    drawing.draw_rectangle_lines_ex(
-                        picker_info.bounds_with_slider(),
-                        1.0,
-                        Color::GOLD,
-                    );
-                }
-            }
-
-            if state.mode == Mode::ShowingKeymapPanel {
-                let letter_spacing = 4.0;
-                draw_keymap(
+            if state.mode == Mode::UsingTool(Tool::ColorPicker) && !over_ui {
+                draw_color_dropper_preview(
                     &mut drawing,
-                    &keymap,
-                    keymap_panel_bounds,
-                    &font,
-                    ui_font_size,
-                    letter_spacing,
+                    state.mouse_pos,
+                    screen_height,
+                    pixel_color_at_mouse_pos,
+                );
+
+                draw_color_dropper_icon(
+                    &mut drawing,
+                    state.mouse_pos,
+                    color_dropper_scaled_width,
+                    color_dropper_scaled_height,
+                    &color_dropper_icon,
+                    color_dropper_source_rect,
                 );
             }
 
-            draw_info_ui(&mut drawing, &state, &brush);
-
-            if debugging {
-                debug_draw_info(&mut drawing, &state, mouse_drawing_pos, current_fps);
+            if !did_simulate || !picker_owned {
+                drawing.gui_lock();
             }
-
-            if show_location_gui && replay_debugger.is_none() {
-                // TODO: Currently draws and does camera jump logic. would be nice to separate
-                draw_location_list(
-                    &mut location_selected_location_index,
-                    &mut location_list_view_focus,
-                    &state.locations,
-                    &mut state.camera,
+            if let Mode::PickingBackgroundColor(picker) = state.mode {
+                state.background_color.0 = draw_color_picker(
                     &mut drawing,
+                    &ui_font,
+                    picker,
+                    "Canvas color",
+                    state.background_color.0,
+                );
+            } else if let Some(picker) = color_picker_info {
+                if state.using_text_tool_or_typing() {
+                    state.text_color.0 = draw_color_picker(
+                        &mut drawing,
+                        &ui_font,
+                        picker,
+                        "Text color",
+                        state.text_color.0,
+                    );
+                    if let Some(ref mut text) = working_text {
+                        text.color = state.text_color;
+                    }
+                } else if state.mode == Mode::UsingTool(Tool::Brush) && !is_drawing {
+                    state.foreground_color.0 = draw_color_picker(
+                        &mut drawing,
+                        &ui_font,
+                        picker,
+                        "Brush color",
+                        state.foreground_color.0,
+                    );
+                }
+            }
+            drawing.gui_unlock();
+
+            if debugging && !ui.is_clean() {
+                debug_draw_info(
+                    &mut drawing,
+                    &ui_font,
+                    &state,
+                    mouse_drawing_pos,
+                    current_fps,
                 );
             }
 
             if let Some(debugger) = replay_debugger.as_mut() {
-                if !did_simulate {
-                    drawing.gui_unlock();
+                if did_simulate {
+                    drawing.gui_lock();
                 }
                 draw_replay_debugger(
                     &mut drawing,
+                    &ui_font,
                     debugger,
                     &state,
                     &automation_events,
-                    screen_width,
-                    screen_height,
                     live_mouse_pos,
                 );
+                drawing.gui_unlock();
             }
         }
 
@@ -909,15 +943,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         if elapsed < duration_per_frame {
             let time_to_sleep = duration_per_frame - elapsed;
             thread::sleep(time_to_sleep);
-        }
-
-        if did_simulate {
-            for (button, was_pressed) in mouse_buttons_pressed_last_frame.iter_mut() {
-                *was_pressed = *mouse_buttons_pressed_this_frame.get(button).unwrap();
-            }
-            for (_, was_pressed) in mouse_buttons_pressed_this_frame.iter_mut() {
-                *was_pressed = false;
-            }
         }
 
         if let Some(debugger) = replay_debugger.as_mut() {
@@ -938,6 +963,10 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             } else if let Some((x, y)) = debugger.take_user_mouse_position_to_restore() {
                 rl.set_mouse_position(rvec2(x, y));
             }
+        } else if state.is_playing_inputs
+            && replay_inputs(&mut state, &test_options, &automation_events)
+        {
+            return;
         }
     }
 }
@@ -1480,7 +1509,6 @@ pub(crate) enum Mode {
     UsingTool(Tool),
     PickingBackgroundColor(GuiColorPickerInfo),
     TypingText,
-    ShowingKeymapPanel,
 }
 
 impl Default for Mode {
@@ -1491,32 +1519,97 @@ impl Default for Mode {
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub(crate) struct GuiColorPickerInfo {
-    pub initiation_pos: Vector2,
     pub bounds: Rectangle,
-    /// The given bounds for the rgui color picker doesn't include the color slider bar at the
-    /// side. Haven't looked too deeply into it, but the slider seems to be the same width
-    /// regardless of the size of the color picker.
-    pub picker_slider_x_padding: f32,
 }
 
 impl GuiColorPickerInfo {
-    /// Returns the bounds of the color picker, including the color slider bar at the side.
-    fn bounds_with_slider(&self) -> Rectangle {
-        let mut bounds_with_picker = self.bounds;
-        bounds_with_picker.width += self.picker_slider_x_padding;
-        return bounds_with_picker;
+    pub(crate) fn new(position: Vector2, width: i32, height: i32) -> Self {
+        let mut picker = Self {
+            bounds: rrect(position.x - 50.0, position.y - 50.0, 100.0, 100.0),
+        };
+        picker.fit(width, height);
+        picker
+    }
+
+    fn fit(&mut self, width: i32, height: i32) {
+        let frame = self.frame();
+        self.bounds.x += frame
+            .x
+            .clamp(8.0, (width as f32 - frame.width - 8.0).max(8.0))
+            - frame.x;
+        self.bounds.y += frame
+            .y
+            .clamp(8.0, (height as f32 - frame.height - 8.0).max(8.0))
+            - frame.y;
+    }
+
+    pub(crate) fn frame(&self) -> Rectangle {
+        rrect(self.bounds.x - 12.0, self.bounds.y - 36.0, 156.0, 148.0)
     }
 }
-fn should_show_brush_marker(mode: Mode) -> bool {
-    matches!(
-        mode,
-        Mode::UsingTool(Tool::Brush) | Mode::ShowingKeymapPanel
-    )
+
+#[derive(Default)]
+struct CanvasGesture {
+    was_down: bool,
+    canvas_owned: bool,
 }
 
-fn is_color_picker_active(color_picker_info: &Option<GuiColorPickerInfo>) -> bool {
-    // TODO: REFACTOR: Feels like this should be a part of state, or gui state?
-    return color_picker_info.is_some();
+impl CanvasGesture {
+    fn start(&mut self, down: bool, permitted: bool) -> bool {
+        let pressed = down && !self.was_down;
+        self.was_down = down;
+        if !down || pressed {
+            self.canvas_owned = down && permitted;
+        }
+        pressed && self.canvas_owned
+    }
+}
+
+#[derive(Default)]
+struct OverlayKeys {
+    held: HashMap<KeyboardKey, bool>,
+}
+
+impl OverlayKeys {
+    fn pressed(&mut self, rl: &RaylibHandle, key: KeyboardKey) -> bool {
+        let down = rl.is_key_down(key);
+        let was_down = self.held.insert(key, down).unwrap_or(false);
+        down && !was_down
+    }
+
+    fn update(
+        &mut self,
+        rl: &RaylibHandle,
+        ui: &mut WhiteboardUi,
+        layout: &Layout,
+        mode: Mode,
+        picker_open: bool,
+        escape: bool,
+    ) -> Option<UiAction> {
+        let tab = self.pressed(rl, KeyboardKey::KEY_TAB);
+        let enter = self.pressed(rl, KeyboardKey::KEY_ENTER);
+        let clean = self.pressed(rl, KeyboardKey::KEY_F2);
+        let locations = self.pressed(rl, KeyboardKey::KEY_F3);
+        let dock = self.pressed(rl, KeyboardKey::KEY_F4);
+        if clean {
+            return Some(UiAction::ToggleClean);
+        }
+        if locations {
+            return Some(UiAction::ToggleLocations);
+        }
+        if dock {
+            return Some(UiAction::ToggleDock);
+        }
+        let navigation = mode != Mode::TypingText && !picker_open;
+        let backwards = rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT)
+            || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+        ui.keyboard(
+            layout,
+            (navigation && tab).then_some(!backwards),
+            navigation && enter,
+            escape,
+        )
+    }
 }
 
 fn close_color_picker(
@@ -1528,133 +1621,77 @@ fn close_color_picker(
     *color_picker_closed_this_frame = true;
 }
 
-fn jump_camera_to(camera: &mut Camera2D, location: Vector2) {
-    // TODO: put jumps into the command system for undo/redo state (idk if we want this to
-    // be a separate 'navigation' command concept thing yet but we'll cross that bridge
-    // someday maybe)
-    camera.target = location;
-}
-
 fn draw_replay_debugger(
     drawing: &mut RaylibDrawHandle,
+    font: &Font,
     debugger: &mut ReplayDebugger,
     state: &State,
     events: &[AutomationEvent],
-    screen_width: i32,
-    screen_height: i32,
-    user_mouse_position: Vector2,
+    mouse: Vector2,
 ) {
-    let panel = rrect(10, screen_height - 105, screen_width - 20, 95);
-    drawing.draw_rectangle_rec(panel, Color::new(30, 30, 30, 235));
-    drawing.draw_rectangle_lines_ex(panel, 1.0, Color::LIGHTGRAY);
-    drawing.draw_text(
-        &debugger.status(state, events),
-        panel.x as i32 + 10,
-        panel.y as i32 + 8,
+    type ReplayControl = fn(&mut ReplayDebugger, (f32, f32));
+    let panel = rrect(
         16,
-        Color::RAYWHITE,
+        drawing.get_screen_height() - 112,
+        (drawing.get_screen_width() - 32).min(560),
+        96,
     );
-
-    let button_y = panel.y + 40.0;
-    let button_width = 125.0;
-    let button_height = 36.0;
-    let button_gap = 8.0;
-    let mut button_x = panel.x + 10.0;
+    surface(drawing, panel);
+    drawing.draw_text_ex(
+        font,
+        "Replay debugger",
+        rvec2(panel.x + 12.0, panel.y + 8.0),
+        14.0,
+        0.0,
+        TEXT,
+    );
+    let mut status = debugger.status(state, events);
+    while font.measure_text(&status, 13.0, 0.0).x > panel.width - 24.0 {
+        status.pop();
+    }
+    drawing.draw_text_ex(
+        font,
+        &status,
+        rvec2(panel.x + 12.0, panel.y + 27.0),
+        13.0,
+        0.0,
+        SECONDARY,
+    );
 
     if debugger.is_paused() {
-        if replay_debug_button(
-            drawing,
-            rrect(button_x, button_y, button_width, button_height),
-            "Frame (F6)",
-        ) {
-            debugger.step_frame_from_ui((user_mouse_position.x, user_mouse_position.y));
+        let buttons: [(&str, ReplayControl); 4] = [
+            ("Frame (F6)", ReplayDebugger::step_frame_from_ui),
+            ("Event (F7)", ReplayDebugger::step_event_from_ui),
+            ("Stroke (F8)", ReplayDebugger::step_mouse_stroke_from_ui),
+            ("Continue (F5)", ReplayDebugger::toggle_continue_from_ui),
+        ];
+        let width = (panel.width - 48.0) / 4.0;
+        for (index, (label, action)) in buttons.into_iter().enumerate() {
+            let bounds = rrect(
+                panel.x + 12.0 + index as f32 * (width + 8.0),
+                panel.y + 50.0,
+                width,
+                34.0,
+            );
+            if drawing.gui_button(bounds, label) {
+                action(debugger, (mouse.x, mouse.y));
+            }
         }
-        button_x += button_width + button_gap;
-        if replay_debug_button(
-            drawing,
-            rrect(button_x, button_y, button_width, button_height),
-            "Event (F7)",
-        ) {
-            debugger.step_event_from_ui((user_mouse_position.x, user_mouse_position.y));
-        }
-        button_x += button_width + button_gap;
-        if replay_debug_button(
-            drawing,
-            rrect(button_x, button_y, button_width, button_height),
-            "Stroke (F8)",
-        ) {
-            debugger.step_mouse_stroke_from_ui((user_mouse_position.x, user_mouse_position.y));
-        }
-        button_x += button_width + button_gap;
-        if replay_debug_button(
-            drawing,
-            rrect(button_x, button_y, button_width, button_height),
-            "Continue (F5)",
-        ) {
-            debugger.toggle_continue_from_ui((user_mouse_position.x, user_mouse_position.y));
-        }
-    } else if debugger.is_running() {
-        drawing.draw_text(
-            "Running - press F5 to pause",
-            button_x as i32,
-            button_y as i32 + 8,
-            20,
-            Color::LIME,
-        );
-    } else if debugger.is_finished() {
-        drawing.draw_text(
-            "Replay complete - close the window to exit",
-            button_x as i32,
-            button_y as i32 + 8,
-            20,
-            Color::LIME,
-        );
     } else {
-        drawing.draw_text(
-            "Completing step...",
-            button_x as i32,
-            button_y as i32 + 8,
-            20,
-            Color::YELLOW,
+        let message = if debugger.is_running() {
+            "Running / F5 to pause"
+        } else if debugger.is_finished() {
+            "Replay complete / close the window to exit"
+        } else {
+            "Completing step..."
+        };
+        drawing.draw_text_ex(
+            font,
+            message,
+            rvec2(panel.x + 12.0, panel.y + 61.0),
+            14.0,
+            0.0,
+            TEXT,
         );
-    }
-}
-
-fn replay_debug_button(drawing: &mut RaylibDrawHandle, bounds: Rectangle, label: &str) -> bool {
-    drawing.gui_button(bounds, label)
-}
-
-const LOCATION_LIST_BOUNDS: Rectangle = Rectangle {
-    x: 960.0,
-    y: 100.0,
-    width: 300.0,
-    height: 300.0,
-};
-
-fn draw_location_list(
-    location_selected_location_index: &mut i32,
-    location_list_view_focus: &mut i32,
-    locations: &[Vector2],
-    camera: &mut Camera2D,
-    drawing: &mut RaylibDrawHandle,
-) {
-    let mut just_selected_location_index = *location_selected_location_index;
-    drawing.gui_list_view_ex(
-        LOCATION_LIST_BOUNDS,
-        locations.iter().map(|loc| format!("{:?} location", loc)),
-        location_list_view_focus,
-        &mut just_selected_location_index,
-        &mut 0, // Index of hovered over element, we only want clicks
-    );
-
-    if just_selected_location_index >= 0
-        && just_selected_location_index != *location_selected_location_index
-    {
-        // BUG: Clicking a location, moving away, then clicking the same location won't
-        // jump with this current method
-        let location = locations[just_selected_location_index as usize];
-        jump_camera_to(camera, location);
-
-        *location_selected_location_index = just_selected_location_index;
     }
 }

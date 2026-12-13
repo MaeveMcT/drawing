@@ -2,7 +2,7 @@
 # Automation events exporter v1.0 - raylib automation events list
 # Trimmed to the meaningful shape, palette, and button events.
 #
-c 74
+c 78
 e 0 7 410 255 0 0 // Event: INPUT_MOUSE_POSITION
 e 1 6 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_DOWN
 e 2 7 416 264 0 0 // Event: INPUT_MOUSE_POSITION
@@ -21,6 +21,8 @@ e 14 7 690 210 0 0 // Event: INPUT_MOUSE_POSITION
 e 15 6 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_DOWN
 e 16 5 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_UP
 e 17 7 788 191 0 0 // Event: INPUT_MOUSE_POSITION
+e 17 2 256 0 0 0 // Escape: dismiss brush color popover
+e 18 1 256 0 0 0 // Release Escape
 e 18 6 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_DOWN
 e 19 7 804 208 0 0 // Event: INPUT_MOUSE_POSITION
 e 20 7 817 235 0 0 // Event: INPUT_MOUSE_POSITION
@@ -53,6 +55,8 @@ e 46 7 835 357 0 0 // Event: INPUT_MOUSE_POSITION
 e 47 6 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_DOWN
 e 48 5 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_UP
 e 49 7 669 434 0 0 // Event: INPUT_MOUSE_POSITION
+e 49 2 256 0 0 0 // Escape: dismiss brush color popover
+e 50 1 256 0 0 0 // Release Escape
 e 50 6 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_DOWN
 e 51 7 632 471 0 0 // Event: INPUT_MOUSE_POSITION
 e 52 7 618 493 0 0 // Event: INPUT_MOUSE_POSITION

@@ -7,7 +7,13 @@ Made for personal use so expect things to change often.
 https://github.com/RMcTn/drawing/assets/18317099/b1c4285c-d16c-4665-9e13-d72e929d1f5f
 
 
+## Whiteboard controls
 
+The native Raylib canvas fills the window. The floating tool dock shows the active tool, current color and size; click the swatch to pick a color, or the size to open details and adjust it. Text details show the current canvas font. The `…` menu holds file and background options.
+
+- **F2** hides or restores the interface without moving the canvas. **F3** toggles scrollable Locations, **F4** toggles the tool dock, and **/** opens shortcut help.
+- **Tab** and **Shift+Tab** move focus between controls. **Enter** activates the focused control; during text entry it still finishes typing. **Esc** dismisses the color popover or clears control focus before it can close the window.
+- The interface uses IBM Plex Sans under the [SIL Open Font License](assets/ibm-plex-license.txt). Canvas text still uses the Raylib default font.
 
 ## Limitations
 #### Key bindings

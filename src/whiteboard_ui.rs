@@ -1,0 +1,1218 @@
+use raylib::{
+    color::Color,
+    consts::GuiIconName::{self, *},
+    drawing::{RaylibDraw, RaylibDrawHandle},
+    ffi,
+    math::{rrect, rvec2, Rectangle, Vector2},
+    text::RaylibFont,
+};
+
+use crate::{
+    app::{Brush, BrushType, Mode, PressCommand, Tool},
+    gui::{surface, BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK},
+    state::State,
+};
+const LAYER: Color = Color::new(244, 244, 244, 255);
+const HOVER: Color = Color::new(232, 232, 232, 255);
+const DISABLED: Color = Color::new(141, 141, 141, 255);
+const SELECTED: Color = Color::new(237, 245, 255, 255);
+const RED: Color = Color::new(218, 30, 40, 255);
+const PADDING: f32 = 16.0;
+const HIT: f32 = 40.0;
+const HEADER: f32 = 40.0;
+const ROW: f32 = 36.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum UiAction {
+    Command(PressCommand),
+    ToggleDock,
+    ToggleLocations,
+    ToggleClean,
+    JumpLocation(usize),
+    OpenToolColor,
+    AdjustToolSize(f32),
+    Zoom(f32),
+    ResetZoom,
+}
+
+use PressCommand::*;
+use UiAction::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    Action(UiAction),
+    More,
+    Details,
+    CloseLocations,
+    CloseHelp,
+}
+
+impl From<UiAction> for Target {
+    fn from(action: UiAction) -> Self {
+        Self::Action(action)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Face {
+    Icon(GuiIconName),
+    Ellipsis,
+    Swatch,
+    Size,
+    Step(bool),
+    Zoom,
+    Label,
+    Location(usize),
+}
+
+#[derive(Clone, Copy)]
+struct Control {
+    bounds: Rectangle,
+    target: Target,
+    label: &'static str,
+    face: Face,
+    active: bool,
+    enabled: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LocationsPanel {
+    bounds: Rectangle,
+    rows: usize,
+    first: usize,
+    count: usize,
+}
+
+impl LocationsPanel {
+    fn max_scroll(self) -> usize {
+        self.count.saturating_sub(self.rows)
+    }
+}
+
+pub(crate) struct Layout {
+    width: f32,
+    height: f32,
+    surfaces: Vec<Rectangle>,
+    controls: Vec<Control>,
+    dividers: Vec<Rectangle>,
+    locations: Option<LocationsPanel>,
+    details: Option<Rectangle>,
+    help: Option<Rectangle>,
+    recording: Option<Rectangle>,
+    mode: Mode,
+}
+
+impl Layout {
+    pub(crate) fn contains(&self, mouse: Vector2) -> bool {
+        self.surfaces.iter().any(|&bounds| hit(bounds, mouse))
+    }
+
+    fn control_at(&self, mouse: Vector2) -> Option<&Control> {
+        self.controls.iter().find(|c| hit(c.bounds, mouse))
+    }
+
+    fn add(
+        &mut self,
+        bounds: Rectangle,
+        target: impl Into<Target>,
+        label: &'static str,
+        face: Face,
+        active: bool,
+    ) {
+        let target = target.into();
+        let enabled = match target {
+            Target::Action(OpenToolColor) => matches!(
+                self.mode,
+                Mode::UsingTool(Tool::Brush | Tool::Text) | Mode::TypingText
+            ),
+            Target::More => self.mode != Mode::TypingText,
+            Target::Action(Command(command)) if command != ToggleKeymapWindow => {
+                self.mode != Mode::TypingText
+            }
+            _ => true,
+        };
+        self.controls.push(Control {
+            bounds,
+            target,
+            label,
+            face,
+            active,
+            enabled,
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Gesture {
+    Canvas,
+    Overlay(Option<Target>),
+    Picker,
+}
+
+pub(crate) struct PointerFrame {
+    pub canvas_down: bool,
+    pub picker_owned: bool,
+    pub action: Option<UiAction>,
+}
+
+pub(crate) struct WhiteboardUi {
+    dock: bool,
+    locations: bool,
+    help: bool,
+    clean: bool,
+    menu: bool,
+    details: bool,
+    location_scroll: f32,
+    focus: Option<Target>,
+    gesture: Option<Gesture>,
+}
+
+impl Default for WhiteboardUi {
+    fn default() -> Self {
+        Self {
+            dock: true,
+            locations: false,
+            help: false,
+            clean: false,
+            menu: false,
+            details: false,
+            location_scroll: 0.0,
+            focus: None,
+            gesture: None,
+        }
+    }
+}
+
+impl WhiteboardUi {
+    pub(crate) fn toggle_help(&mut self) {
+        self.help = !self.help;
+        if !self.help {
+            self.clear_focus_if(|target| target == Target::CloseHelp);
+        }
+    }
+
+    pub(crate) fn toggle_locations(&mut self) {
+        self.locations = !self.locations;
+        if !self.locations {
+            self.clear_focus_if(|target| {
+                matches!(
+                    target,
+                    Target::CloseLocations
+                        | Target::Action(Command(RecordLocation) | JumpLocation(_))
+                )
+            });
+        }
+    }
+
+    pub(crate) fn toggle_clean(&mut self) {
+        self.clean = !self.clean;
+        self.focus = None;
+        self.menu = false;
+        self.details = false;
+        if matches!(self.gesture, Some(Gesture::Overlay(_))) {
+            self.gesture = Some(Gesture::Overlay(None));
+        }
+    }
+
+    pub(crate) fn toggle_dock(&mut self) {
+        self.dock = !self.dock;
+        self.menu = false;
+        self.details = false;
+        if !self.dock {
+            self.clear_focus_if(|target| {
+                !matches!(
+                    target,
+                    Target::CloseLocations
+                        | Target::CloseHelp
+                        | Target::Action(
+                            ToggleDock
+                                | ToggleLocations
+                                | ToggleClean
+                                | JumpLocation(_)
+                                | Command(RecordLocation | ToggleKeymapWindow)
+                        )
+                )
+            });
+        }
+    }
+
+    pub(crate) fn is_clean(&self) -> bool {
+        self.clean
+    }
+
+    pub(crate) fn has_focus(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    fn clear_focus_if(&mut self, hidden: impl Fn(Target) -> bool) {
+        if self.focus.is_some_and(&hidden) {
+            self.focus = None;
+        }
+        if matches!(self.gesture, Some(Gesture::Overlay(Some(target))) if hidden(target)) {
+            self.gesture = Some(Gesture::Overlay(None));
+        }
+    }
+
+    pub(crate) fn scroll(&mut self, layout: &Layout, mouse: Vector2, delta: f32) -> bool {
+        if !layout.contains(mouse) {
+            return false;
+        }
+        if let Some(panel) = layout.locations.filter(|p| hit(p.bounds, mouse)) {
+            let max = panel.max_scroll() as f32;
+            self.location_scroll = (self.location_scroll.min(max) - delta).clamp(0.0, max);
+            let first = self.location_scroll as usize;
+            self.clear_focus_if(|target| matches!(target, Target::Action(JumpLocation(index)) if !(first..first + panel.rows).contains(&index)));
+        }
+        true
+    }
+
+    pub(crate) fn layout(&self, width: i32, height: i32, state: &State, brush: &Brush) -> Layout {
+        let (width, height) = (width as f32, height as f32);
+        let mut layout = Layout {
+            width,
+            height,
+            surfaces: Vec::new(),
+            controls: Vec::new(),
+            dividers: Vec::new(),
+            locations: None,
+            details: None,
+            help: None,
+            recording: None,
+            mode: state.mode,
+        };
+        if self.clean {
+            return layout;
+        }
+        let narrow = width < 880.0;
+        let compact = width < 768.0;
+        let rail_x = if narrow { PADDING } else { 480.0 };
+        let rail_y = if narrow { 72.0 } else { PADDING };
+        let panel_y = rail_y + if narrow { 56.0 } else { 60.0 };
+        let area = |x: f32, y: f32| rrect(x, y, HIT, HIT);
+        let has_details = matches!(
+            state.mode,
+            Mode::UsingTool(Tool::Brush | Tool::Text) | Mode::TypingText
+        );
+        let dock = rrect(
+            PADDING,
+            PADDING,
+            if has_details { 448.0 } else { 376.0 },
+            48.0,
+        );
+
+        if self.dock {
+            layout.surfaces.push(dock);
+            let tool = match state.mode {
+                Mode::UsingTool(tool) => Some(tool),
+                Mode::TypingText => Some(Tool::Text),
+                _ => None,
+            };
+            let tools = [
+                (
+                    ChangeBrushType(BrushType::Drawing),
+                    "Draw  Q",
+                    ICON_PENCIL,
+                    tool == Some(Tool::Brush) && brush.brush_type == BrushType::Drawing,
+                ),
+                (
+                    ChangeBrushType(BrushType::Deleting),
+                    "Erase  E",
+                    ICON_RUBBER,
+                    tool == Some(Tool::Brush) && brush.brush_type == BrushType::Deleting,
+                ),
+                (
+                    UseTextTool,
+                    "Text  T",
+                    ICON_TEXT_T,
+                    tool == Some(Tool::Text),
+                ),
+                (
+                    UseSelectionPicker,
+                    "Select  G",
+                    ICON_CURSOR_CLASSIC,
+                    matches!(tool, Some(Tool::Selection | Tool::Move)),
+                ),
+                (
+                    UseColorPicker,
+                    "Eyedropper  C",
+                    ICON_COLOR_PICKER,
+                    tool == Some(Tool::ColorPicker),
+                ),
+            ];
+            for (i, (command, name, icon, active)) in tools.into_iter().enumerate() {
+                layout.add(
+                    area(20.0 + i as f32 * HIT, 20.0),
+                    Command(command),
+                    name,
+                    Face::Icon(icon),
+                    active,
+                );
+            }
+            layout.add(
+                area(220.0, 20.0),
+                OpenToolColor,
+                "Tool color",
+                Face::Swatch,
+                false,
+            );
+            layout.dividers.push(rrect(263.0, 28.0, 1.0, 24.0));
+            for (i, (command, name, icon)) in
+                [(Undo, "Undo  Z", ICON_UNDO), (Redo, "Redo  R", ICON_REDO)]
+                    .into_iter()
+                    .enumerate()
+            {
+                layout.add(
+                    area(268.0 + i as f32 * HIT, 20.0),
+                    Command(command),
+                    name,
+                    Face::Icon(icon),
+                    false,
+                );
+            }
+            layout.add(
+                area(348.0, 20.0),
+                Target::More,
+                "File and canvas options",
+                Face::Ellipsis,
+                self.menu,
+            );
+            if has_details {
+                layout.dividers.push(rrect(391.0, 28.0, 1.0, 24.0));
+                layout.add(
+                    rrect(396.0, 20.0, 64.0, HIT),
+                    Target::Details,
+                    "Tool details and size  [ / ]",
+                    Face::Size,
+                    self.details,
+                );
+            }
+        }
+
+        if self.dock && self.details && has_details {
+            let b = rrect(PADDING, panel_y, 112.0, 124.0);
+            layout.surfaces.push(b);
+            layout.details = Some(b);
+            layout.add(
+                area(b.x + 12.0, b.y + 80.0),
+                AdjustToolSize(-1.0),
+                "Decrease tool size",
+                Face::Step(false),
+                false,
+            );
+            layout.add(
+                area(b.x + 60.0, b.y + 80.0),
+                AdjustToolSize(1.0),
+                "Increase tool size",
+                Face::Step(true),
+                false,
+            );
+        }
+
+        if self.dock && self.menu && state.mode != Mode::TypingText {
+            let menu = rrect(
+                PADDING,
+                panel_y,
+                if compact { 112.0 } else { 184.0 },
+                ROW * 4.0 + 8.0,
+            );
+            layout.surfaces.push(menu);
+            for (i, (command, label)) in [
+                (Save, "Save"),
+                (SaveAs, "Save as..."),
+                (Load, "Open..."),
+                (PickBackgroundColor, "Background..."),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                layout.add(
+                    rrect(
+                        menu.x + 4.0,
+                        menu.y + 4.0 + ROW * i as f32,
+                        menu.width - 8.0,
+                        ROW,
+                    ),
+                    Command(command),
+                    label,
+                    Face::Label,
+                    false,
+                );
+            }
+        }
+
+        layout.surfaces.push(rrect(rail_x, rail_y, 168.0, 48.0));
+        for (i, (action, name, icon, active)) in [
+            (
+                ToggleDock,
+                if self.dock {
+                    "Hide tools  F4"
+                } else {
+                    "Show tools  F4"
+                },
+                ICON_TOOLS,
+                self.dock,
+            ),
+            (
+                ToggleLocations,
+                "Locations  F3",
+                ICON_TARGET,
+                self.locations,
+            ),
+            (
+                Command(ToggleKeymapWindow),
+                "Keyboard shortcuts  /",
+                ICON_HELP,
+                self.help,
+            ),
+            (ToggleClean, "Clean mode  F2", ICON_BOX_CORNERS_SMALL, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            layout.add(
+                area(rail_x + 4.0 + i as f32 * HIT, rail_y + 4.0),
+                action,
+                name,
+                Face::Icon(icon),
+                active,
+            );
+        }
+
+        let mut tail = rail_x + 176.0;
+        if self.dock {
+            layout.surfaces.push(rrect(tail, rail_y, 144.0, 48.0));
+            let y = rail_y + 4.0;
+            layout.add(
+                area(tail + 4.0, y),
+                Zoom(-1.0),
+                "Zoom out  L",
+                Face::Icon(ICON_ZOOM_SMALL),
+                false,
+            );
+            layout.add(
+                rrect(tail + 44.0, y, 56.0, HIT),
+                ResetZoom,
+                "Reset zoom to 100%",
+                Face::Zoom,
+                false,
+            );
+            layout.add(
+                area(tail + 100.0, y),
+                Zoom(1.0),
+                "Zoom in  K",
+                Face::Icon(ICON_ZOOM_BIG),
+                false,
+            );
+            tail += 152.0;
+        }
+        if state.is_recording_inputs {
+            let bounds = rrect(tail, rail_y, 56.0, 48.0);
+            layout.recording = Some(bounds);
+            layout.surfaces.push(bounds);
+        }
+
+        let mut right = width - PADDING;
+        if self.locations {
+            let panel_width = if compact { 152.0 } else { 240.0 };
+            let count = state.locations.len();
+            let rows = (count.max(1))
+                .min(((height - PADDING - panel_y - HEADER) / ROW).max(0.0) as usize)
+                .min(8);
+            let bounds = rrect(
+                right - panel_width,
+                panel_y,
+                panel_width,
+                HEADER + rows as f32 * ROW,
+            );
+            let first = (self.location_scroll as usize).min(count.saturating_sub(rows));
+            let panel = LocationsPanel {
+                bounds,
+                rows,
+                first,
+                count,
+            };
+            layout.surfaces.push(bounds);
+            layout.locations = Some(panel);
+            let end = bounds.x + bounds.width;
+            layout.add(
+                area(end - 80.0, bounds.y),
+                Command(RecordLocation),
+                "Save current location  U",
+                Face::Icon(ICON_FILE_ADD),
+                false,
+            );
+            layout.add(
+                area(end - 40.0, bounds.y),
+                Target::CloseLocations,
+                "Close Locations  F3",
+                Face::Icon(ICON_CROSS_SMALL),
+                false,
+            );
+            for index in first..(first + rows).min(count) {
+                let y = bounds.y + HEADER + (index - first) as f32 * ROW;
+                layout.add(
+                    rrect(bounds.x + 4.0, y, bounds.width - 12.0, ROW),
+                    JumpLocation(index),
+                    "",
+                    Face::Location(index),
+                    false,
+                );
+            }
+            right = bounds.x - 12.0;
+        }
+        if self.help {
+            let panel_width = if compact { 170.0 } else { 240.0 };
+            let bounds = rrect(
+                right - panel_width,
+                panel_y,
+                panel_width,
+                HEADER + SHORTCUTS.len() as f32 * help_line_height(height, panel_y) + 8.0,
+            );
+            layout.surfaces.push(bounds);
+            layout.help = Some(bounds);
+            layout.add(
+                area(right - HIT, bounds.y),
+                Target::CloseHelp,
+                "Close shortcuts  /",
+                Face::Icon(ICON_CROSS_SMALL),
+                false,
+            );
+        }
+        layout
+    }
+
+    fn is_menu_item(target: Target) -> bool {
+        matches!(
+            target,
+            Target::Action(Command(Save | SaveAs | Load | PickBackgroundColor))
+        )
+    }
+
+    fn activate(&mut self, target: Target) -> Option<UiAction> {
+        match target {
+            Target::More => {
+                self.menu = !self.menu;
+                self.details = false;
+                None
+            }
+            Target::Details => {
+                self.details = !self.details;
+                self.menu = false;
+                None
+            }
+            Target::CloseLocations => Some(ToggleLocations),
+            Target::CloseHelp => Some(Command(ToggleKeymapWindow)),
+            Target::Action(action) => {
+                if Self::is_menu_item(target) {
+                    self.menu = false;
+                    if self.focus == Some(target) {
+                        self.focus = Some(Target::More);
+                    }
+                }
+                Some(action)
+            }
+        }
+    }
+
+    pub(crate) fn keyboard(
+        &mut self,
+        layout: &Layout,
+        direction: Option<bool>,
+        activate: bool,
+        dismiss: bool,
+    ) -> Option<UiAction> {
+        if dismiss
+            || self.focus.is_some_and(|target| {
+                !layout
+                    .controls
+                    .iter()
+                    .any(|c| c.enabled && c.target == target)
+            })
+        {
+            self.focus = None;
+        }
+        if dismiss {
+            return None;
+        }
+        let controls = || layout.controls.iter().filter(|control| control.enabled);
+        if let Some(forward) = direction {
+            let current = self
+                .focus
+                .and_then(|focus| controls().position(|c| c.target == focus));
+            let count = controls().count();
+            self.focus = if count == 0 {
+                None
+            } else {
+                let index = match (current, forward) {
+                    (Some(i), true) => (i + 1) % count,
+                    (Some(i), false) => (i + count - 1) % count,
+                    (None, true) => 0,
+                    (None, false) => count - 1,
+                };
+                controls().nth(index).map(|c| c.target)
+            };
+        }
+        if activate {
+            let target = self.focus?;
+            if controls().any(|c| c.target == target) {
+                return self.activate(target);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn pointer(
+        &mut self,
+        layout: &Layout,
+        mouse: Vector2,
+        down: bool,
+        blocked: bool,
+    ) -> PointerFrame {
+        let hovered = layout.control_at(mouse).filter(|control| control.enabled);
+        if down && self.gesture.is_none() {
+            self.focus = None;
+            let target = hovered.map(|control| control.target);
+            if !blocked && !target.is_some_and(|t| t == Target::More || Self::is_menu_item(t)) {
+                self.menu = false;
+            }
+            if !blocked
+                && !layout.details.is_some_and(|bounds| hit(bounds, mouse))
+                && target != Some(Target::Details)
+            {
+                self.details = false;
+            }
+            self.gesture = Some(if blocked {
+                Gesture::Picker
+            } else if layout.contains(mouse) {
+                Gesture::Overlay(target)
+            } else {
+                Gesture::Canvas
+            });
+        }
+        let mut frame = PointerFrame {
+            canvas_down: down && matches!(self.gesture, Some(Gesture::Canvas)),
+            picker_owned: matches!(self.gesture, Some(Gesture::Picker)),
+            action: None,
+        };
+        if !down {
+            if let Some(Gesture::Overlay(Some(pressed))) = self.gesture.take() {
+                if let Some(control) = hovered.filter(|control| control.target == pressed) {
+                    frame.action = self.activate(control.target);
+                }
+            }
+        }
+        frame
+    }
+
+    pub(crate) fn draw(
+        &self,
+        drawing: &mut RaylibDrawHandle,
+        font: &impl RaylibFont,
+        layout: &Layout,
+        state: &State,
+        brush: &Brush,
+        mouse: Vector2,
+    ) {
+        for bounds in &layout.surfaces {
+            surface(drawing, *bounds);
+        }
+        for &divider in &layout.dividers {
+            drawing.draw_rectangle_rec(divider, BORDER);
+        }
+        if let Some(panel) = layout.locations {
+            let b = panel.bounds;
+            panel_heading(drawing, font, b, "Locations");
+            if panel.count == 0 {
+                text(
+                    drawing,
+                    font,
+                    "No locations yet",
+                    b.x + 12.0,
+                    b.y + HEADER + 11.0,
+                    12.0,
+                    MUTED,
+                );
+            }
+            if panel.max_scroll() > 0 {
+                let y = b.y + HEADER + 4.0;
+                let h = b.height - HEADER - 8.0;
+                let x = b.x + b.width - 6.0;
+                drawing.draw_rectangle_rec(rrect(x, y, 2.0, h), HOVER);
+                let thumb = (h * panel.rows as f32 / panel.count as f32).max(10.0);
+                let top = y + (h - thumb) * panel.first as f32 / panel.max_scroll() as f32;
+                drawing.draw_rectangle_rec(rrect(x, top, 2.0, thumb), DISABLED);
+            }
+        }
+        if let Some(bounds) = layout.help {
+            panel_heading(drawing, font, bounds, "Shortcuts");
+            for (index, &(name, keys)) in SHORTCUTS.iter().enumerate() {
+                let x = bounds.x + 12.0;
+                let y = bounds.y
+                    + HEADER
+                    + 5.0
+                    + index as f32 * help_line_height(layout.height, bounds.y);
+                let key_x = bounds.x + bounds.width - 12.0 - font.measure_text(keys, 12.0, 0.0).x;
+                text(drawing, font, name, x, y, 12.0, INK);
+                text(drawing, font, keys, key_x, y, 12.0, MUTED);
+            }
+        }
+        if let Some(b) = layout.details {
+            let text_tool = state.using_text_tool_or_typing();
+            panel_heading(drawing, font, b, if text_tool { "Text" } else { "Brush" });
+            let color = if text_tool {
+                state.text_color.0
+            } else {
+                state.foreground_color.0
+            };
+            let y = b.y + HEADER + 7.0;
+            let hex = format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b);
+            let swatch = rrect(b.x + 12.0, y + 1.0, 12.0, 12.0);
+            drawing.draw_rectangle_rec(swatch, color);
+            drawing.draw_rectangle_lines_ex(swatch, 1.0, MUTED);
+            text(drawing, font, &hex, b.x + 30.0, y, 12.0, INK);
+            let metadata = if text_tool {
+                "Raylib default"
+            } else {
+                "Brush size (px)"
+            };
+            text(drawing, font, metadata, b.x + 12.0, y + 17.0, 12.0, MUTED);
+        }
+        if let Some(bounds) = layout.recording {
+            drawing.draw_circle(bounds.x as i32 + 13, bounds.y as i32 + 24, 3.5, RED);
+            text(
+                drawing,
+                font,
+                "REC",
+                bounds.x + 23.0,
+                bounds.y + 17.0,
+                13.0,
+                RED,
+            );
+        }
+        let hovered = layout.control_at(mouse);
+        for control in &layout.controls {
+            let bounds = control.bounds;
+            let hot = hovered.is_some_and(|c| std::ptr::eq(c, control));
+            let focused = self.focus == Some(control.target) && control.enabled;
+            let pressed = matches!(self.gesture, Some(Gesture::Overlay(Some(target))) if target == control.target)
+                && hot;
+            let inset = rrect(
+                bounds.x + 2.0,
+                bounds.y + 2.0,
+                bounds.width - 4.0,
+                bounds.height - 4.0,
+            );
+            if pressed {
+                drawing.draw_rectangle_rec(inset, HOVER);
+            } else if control.active {
+                drawing.draw_rectangle_rec(inset, SELECTED);
+                drawing.draw_rectangle_rec(
+                    rrect(inset.x, inset.y + inset.height - 2.0, inset.width, 2.0),
+                    BLUE,
+                );
+            } else if hot && control.enabled {
+                drawing.draw_rectangle_rec(inset, LAYER);
+            }
+            if focused {
+                drawing.draw_rectangle_lines_ex(inset, 2.0, BLUE);
+            }
+            let color = if !control.enabled {
+                DISABLED
+            } else if control.active {
+                BLUE
+            } else {
+                INK
+            };
+            let cx = bounds.x + bounds.width / 2.0;
+            let cy = bounds.y + bounds.height / 2.0;
+            match control.face {
+                Face::Icon(icon) => unsafe {
+                    ffi::GuiDrawIcon(icon as i32, cx as i32 - 8, cy as i32 - 8, 1, color.into());
+                },
+                Face::Ellipsis => {
+                    for offset in [-5, 0, 5] {
+                        drawing.draw_circle(cx as i32 + offset, cy as i32, 1.5, color);
+                    }
+                }
+                Face::Step(plus) => {
+                    drawing.draw_rectangle_rec(rrect(cx - 6.0, cy - 1.0, 12.0, 2.0), color);
+                    if plus {
+                        drawing.draw_rectangle_rec(rrect(cx - 1.0, cy - 6.0, 2.0, 12.0), color);
+                    }
+                }
+                Face::Swatch => {
+                    let swatch =
+                        if matches!(state.mode, Mode::TypingText | Mode::UsingTool(Tool::Text)) {
+                            state.text_color.0
+                        } else {
+                            state.foreground_color.0
+                        };
+                    let well = rrect(cx - 8.0, cy - 8.0, 16.0, 16.0);
+                    drawing.draw_rectangle_rec(well, swatch);
+                    drawing.draw_rectangle_lines_ex(well, 1.0, MUTED);
+                }
+                Face::Zoom | Face::Size => {
+                    let label = match control.face {
+                        Face::Size if state.using_text_tool_or_typing() => {
+                            format!("{} px", state.text_size.0)
+                        }
+                        Face::Size => format!("{:.0} px", brush.brush_size),
+                        _ => format!("{:.0}%", state.camera.zoom * 100.0),
+                    };
+                    let x = cx - font.measure_text(&label, 13.0, 0.0).x / 2.0;
+                    text(drawing, font, &label, x, cy - 7.0, 13.0, color);
+                }
+                Face::Label => text(
+                    drawing,
+                    font,
+                    control.label,
+                    bounds.x + 8.0,
+                    cy - 7.0,
+                    13.0,
+                    color,
+                ),
+                Face::Location(index) => {
+                    let location = state.locations[index];
+                    let coordinate = |n: f32| {
+                        if n.abs() < 100_000.0 {
+                            format!("{n:.0}")
+                        } else {
+                            format!("{n:.0e}")
+                        }
+                    };
+                    let coords = format!("{}, {}", coordinate(location.x), coordinate(location.y));
+                    let label = if bounds.width < 160.0 || index > 999 {
+                        format!("{:02}", index + 1)
+                    } else {
+                        format!("Location {:02}", index + 1)
+                    };
+                    let right = bounds.x + bounds.width - 8.0;
+                    text(drawing, font, &label, bounds.x + 8.0, cy - 7.0, 13.0, color);
+                    text(
+                        drawing,
+                        font,
+                        &coords,
+                        right - font.measure_text(&coords, 12.0, 0.0).x,
+                        cy - 6.0,
+                        12.0,
+                        MUTED,
+                    );
+                }
+            }
+        }
+        let tooltip = hovered.or_else(|| {
+            if state.mode == Mode::UsingTool(Tool::ColorPicker) {
+                return None;
+            }
+            layout
+                .controls
+                .iter()
+                .find(|c| c.enabled && self.focus == Some(c.target))
+        });
+        if let Some(control) =
+            tooltip.filter(|c| !c.label.is_empty() && !matches!(c.face, Face::Label))
+        {
+            let b = control.bounds;
+            let width = font.measure_text(control.label, 12.0, 0.0).x.ceil() + 16.0;
+            let x =
+                (b.x + (b.width - width) / 2.0).clamp(4.0, (layout.width - width - 4.0).max(4.0));
+            let y = if b.y + b.height + 32.0 > layout.height {
+                b.y - 32.0
+            } else {
+                b.y + b.height + 4.0
+            };
+            drawing.draw_rectangle_rec(rrect(x, y, width, 28.0), INK);
+            text(
+                drawing,
+                font,
+                control.label,
+                x + 8.0,
+                y + 7.0,
+                12.0,
+                SURFACE,
+            );
+        }
+    }
+}
+
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Clean mode", "F2"),
+    ("Locations / save", "F3 / U"),
+    ("Tool dock", "F4"),
+    ("Shortcuts", "/"),
+    ("Move focus", "Tab / Shift+Tab"),
+    ("Activate focus", "Enter"),
+    ("Clear focus", "Esc"),
+    ("Draw / erase / text", "Q / E / T"),
+    ("Select / eyedropper", "G / C"),
+    ("Undo / redo", "Z / R"),
+    ("Pan / zoom", "WASD / K, L"),
+    ("Brush / text size", "[ / ]"),
+];
+
+fn help_line_height(height: f32, panel_y: f32) -> f32 {
+    ((height - PADDING - panel_y - HEADER - 8.0) / SHORTCUTS.len() as f32)
+        .floor()
+        .clamp(14.0, 20.0)
+}
+
+fn hit(bounds: Rectangle, mouse: Vector2) -> bool {
+    mouse.x >= bounds.x
+        && mouse.x < bounds.x + bounds.width
+        && mouse.y >= bounds.y
+        && mouse.y < bounds.y + bounds.height
+}
+
+fn text(
+    drawing: &mut RaylibDrawHandle,
+    font: &impl RaylibFont,
+    value: &str,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: Color,
+) {
+    drawing.draw_text_ex(font, value, rvec2(x.floor(), y.floor()), size, 0.0, color);
+}
+
+fn panel_heading(
+    drawing: &mut RaylibDrawHandle,
+    font: &impl RaylibFont,
+    bounds: Rectangle,
+    label: &str,
+) {
+    text(
+        drawing,
+        font,
+        label,
+        bounds.x + 12.0,
+        bounds.y + 12.0,
+        14.0,
+        INK,
+    );
+    drawing.draw_rectangle_rec(
+        rrect(
+            bounds.x + 1.0,
+            bounds.y + HEADER - 1.0,
+            bounds.width - 2.0,
+            1.0,
+        ),
+        BORDER,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brush() -> Brush {
+        Brush {
+            brush_type: BrushType::Drawing,
+            brush_size: 8.0,
+        }
+    }
+
+    fn layout(ui: &WhiteboardUi) -> Layout {
+        ui.layout(1280, 720, &State::default(), &brush())
+    }
+
+    #[test]
+    fn pointer_owner_does_not_change_when_crossing_ui() {
+        let mut ui = WhiteboardUi::default();
+        let layout = layout(&ui);
+        let canvas = rvec2(400.0, 400.0);
+        let draw = rvec2(40.0, 40.0);
+        assert!(ui.pointer(&layout, canvas, true, false).canvas_down);
+        assert!(ui.pointer(&layout, draw, true, true).canvas_down);
+        let release = ui.pointer(&layout, draw, false, false);
+        assert!(!release.canvas_down);
+        assert_eq!(release.action, None);
+        assert!(!ui.pointer(&layout, draw, true, false).canvas_down);
+        assert!(!ui.pointer(&layout, canvas, true, false).canvas_down);
+        assert_eq!(ui.pointer(&layout, canvas, false, false).action, None);
+        ui.pointer(&layout, draw, true, false);
+        let release = ui.pointer(&layout, draw, false, false);
+        assert_eq!(
+            release.action,
+            Some(Command(ChangeBrushType(BrushType::Drawing)))
+        );
+    }
+
+    #[test]
+    fn picker_owns_its_release_even_when_no_longer_blocking() {
+        let mut ui = WhiteboardUi::default();
+        let layout = layout(&ui);
+        let draw = rvec2(40.0, 40.0);
+        for (down, blocked) in [(true, true), (true, false), (false, false)] {
+            let frame = ui.pointer(&layout, draw, down, blocked);
+            assert!(frame.picker_owned);
+            assert!(!frame.canvas_down);
+            assert_eq!(frame.action, None);
+        }
+        assert!(!ui.pointer(&layout, draw, false, true).picker_owned);
+    }
+
+    #[test]
+    fn clean_mode_hides_every_surface_without_resetting_panels_or_leaking_a_drag() {
+        let mut ui = WhiteboardUi::default();
+        ui.toggle_locations();
+        ui.toggle_help();
+        ui.toggle_dock();
+        let state = State {
+            is_recording_inputs: true,
+            ..State::default()
+        };
+        let before = ui.layout(1280, 720, &state, &brush());
+        let canvas = rvec2(400.0, 400.0);
+        let toggle = rvec2(504.0, 40.0);
+        assert!(before.locations.is_some() && before.help.is_some() && before.recording.is_some());
+        assert!(!before.contains(rvec2(40.0, 40.0)));
+        ui.pointer(&before, toggle, true, false);
+        ui.toggle_clean();
+        let hidden = ui.layout(1280, 720, &state, &brush());
+        assert!(hidden.surfaces.is_empty() && hidden.controls.is_empty());
+        assert!(!ui.scroll(&hidden, toggle, -1.0));
+        assert!(!ui.pointer(&hidden, canvas, true, false).canvas_down);
+        ui.toggle_clean();
+        let after = ui.layout(1280, 720, &state, &brush());
+        assert_eq!(ui.pointer(&after, toggle, false, false).action, None);
+        assert_eq!(before.surfaces, after.surfaces);
+    }
+
+    #[test]
+    fn locations_scroll_and_keep_replay_rows_stable() {
+        let mut ui = WhiteboardUi::default();
+        let state = State {
+            locations: vec![rvec2(0.0, 0.0); 50],
+            ..State::default()
+        };
+        assert!(ui.layout(1280, 720, &state, &brush()).locations.is_none());
+        ui.toggle_locations();
+        let layout = ui.layout(1280, 720, &state, &brush());
+        assert_eq!(
+            layout.control_at(rvec2(544.0, 40.0)).unwrap().target,
+            ToggleLocations.into()
+        );
+        for (index, y) in [134.0, 170.0].into_iter().enumerate() {
+            assert_eq!(
+                layout.control_at(rvec2(1152.0, y)).unwrap().target,
+                JumpLocation(index).into()
+            );
+        }
+        let row = rvec2(1152.0, 134.0);
+        assert!(ui.scroll(&layout, row, -1.0));
+        let scrolled = ui.layout(1280, 720, &state, &brush());
+        assert_eq!(
+            scrolled.control_at(row).unwrap().target,
+            JumpLocation(1).into()
+        );
+        assert!(ui.scroll(&scrolled, row, -100.0));
+        let end = ui.layout(1280, 720, &state, &brush()).locations.unwrap();
+        assert_eq!(end.first + end.rows, state.locations.len());
+    }
+
+    #[test]
+    fn all_surfaces_fit_without_overlaps_at_supported_sizes() {
+        let mut ui = WhiteboardUi::default();
+        ui.toggle_help();
+        ui.toggle_locations();
+        ui.menu = true;
+        let state = State {
+            locations: vec![rvec2(0.0, 0.0); 20],
+            is_recording_inputs: true,
+            ..State::default()
+        };
+        for (width, height) in [
+            (480, 360),
+            (767, 360),
+            (768, 360),
+            (879, 360),
+            (880, 360),
+            (1280, 720),
+        ] {
+            let layout = ui.layout(width, height, &state, &brush());
+            for (index, b) in layout.surfaces.iter().enumerate() {
+                assert!(b.x >= PADDING && b.y >= PADDING);
+                assert!(b.x + b.width <= width as f32 - PADDING);
+                assert!(b.y + b.height <= height as f32 - PADDING);
+                assert!(layout.surfaces[index + 1..].iter().all(|other| {
+                    b.x + b.width <= other.x
+                        || other.x + other.width <= b.x
+                        || b.y + b.height <= other.y
+                        || other.y + other.height <= b.y
+                }));
+            }
+            for c in &layout.controls {
+                assert!(layout.contains(rvec2(c.bounds.x, c.bounds.y)));
+                assert_eq!(
+                    layout
+                        .control_at(rvec2(c.bounds.x, c.bounds.y))
+                        .unwrap()
+                        .target,
+                    c.target
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_focus_wraps_activates_and_clears_without_toggling_panels() {
+        let mut ui = WhiteboardUi::default();
+        let before = layout(&ui);
+        assert_eq!(
+            ui.keyboard(&before, Some(false), true, false),
+            Some(Zoom(1.0))
+        );
+        assert_eq!(
+            ui.keyboard(&before, Some(true), true, false),
+            Some(Command(ChangeBrushType(BrushType::Drawing)))
+        );
+        assert!(ui.has_focus());
+        ui.toggle_dock();
+        assert!(!ui.has_focus());
+        ui.toggle_help();
+        let help = layout(&ui);
+        assert_eq!(
+            ui.keyboard(&help, Some(false), true, false),
+            Some(Command(ToggleKeymapWindow))
+        );
+        assert_eq!(ui.keyboard(&help, None, true, true), None);
+        assert!(!ui.has_focus());
+        assert!(ui.help);
+    }
+
+    #[test]
+    fn size_inspector_adjusts_text_while_typing_without_opening_the_file_menu() {
+        let mut ui = WhiteboardUi::default();
+        let state = State {
+            mode: Mode::TypingText,
+            ..State::default()
+        };
+        let layout = ui.layout(480, 360, &state, &brush());
+        let size = rvec2(428.0, 40.0);
+        ui.pointer(&layout, size, true, false);
+        assert_eq!(ui.pointer(&layout, size, false, false).action, None);
+        let details_layout = ui.layout(480, 360, &state, &brush());
+        assert!(details_layout.details.is_some());
+        let plus = rvec2(96.0, 228.0);
+        ui.pointer(&details_layout, plus, true, false);
+        assert_eq!(
+            ui.pointer(&details_layout, plus, false, false).action,
+            Some(AdjustToolSize(1.0))
+        );
+        assert!(!ui.menu);
+    }
+
+    #[test]
+    fn typing_disables_commands_but_leaves_canvas_view_controls_available() {
+        let ui = WhiteboardUi::default();
+        let state = State {
+            mode: Mode::TypingText,
+            ..State::default()
+        };
+        let layout = ui.layout(1280, 720, &state, &brush());
+        assert!(!layout.control_at(rvec2(40.0, 40.0)).unwrap().enabled);
+        assert!(layout.control_at(rvec2(240.0, 40.0)).unwrap().enabled);
+        assert!(layout.control_at(rvec2(584.0, 40.0)).unwrap().enabled);
+    }
+}

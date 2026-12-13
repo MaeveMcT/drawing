@@ -10,7 +10,6 @@ use image::{DynamicImage, ImageFormat, RgbaImage};
 use log::{debug, error, info};
 use raylib::automation::{AutomationEvent, AutomationEventList};
 use raylib::color::Color;
-use raylib::ffi::MouseButton;
 use raylib::math::rrect;
 use raylib::RaylibHandle;
 
@@ -101,7 +100,8 @@ pub fn process_key_pressed_events(
     processed_commands: &mut HashMap<PressCommand, bool>,
     automation_events_list: &mut AutomationEventList,
     automation_events: &mut Vec<AutomationEvent>,
-) {
+) -> bool {
+    let mut toggle_help = false;
     for (keys, command) in keymap.on_press.iter() {
         let mut all_keys_pressed = true;
 
@@ -124,106 +124,120 @@ pub fn process_key_pressed_events(
                 .entry(*command)
                 .and_modify(|processed| *processed = true);
 
-            use PressCommand::*;
-            match command {
-                ToggleDebugging => *debugging = !*debugging,
-                Save => {
-                    if let Some(current_path) = state.output_path.clone() {
-                        if let Err(err) = save(state, &current_path) {
-                            eprintln!(
-                                "Could not save {}. Error: {}",
-                                current_path.to_string_lossy(),
-                                err
-                            )
-                        }
-                    } else {
-                        save_with_file_picker(state);
-                    }
-                }
-                SaveAs => {
-                    save_with_file_picker(state);
-                }
-                Load => {
-                    persistence::load_with_file_picker(state);
-                }
-                Undo => {
-                    state.undo();
-                }
-                Redo => {
-                    state.redo();
-                }
-                // TODO(reece): Want to check if a brush stroke is already happening? Could just cut
-                // the working stroke off when changing brush type
-                ChangeBrushType(new_type) => {
-                    state.mode = Mode::UsingTool(Tool::Brush);
-                    brush.brush_type = *new_type;
-                }
-                UseTextTool => {
-                    state.mode = Mode::UsingTool(Tool::Text);
-                    // TODO: Exit text mode without 'saving'
-                }
-                PickBackgroundColor => {
-                    let picker_width = 100;
-                    let picker_height = 100;
+            if *command == PressCommand::ToggleKeymapWindow {
+                toggle_help = true;
+            } else {
+                execute_press_command(
+                    *command,
+                    debugging,
+                    rl,
+                    brush,
+                    state,
+                    automation_events_list,
+                    automation_events,
+                );
+            }
+        }
+    }
+    toggle_help
+}
 
-                    state.mode = Mode::PickingBackgroundColor(GuiColorPickerInfo {
-                        initiation_pos: state.mouse_pos,
-                        bounds: rrect(
-                            state.mouse_pos.x - (picker_width as f32 / 2.0),
-                            state.mouse_pos.y - (picker_height as f32 / 2.0),
-                            picker_width,
-                            picker_height,
-                        ),
-                        picker_slider_x_padding: 50.0,
-                    });
+pub(crate) fn execute_press_command(
+    command: PressCommand,
+    debugging: &mut bool,
+    rl: &mut RaylibHandle,
+    brush: &mut Brush,
+    state: &mut State,
+    automation_events_list: &mut AutomationEventList,
+    automation_events: &mut Vec<AutomationEvent>,
+) {
+    use PressCommand::*;
+    match command {
+        ToggleDebugging => *debugging = !*debugging,
+        Save => {
+            if let Some(current_path) = state.output_path.clone() {
+                if let Err(err) = save(state, &current_path) {
+                    eprintln!(
+                        "Could not save {}. Error: {}",
+                        current_path.to_string_lossy(),
+                        err
+                    )
                 }
-                UseColorPicker => {
-                    state.mode = Mode::UsingTool(Tool::ColorPicker);
-                }
-                UseSelectionPicker => {
-                    state.mode = Mode::UsingTool(Tool::Selection);
-                }
-                RecordLocation => state.locations.push(state.camera.target),
-                ToggleKeymapWindow => match state.mode {
-                    Mode::ShowingKeymapPanel => state.mode = Mode::default(),
-                    _ => state.mode = Mode::ShowingKeymapPanel,
-                },
-                ToggleRecording => {
-                    if state.is_playing_inputs {
-                        // Don't want to start recording because we replayed the toggle recording
-                        // input :)
+            } else {
+                save_with_file_picker(state);
+            }
+        }
+        SaveAs => {
+            save_with_file_picker(state);
+        }
+        Load => {
+            persistence::load_with_file_picker(state);
+        }
+        Undo => {
+            state.undo();
+        }
+        Redo => {
+            state.redo();
+        }
+        // TODO(reece): Want to check if a brush stroke is already happening? Could just cut
+        // the working stroke off when changing brush type
+        ChangeBrushType(new_type) => {
+            state.mode = Mode::UsingTool(Tool::Brush);
+            brush.brush_type = new_type;
+        }
+        UseTextTool => {
+            state.mode = Mode::UsingTool(Tool::Text);
+            // TODO: Exit text mode without 'saving'
+        }
+        PickBackgroundColor => {
+            state.mode = Mode::PickingBackgroundColor(GuiColorPickerInfo::new(
+                state.mouse_pos,
+                rl.get_screen_width(),
+                rl.get_screen_height(),
+            ));
+        }
+        UseColorPicker => {
+            state.mode = Mode::UsingTool(Tool::ColorPicker);
+        }
+        UseSelectionPicker => {
+            state.mode = Mode::UsingTool(Tool::Selection);
+        }
+        RecordLocation => state.locations.push(state.camera.target),
+        ToggleKeymapWindow => {}
+        ToggleRecording => {
+            if state.is_playing_inputs {
+                // Don't want to start recording because we replayed the toggle recording
+                // input :)
+            } else {
+                if state.is_recording_inputs {
+                    rl.stop_automation_event_recording();
+                    state.is_recording_inputs = false;
+                    if automation_events_list.export(RECORDING_OUTPUT_PATH) {
+                        // TODO: Really need a way to easily put info messages in the UI
+                        println!("Recording saved to {}", RECORDING_OUTPUT_PATH);
                     } else {
-                        if state.is_recording_inputs {
-                            rl.stop_automation_event_recording();
-                            state.is_recording_inputs = false;
-                            if automation_events_list.export(RECORDING_OUTPUT_PATH) {
-                                // TODO: Really need a way to easily put info messages in the UI
-                                println!("Recording saved to {}", RECORDING_OUTPUT_PATH);
-                            } else {
-                                eprintln!("Couldn't save recording file to {}: Don't have any more info than that I'm afraid :/", RECORDING_OUTPUT_PATH);
-                            }
-                        } else {
-                            state.is_recording_inputs = true;
-                            rl.set_automation_event_base_frame(0);
-                            rl.start_automation_event_recording();
-                        }
+                        eprintln!("Couldn't save recording file to {}: Don't have any more info than that I'm afraid :/", RECORDING_OUTPUT_PATH);
                     }
+                } else {
+                    state.is_recording_inputs = true;
+                    rl.set_automation_event_base_frame(0);
+                    rl.start_automation_event_recording();
                 }
-                LoadAndPlayRecordedInputs => {
-                    if state.is_recording_inputs {
-                        info!("Not loading inputs as we're currently recording");
-                    } else {
-                        let default_recording_path = Path::new(RECORDING_OUTPUT_PATH);
-                        match load_replay(
-                            default_recording_path,
-                            rl,
-                            automation_events_list,
-                            automation_events,
-                        ) {
-                            Some(_) => play_replay(state),
-                            None => error!("Error loading replay"),
-                        }
-                    }
+            }
+        }
+        LoadAndPlayRecordedInputs => {
+            if state.is_recording_inputs {
+                info!("Not loading inputs as we're currently recording");
+            } else {
+                let default_recording_path = Path::new(RECORDING_OUTPUT_PATH);
+                match load_replay(
+                    default_recording_path,
+                    rl,
+                    automation_events_list,
+                    automation_events,
+                ) {
+                    Some(_) => play_replay(state),
+                    None => error!("Error loading replay"),
                 }
             }
         }
@@ -413,51 +427,5 @@ pub fn append_input_to_working_text(
         // unwrap at the time
         None => (), // TODO: FIXME: Some sort of logging/let the user know for
                     // unrepresentable character?
-    }
-}
-
-/// Checking for mouse button presses doesn't play well with Raylib automation events.
-/// Consider if is_mouse_button_down works for your use case, and this will play nicer with
-/// Raylib's automation events
-pub fn is_mouse_button_pressed(
-    rl: &mut RaylibHandle,
-    button: MouseButton,
-    mouse_buttons_pressed_this_frame: &mut HashMap<MouseButton, bool>,
-) -> bool {
-    if rl.is_mouse_button_pressed(button) {
-        debug!("{:?} was pressed", button);
-        mouse_buttons_pressed_this_frame
-            .entry(button)
-            .and_modify(|b| *b = true);
-        return true;
-    } else {
-        return false;
-    }
-}
-
-pub fn was_mouse_button_released(
-    rl: &mut RaylibHandle,
-    button: MouseButton,
-    mouse_buttons_pressed_last_frame: &HashMap<MouseButton, bool>,
-) -> bool {
-    return !rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT)
-        && *mouse_buttons_pressed_last_frame.get(&button).unwrap(); // Should be a safe unwrap, the
-                                                                    // hashmap should be pre
-                                                                    // populated with needed mouse
-                                                                    // keys
-}
-
-pub fn is_mouse_button_down(
-    rl: &mut RaylibHandle,
-    button: MouseButton,
-    buttons_pressed_this_frame: &mut HashMap<MouseButton, bool>,
-) -> bool {
-    if rl.is_mouse_button_down(button) {
-        buttons_pressed_this_frame
-            .entry(button)
-            .and_modify(|b| *b = true);
-        return true;
-    } else {
-        return false;
     }
 }

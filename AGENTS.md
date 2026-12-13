@@ -1,0 +1,40 @@
+# Working on draw-app
+
+## Build and run
+
+Draw-app is a single Rust desktop binary for freehand diagramming on a Raylib canvas. Run commands from the repository root.
+
+| Task | Command |
+| --- | --- |
+| Build with the checked-in lockfile | `cargo build --locked` |
+| Open the canvas | `cargo run` |
+| Run unit tests without opening a window | `cargo test --locked` |
+| Run unit tests and all replay regressions | `./run-test.sh` |
+| Check formatting and lint | `cargo fmt --check`; `cargo clippy --locked --all-targets` |
+
+Native builds use CMake, a C toolchain, and bindgen/libclang through `raylib-sys`. Cargo warns that `[source.*]` in `Cargo.toml` is unused: normal builds resolve dependencies from crates.io and its cache, not `vendor/`. The vendored Raylib is 3.7; the lockfile uses 5.5.1. When checking Raylib APIs or automation behavior, read the locked version's source.
+
+## Where changes belong
+
+- **Input and tools:** `src/app.rs::run` owns the frame loop and tool state. Buttons and shortcuts share command execution in `src/input.rs`; `default_keymap` in `src/app.rs` defines bindings. Raylib automation does not reliably reproduce `is_mouse_button_pressed`, so derive gesture edges from polled held state.
+- **Native overlays:** `src/whiteboard_ui.rs` shares one screen-space layout for hit-testing and drawing. The gesture owner is fixed from press through release, even if a panel closes. Keep the viewport and canvas font independent from the overlays and their IBM Plex font. For theme and layout decisions, see the [Carbon design notes](docs/carbon-ui-research.md).
+- **Geometry and drawing:** The loop converts screen mouse coordinates to world coordinates before manipulating canvas objects. Canvas drawing is inside `begin_mode2D`; GUI drawing is outside it. `Thing::bounding_box` is shared by selection and bounding-box overlays. Resize handles use a screen-pixel size divided by zoom. Check the normal and move-preview draw paths (`draw_thing` and `draw_thing_at_offset` in `src/render.rs`); both use image, text, stroke order from back to front.
+- **Undo and selection:** `Thing` wraps a `Renderable` (stroke, text, or image); `State` in `src/state.rs` keeps live and removed objects in separate slot maps. Moving between those maps assigns a new `ThingKey`; undo/redo transfers add/remove actions with the returned key. Follow the `*_with_undo` methods for committed edits. Move draws an offset preview and applies the delta on release; resize previews from captured original geometry and commits one before/after action on release. Only text and images resize.
+- **Persistence and images:** `src/persistence.rs` serializes `State` directly as unversioned JSON, including undo/redo and the graveyard. Selection, mode, and replay bookkeeping are skipped. Treat changes to serialized types as save-format changes. Pasted images store embedded base64 PNG data; GPU textures are a runtime cache. `sync_image_textures` checks PNG allocation identity as well as `ThingKey` because loading a different drawing can reuse keys.
+
+## Regression tests
+
+Use colocated Rust tests in `state.rs` for undoable edits, `replay.rs` for debugger scheduling, and `persistence.rs` for save/load round trips. Use replay fixtures for interactions that cross input, frame processing, and drawing state. See [README: Testing](README.md#testing) for fixture layout and debugger controls. The suite opens a Raylib window; clipboard cases also need a working system clipboard and run serially because they temporarily replace its contents.
+
+To run one fixture and inspect its snapshot without touching the golden file:
+
+```sh
+actual=$(mktemp)
+cargo run -- test --replay-path tests/locations/locations.rae --snapshot-path "$actual" --quit-after-replay
+diff -u tests/locations/expected-state.json "$actual"
+rm -f "$actual"
+```
+
+- **Record:** `V` starts/stops recording and exports `recording.rae` in the working directory, so preserve any existing recording first. For fixture text entry, add event type `24` with the Unicode code point in the first parameter; Raylib records key states, not characters.
+- **Finish:** Keep a later-frame type `0` no-op after the last meaningful event. Normal replay can snapshot and quit as soon as it injects the final event, before the frame loop consumes that input. For frame scheduling or paused-input bugs, check both `replay_inputs` and `debug_replay_after_frame` in `src/replay.rs`; debug replay separates rendering from simulation and restores recorded held input when stepping.
+- **Compare:** Review observable changes in `expected-state.json`; it comes from `src/test_snapshot.rs`, not the drawing save serializer. It records live objects and history counts, not internal keys or action payloads. For clipboard fixtures, pass `--clipboard-image-path` or `--clipboard-text-path` as appropriate (the runner does this automatically). Use disposable output paths: snapshot and save outputs overwrite the supplied file.

@@ -11,6 +11,7 @@ mod render;
 mod replay;
 mod state;
 mod test_snapshot;
+mod whiteboard_ui;
 
 #[derive(Parser)]
 struct Args {
