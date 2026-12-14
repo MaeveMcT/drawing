@@ -119,6 +119,8 @@ impl LegacyFile {
                 keys.retain_mut(|key| remap(key, &live_keys));
                 (!keys.is_empty()).then_some(Action::MoveThings(keys, delta))
             }
+            // In-place text edits were introduced after the legacy format.
+            Action::EditText { .. } => None,
             Action::ResizeThings(mut changes) => {
                 changes.retain_mut(|change| remap(&mut change.key, &live_keys));
                 (!changes.is_empty()).then_some(Action::ResizeThings(changes))

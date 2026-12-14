@@ -209,9 +209,14 @@ pub(crate) enum Action {
     RemoveThing(ThingKey),
     MoveThings(Vec<ThingKey>, Vector2),
     ResizeThings(Vec<ResizeChange>),
+    EditText {
+        key: ThingKey,
+        before: Text,
+        after: Text,
+    },
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct Text {
     pub content: String,
     pub position: Option<Vector2>,

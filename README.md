@@ -86,7 +86,7 @@ Two types of key inputs:
 | Ctrl + Mouse wheel | Change text size in text or typing mode|
 
 ### Text Tool
-Select the text tool, click where the text should begin, and type. Use the dock’s color swatch and size controls to adjust the draft. Press **Enter** to commit it or hold **Backspace** to remove characters.
+Select the Text tool (**T**). Click empty space to create text, or click an existing text object to edit it in place. A click selects the topmost text; **Alt/Option-click** cycles through text objects that overlap at that point. Use **←/→**, **Home/End**, **Backspace/Delete**, or **Ctrl/Cmd+A** to edit the draft. The dock’s swatch and size controls still apply while typing. **Enter** commits one undoable edit; **Esc** cancels. Committing an empty edit removes the object.
 
 ### Build and run
 

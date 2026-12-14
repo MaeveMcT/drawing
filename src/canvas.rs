@@ -3,7 +3,8 @@ use std::time::Duration;
 use raylib::prelude::{rrect, rvec2, Color, Rectangle, Vector2};
 
 use crate::document::{
-    BoundingBox2D, CanvasImage, Point, Renderable, ResizeChange, Stroke, Text, Thing,
+    BoundingBox2D, CanvasImage, Point, Renderable, ResizeChange, Stroke, Text, TextColor, TextSize,
+    Thing, ThingKey,
 };
 use crate::state::{Brush, BrushType, Mode, State, Tool};
 
@@ -11,7 +12,8 @@ use crate::state::{Brush, BrushType, Mode, State, Tool};
 pub(crate) struct Canvas {
     pointer_down: bool,
     stroke: Option<Stroke>,
-    text: Option<Text>,
+    text: Option<TextDraft>,
+    last_text_hit: Option<ThingKey>,
     moving: Option<(Vector2, Vector2)>,
     resize: Option<Resize>,
     since_backspace: Duration,
@@ -22,6 +24,61 @@ pub(crate) struct CanvasPointer {
     pub down: bool,
     pub tool_color_open_or_closed: bool,
     pub sampled_color: Color,
+    pub cycle_text: bool,
+}
+
+pub(crate) enum TextInput {
+    Insert(char),
+    Left,
+    Right,
+    Home,
+    End,
+    Backspace,
+    Delete,
+    SelectAll,
+    Commit,
+    Cancel,
+}
+
+pub(crate) struct TextDraft {
+    pub target: Option<ThingKey>,
+    pub text: Text,
+    pub cursor: usize,
+    pub select_all: bool,
+    previous_style: Option<(TextSize, TextColor)>,
+}
+
+impl TextDraft {
+    fn previous(&self) -> usize {
+        self.text.content[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(index, _)| index)
+    }
+
+    fn next(&self) -> usize {
+        self.text.content[self.cursor..]
+            .chars()
+            .next()
+            .map_or(self.cursor, |ch| self.cursor + ch.len_utf8())
+    }
+
+    fn clear_selection(&mut self) -> bool {
+        if std::mem::take(&mut self.select_all) {
+            self.text.content.clear();
+            self.cursor = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn insert(&mut self, mut content: String) {
+        content.retain(|ch| ch != '\0');
+        self.clear_selection();
+        self.text.content.insert_str(self.cursor, &content);
+        self.cursor += content.len();
+    }
 }
 
 pub(crate) enum Paste {
@@ -49,7 +106,9 @@ impl Canvas {
         measure_text: impl Fn(&Text) -> Vector2,
     ) {
         self.since_backspace += elapsed;
-        let released = std::mem::replace(&mut self.pointer_down, pointer.down) && !pointer.down;
+        let was_down = std::mem::replace(&mut self.pointer_down, pointer.down);
+        let released = was_down && !pointer.down;
+        let pressed = !was_down && pointer.down;
         let Mode::UsingTool(tool) = state.mode else {
             return;
         };
@@ -80,10 +139,8 @@ impl Canvas {
                     }
                 }
             }
-            Tool::Text if pointer.down && !pointer.tool_color_open_or_closed => {
-                self.text
-                    .get_or_insert_with(|| text_at(state, position, String::new()));
-                state.mode = Mode::TypingText;
+            Tool::Text if pressed && !pointer.tool_color_open_or_closed => {
+                self.begin_text(state, position, pointer.cycle_text, &measure_text);
             }
             Tool::ColorPicker if pointer.down => {
                 state.foreground_color.0 = pointer.sampled_color;
@@ -170,42 +227,133 @@ impl Canvas {
         state.mode = Mode::default();
     }
 
-    pub(crate) fn edit_text(
+    fn begin_text(
         &mut self,
         state: &mut State,
-        backspace: bool,
-        commit: bool,
-        character: Option<char>,
+        position: Vector2,
+        cycle: bool,
+        measure: &impl Fn(&Text) -> Vector2,
     ) {
-        if backspace && self.since_backspace >= Duration::from_millis(100) {
-            if let Some(text) = &mut self.text {
-                text.content.pop();
+        // Drawing and hit-testing use the same bounds and order; work from
+        // front to back within the text layer, independent of strokes/images.
+        let mut hits: Vec<_> = state
+            .drawing
+            .things()
+            .filter_map(|(key, thing)| {
+                let Renderable::Text(text) = &thing.kind else {
+                    return None;
+                };
+                thing
+                    .bounding_box(measure)?
+                    .rect()
+                    .check_collision_point_rec(position)
+                    .then_some((key, text))
+            })
+            .collect();
+        hits.reverse();
+        let target = if cycle && hits.len() > 1 {
+            let previous = hits
+                .iter()
+                .position(|(key, _)| Some(*key) == self.last_text_hit)
+                .unwrap_or(0);
+            hits.get((previous + 1) % hits.len()).copied()
+        } else {
+            hits.first().copied()
+        };
+        let (target, text, previous_style) = if let Some((key, text)) = target {
+            let previous = (state.text_size, state.text_color);
+            state.text_size = text.size;
+            state.text_color = text.color;
+            (Some(key), text.clone(), Some(previous))
+        } else {
+            (None, text_at(state, position, String::new()), None)
+        };
+        self.last_text_hit = target;
+        self.text = Some(TextDraft {
+            target,
+            cursor: text.content.len(),
+            text,
+            select_all: false,
+            previous_style,
+        });
+        state.mode = Mode::TypingText;
+    }
+
+    pub(crate) fn edit_text(&mut self, state: &mut State, input: TextInput) {
+        use TextInput::*;
+        let Some(draft) = &mut self.text else {
+            return;
+        };
+        match input {
+            Insert(ch) => draft.insert(ch.to_string()),
+            SelectAll => draft.select_all = !draft.text.content.is_empty(),
+            Left | Right | Home | End => {
+                draft.cursor = match input {
+                    Left if draft.select_all => 0,
+                    Right if draft.select_all => draft.text.content.len(),
+                    Left => draft.previous(),
+                    Right => draft.next(),
+                    Home => draft.text.content[..draft.cursor]
+                        .rfind('\n')
+                        .map_or(0, |i| i + 1),
+                    End => draft.text.content[draft.cursor..]
+                        .find('\n')
+                        .map_or(draft.text.content.len(), |i| draft.cursor + i),
+                    _ => unreachable!(),
+                };
+                draft.select_all = false;
             }
-            self.since_backspace = Duration::ZERO;
-        }
-        if commit {
-            if let Some(mut text) = self.text.take().filter(|text| !text.content.is_empty()) {
-                text.color = state.text_color;
-                text.size = state.text_size;
-                state.drawing.add_thing_with_undo(Thing {
-                    kind: Renderable::Text(text),
-                });
+            Backspace | Delete => {
+                if matches!(input, Backspace) {
+                    if self.since_backspace < Duration::from_millis(100) {
+                        return;
+                    }
+                    self.since_backspace = Duration::ZERO;
+                }
+                if !draft.clear_selection() {
+                    let (start, end) = if matches!(input, Backspace) {
+                        (draft.previous(), draft.cursor)
+                    } else {
+                        (draft.cursor, draft.next())
+                    };
+                    draft.text.content.drain(start..end);
+                    draft.cursor = start;
+                }
             }
-            state.mode = Mode::default();
-        } else if let (Some(text), Some(character)) = (&mut self.text, character) {
-            text.content.push(character);
+            Commit | Cancel => {
+                let mut draft = self.text.take().unwrap();
+                if matches!(input, Commit) {
+                    draft.text.color = state.text_color;
+                    draft.text.size = state.text_size;
+                    if let Some(key) = draft.target {
+                        state.drawing.edit_text_with_undo(key, draft.text);
+                    } else if !draft.text.content.is_empty() {
+                        state.drawing.add_thing_with_undo(Thing {
+                            kind: Renderable::Text(draft.text),
+                        });
+                    }
+                }
+                state.mode = if let Some((size, color)) = draft.previous_style {
+                    state.text_size = size;
+                    state.text_color = color;
+                    Mode::UsingTool(Tool::Text)
+                } else {
+                    Mode::default()
+                };
+            }
         }
     }
 
     pub(crate) fn paste(&mut self, state: &mut State, position: Vector2, paste: Paste) {
         let kind = match paste {
-            Paste::Text(content) => {
-                if let Some(text) = self
+            Paste::Text(mut content) => {
+                content.retain(|ch| ch != '\0');
+                if let Some(draft) = self
                     .text
                     .as_mut()
                     .filter(|_| state.mode == Mode::TypingText)
                 {
-                    text.content.push_str(&content);
+                    draft.insert(content);
                     return;
                 }
                 if content.is_empty() {
@@ -233,7 +381,7 @@ impl Canvas {
         self.stroke.as_ref()
     }
 
-    pub(crate) fn text(&self) -> Option<&Text> {
+    pub(crate) fn text(&self) -> Option<&TextDraft> {
         self.text.as_ref()
     }
 
@@ -306,6 +454,16 @@ mod tests {
     }
 
     fn pointer(canvas: &mut Canvas, state: &mut State, position: Vector2, down: bool) {
+        pointer_with_alt(canvas, state, position, down, false);
+    }
+
+    fn pointer_with_alt(
+        canvas: &mut Canvas,
+        state: &mut State,
+        position: Vector2,
+        down: bool,
+        alt: bool,
+    ) {
         canvas.update_pointer(
             state,
             &Brush {
@@ -317,6 +475,7 @@ mod tests {
                 down,
                 tool_color_open_or_closed: false,
                 sampled_color: Color::BLACK,
+                cycle_text: alt,
             },
             Duration::from_millis(100),
             measure_text,
@@ -386,15 +545,15 @@ mod tests {
         };
         pointer(&mut canvas, &mut state, rvec2(20, 30), true);
         assert_eq!(state.mode, Mode::TypingText);
-        canvas.edit_text(&mut state, false, false, Some('é'));
+        canvas.edit_text(&mut state, TextInput::Insert('é'));
         canvas.paste(&mut state, rvec2(100, 200), Paste::Text("π!".into()));
-        canvas.edit_text(&mut state, true, false, None);
-        assert_eq!(canvas.text().unwrap().content, "éπ");
+        canvas.edit_text(&mut state, TextInput::Backspace);
+        assert_eq!(canvas.text().unwrap().text.content, "éπ");
         assert!(state.drawing.things().next().is_none());
 
         state.text_size = TextSize(24);
         state.text_color = TextColor(Color::BLUE);
-        canvas.edit_text(&mut state, false, true, None);
+        canvas.edit_text(&mut state, TextInput::Commit);
         assert_eq!(state.mode, Mode::default());
         assert!(canvas.text().is_none());
         assert_eq!(only_text(&state).content, "éπ");
@@ -403,6 +562,48 @@ mod tests {
         assert_eq!(only_text(&state).color, TextColor(Color::BLUE));
         state.drawing.undo();
         assert!(state.drawing.things().next().is_none());
+    }
+
+    #[test]
+    fn text_edit_targets_the_front_object_and_alt_reaches_the_one_behind_it() {
+        fn content(state: &State, key: ThingKey) -> &str {
+            let Renderable::Text(text) = &state.drawing.thing(key).unwrap().kind else {
+                panic!("expected text");
+            };
+            &text.content
+        }
+        let mut state = State {
+            mode: Mode::UsingTool(Tool::Text),
+            ..State::default()
+        };
+        let mut canvas = Canvas::default();
+        let at = rvec2(20, 30);
+        let back = state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Text(text_at(&state, at, "back".into())),
+        });
+        let front = state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Text(text_at(&state, at, "aé".into())),
+        });
+        pointer(&mut canvas, &mut state, at + rvec2(5, 5), true);
+        pointer(&mut canvas, &mut state, at + rvec2(5, 5), false);
+        assert_eq!(canvas.text().unwrap().target, Some(front));
+        canvas.edit_text(&mut state, TextInput::Left);
+        canvas.edit_text(&mut state, TextInput::Insert('β'));
+        assert_eq!(content(&state, front), "aé"); // Draft hasn't mutated the drawing.
+        canvas.edit_text(&mut state, TextInput::Commit);
+        assert_eq!(content(&state, front), "aβé");
+        state.drawing.undo();
+        assert_eq!(content(&state, front), "aé");
+        state.drawing.redo();
+        assert_eq!(content(&state, front), "aβé");
+
+        pointer_with_alt(&mut canvas, &mut state, at + rvec2(5, 5), true, true);
+        assert_eq!(canvas.text().unwrap().target, Some(back));
+        canvas.edit_text(&mut state, TextInput::SelectAll);
+        canvas.edit_text(&mut state, TextInput::Insert('X'));
+        canvas.edit_text(&mut state, TextInput::Cancel);
+        assert_eq!(content(&state, back), "back");
+        assert_eq!(state.drawing.history_counts(), (3, 0, 0));
     }
 
     #[test]

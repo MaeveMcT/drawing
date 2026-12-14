@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::canvas::{selection_handle, Canvas};
+use crate::canvas::{selection_handle, Canvas, TextDraft};
 use crate::document::{Renderable, Stroke, Text, Thing, ThingKey};
 use crate::drawing::Drawing;
 use crate::gui::debug_draw_center_crosshair;
@@ -9,7 +9,7 @@ use log::error;
 use raylib::color::Color;
 use raylib::drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2D, RaylibMode2DExt};
 use raylib::math::{rrect, rvec2, Rectangle, Vector2};
-use raylib::text::WeakFont;
+use raylib::text::{RaylibFont, WeakFont};
 use raylib::texture::{Image, Texture2D};
 use raylib::{RaylibHandle, RaylibThread};
 
@@ -143,6 +143,12 @@ fn draw_bounding_boxes(
     }
 }
 
+/// Full glyph width for picking and editing, including Raylib DrawText spacing.
+pub(crate) fn measure_drawn_text(font: &WeakFont, text: &Text) -> Vector2 {
+    let size = text.size.0.max(10) as f32;
+    font.measure_text(&text.content, size, (size / 10.0).floor())
+}
+
 pub(crate) fn measure_canvas_text(font: &WeakFont, text: &Text) -> Vector2 {
     let content = std::ffi::CString::new(text.content.as_str()).unwrap();
     let size = unsafe {
@@ -197,6 +203,7 @@ impl CanvasRenderer {
         let screen_height = drawing.get_screen_height();
         let measure_text = |text: &Text| measure_canvas_text(font, text);
         let move_offset = canvas.move_offset();
+        let editing = canvas.text().and_then(|draft| draft.target);
         let camera_view_boundary = rrect(
             state.camera.offset.x / state.camera.zoom + state.camera.target.x
                 - screen_width as f32 / state.camera.zoom,
@@ -214,7 +221,7 @@ impl CanvasRenderer {
         // and avoids allocating or sorting a render list every frame.
         for layer in RENDER_LAYERS {
             for (thing_key, thing) in state.drawing.things() {
-                if thing.kind.render_layer() != layer {
+                if Some(thing_key) == editing || thing.kind.render_layer() != layer {
                     continue;
                 }
 
@@ -309,16 +316,8 @@ impl CanvasRenderer {
             );
         }
 
-        if let Some(working_text) = canvas.text() {
-            if let Some(pos) = working_text.position {
-                drawing_camera.draw_text(
-                    &working_text.content,
-                    pos.x as i32,
-                    pos.y as i32,
-                    state.text_size.0 as i32,
-                    state.text_color.0,
-                );
-            }
+        if let Some(draft) = canvas.text() {
+            draw_text_draft(&mut drawing_camera, font, draft, state);
         }
 
         if cursor.debugging {
@@ -368,6 +367,69 @@ impl CanvasRenderer {
                 Err(err) => error!("Could not upload pasted image to the GPU: {err}"),
             }
         }
+    }
+}
+
+fn draw_text_draft(
+    drawing: &mut impl RaylibDraw,
+    font: &WeakFont,
+    draft: &TextDraft,
+    state: &State,
+) {
+    let Some(pos) = draft.text.position else {
+        return;
+    };
+    let size = state.text_size.0.max(10) as f32;
+    let spacing = (size / 10.0).floor(); // Same spacing as Raylib DrawText.
+    let content = &draft.text.content;
+    let extent = font.measure_text(content, size, spacing);
+    let line_width = (extent.x + spacing).max(size / 2.0);
+    let ink = Color::new(0, 67, 206, 255);
+    let pad = (4.0 / state.camera.zoom).min(size / 2.0);
+    let frame = rrect(
+        pos.x - pad,
+        pos.y - pad,
+        line_width + 2.0 * pad,
+        extent.y.max(size) + 2.0 * pad,
+    );
+    if draft.target.is_some() || draft.select_all {
+        let background = if draft.select_all {
+            ink
+        } else {
+            state.drawing.background_color.0
+        };
+        drawing.draw_rectangle_rec(frame, background);
+        drawing.draw_rectangle_lines_ex(frame, 2.0 / state.camera.zoom, ink);
+    }
+    drawing.draw_text(
+        content,
+        pos.x as i32,
+        pos.y as i32,
+        size as i32,
+        if draft.select_all {
+            Color::WHITE
+        } else {
+            state.text_color.0
+        },
+    );
+    if !draft.select_all {
+        let before = &content[..draft.cursor];
+        let line = before.bytes().filter(|&byte| byte == b'\n').count();
+        let prefix = before.rsplit('\n').next().unwrap_or_default();
+        let offset_x = if prefix.is_empty() {
+            0.0
+        } else {
+            font.measure_text(prefix, size, spacing).x + spacing
+        };
+        // Raylib's default line gap is two world pixels.
+        let y = pos.y + line as f32 * (size + 2.0);
+        let x = pos.x + offset_x;
+        drawing.draw_line_ex(
+            rvec2(x, y),
+            rvec2(x, y + size),
+            2.0 / state.camera.zoom,
+            ink,
+        );
     }
 }
 

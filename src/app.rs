@@ -1,4 +1,4 @@
-use crate::canvas::{Canvas, CanvasPointer};
+use crate::canvas::{Canvas, CanvasPointer, TextInput};
 use crate::clipboard::read_clipboard;
 use crate::commands::{CommandQueue, Effect, PressCommand};
 use crate::gui::{
@@ -28,7 +28,7 @@ use std::{
 
 use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
 use crate::gui::debug_draw_info;
-use crate::render::{measure_canvas_text, CanvasRenderer, CanvasView};
+use crate::render::{measure_canvas_text, measure_drawn_text, CanvasRenderer, CanvasView};
 use crate::state::{Brush, BrushType, Mode, State, Tool};
 
 const RECORDING_OUTPUT_PATH: &str = "recording.rae";
@@ -237,6 +237,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 if state.mode == Mode::PickingBackgroundColor {
                     state.mode = Mode::default();
                 }
+            } else if escape_pressed && state.mode == Mode::TypingText {
+                canvas.edit_text(&mut state, TextInput::Cancel);
             } else if escape_pressed && !ui.has_focus() {
                 return;
             }
@@ -288,6 +290,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
 
             let mut keys = shortcuts.resolve(|key| rl.is_key_down(key));
             let typing = state.mode == Mode::TypingText;
+            let text_key = overlay_keys.text_input(&rl);
             let pasting_text = typing && keys.pressed.contains(&PressCommand::Paste);
             if pasting_text {
                 keys.pressed
@@ -297,6 +300,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
 
+            let picking_text = state.mode == Mode::UsingTool(Tool::Text);
             canvas.update_pointer(
                 &mut state,
                 &brush,
@@ -306,9 +310,17 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     tool_color_open_or_closed: color_picker_info.is_some()
                         || color_picker_closed_this_frame,
                     sampled_color: pixel_color_at_mouse_pos,
+                    cycle_text: rl.is_key_down(KeyboardKey::KEY_LEFT_ALT)
+                        || rl.is_key_down(KeyboardKey::KEY_RIGHT_ALT),
                 },
                 Duration::from_secs_f32(delta_time),
-                measure_text,
+                |text| {
+                    if picking_text {
+                        measure_drawn_text(&font, text)
+                    } else {
+                        measure_text(text)
+                    }
+                },
             );
             if state.mode == Mode::PickingBackgroundColor {
                 if picker_owned
@@ -320,22 +332,24 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     state.mode = Mode::default();
                 }
             } else if typing {
-                let commit = rl.is_key_down(KeyboardKey::KEY_ENTER);
-                let codepoint = if pasting_text {
-                    None
-                } else if state.is_playing_inputs && !state.replay_text_input.is_empty() {
-                    Some(state.replay_text_input.remove(0))
-                } else {
-                    get_char_pressed()
-                };
-                canvas.edit_text(
-                    &mut state,
-                    rl.is_key_down(KeyboardKey::KEY_BACKSPACE),
-                    commit,
-                    codepoint.and_then(char::from_u32),
-                );
-                if commit {
-                    color_picker_info = None;
+                if let Some(input) = text_key {
+                    if matches!(input, TextInput::Commit) {
+                        color_picker_info = None;
+                    }
+                    canvas.edit_text(&mut state, input);
+                } else if !pasting_text {
+                    let codepoint =
+                        if state.is_playing_inputs && !state.replay_text_input.is_empty() {
+                            Some(state.replay_text_input.remove(0))
+                        } else {
+                            get_char_pressed()
+                        };
+                    if let Some(ch) = codepoint
+                        .and_then(char::from_u32)
+                        .filter(|ch| !ch.is_control())
+                    {
+                        canvas.edit_text(&mut state, TextInput::Insert(ch));
+                    }
                 }
             }
 
@@ -762,6 +776,40 @@ impl OverlayKeys {
         let down = rl.is_key_down(key);
         let was_down = self.held.insert(key, down).unwrap_or(false);
         down && !was_down
+    }
+
+    fn text_input(&mut self, rl: &RaylibHandle) -> Option<TextInput> {
+        use KeyboardKey::*;
+        let select_all = self.pressed(rl, KEY_A)
+            && [
+                KEY_LEFT_CONTROL,
+                KEY_RIGHT_CONTROL,
+                KEY_LEFT_SUPER,
+                KEY_RIGHT_SUPER,
+            ]
+            .into_iter()
+            .any(|key| rl.is_key_down(key));
+        let mut input = None;
+        for (key, action) in [
+            (KEY_LEFT, TextInput::Left),
+            (KEY_RIGHT, TextInput::Right),
+            (KEY_HOME, TextInput::Home),
+            (KEY_END, TextInput::End),
+            (KEY_DELETE, TextInput::Delete),
+        ] {
+            if self.pressed(rl, key) {
+                input = Some(action);
+            }
+        }
+        if rl.is_key_down(KEY_ENTER) {
+            Some(TextInput::Commit)
+        } else if select_all {
+            Some(TextInput::SelectAll)
+        } else if rl.is_key_down(KEY_BACKSPACE) {
+            Some(TextInput::Backspace)
+        } else {
+            input
+        }
     }
 
     fn update(

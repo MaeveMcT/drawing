@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use slotmap::SlotMap;
 
 use crate::document::{
-    Action, Renderable, ResizeChange, ResizeGeometry, TextSize, Thing, ThingKey,
+    Action, Renderable, ResizeChange, ResizeGeometry, Text, TextSize, Thing, ThingKey,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -189,6 +189,25 @@ impl Drawing {
         }
     }
 
+    pub fn edit_text_with_undo(&mut self, key: ThingKey, after: Text) {
+        let Some(Thing {
+            kind: Renderable::Text(text),
+        }) = self.thing_mut(key)
+        else {
+            return;
+        };
+        if *text == after {
+            return;
+        }
+        if after.content.is_empty() {
+            self.remove_thing_with_undo(key);
+        } else {
+            let before = std::mem::replace(text, after.clone());
+            self.undo_actions
+                .push(Action::EditText { key, before, after });
+        }
+    }
+
     pub fn undo(&mut self) {
         self.swap_history(false);
     }
@@ -213,6 +232,17 @@ impl Drawing {
                 Action::MoveThings(keys, delta) => {
                     self.apply_move(keys, if forward { *delta } else { -*delta });
                     true
+                }
+                Action::EditText { key, before, after } => {
+                    if let Some(Thing {
+                        kind: Renderable::Text(text),
+                    }) = self.thing_mut(*key)
+                    {
+                        *text = if forward { after } else { before }.clone();
+                        true
+                    } else {
+                        false
+                    }
                 }
                 Action::ResizeThings(changes) => {
                     for change in changes {
@@ -259,9 +289,13 @@ impl Drawing {
 
     pub fn delete_strokes(&mut self, keys: Vec<ThingKey>) {
         for key in keys {
-            if self.set_visible(key, false) {
-                self.undo_actions.push(Action::RemoveThing(key));
-            }
+            self.remove_thing_with_undo(key);
+        }
+    }
+
+    fn remove_thing_with_undo(&mut self, key: ThingKey) {
+        if self.set_visible(key, false) {
+            self.undo_actions.push(Action::RemoveThing(key));
         }
     }
 }
@@ -269,7 +303,7 @@ impl Drawing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{CanvasImage, Stroke, Text, TextColor};
+    use crate::document::{CanvasImage, Stroke, TextColor};
     use raylib::math::rvec2;
 
     #[test]
