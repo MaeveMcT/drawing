@@ -129,6 +129,24 @@ cargo run --locked
 - Camera center and pointer coordinates are in world units, with more precision as you zoom in. **Screen** is the pointer in window pixels, useful for authoring scenarios.
 - **Use a disposable drawing for stress tests.** Holding **H** adds 50 undoable strokes per update inside the current viewport. **Shift+H** puts the same load two viewport widths to the right. These are real edits. For a reproducible comparison run `./run-test.sh debug_tools`; it compares normal and debugger traces and snapshots using `tests/debug_tools.steps`.
 
+### Live board (macOS and Linux)
+
+Start an opted-in window with `cargo run --locked -- run --live-board`. It prints a private local socket path. In a second terminal, set `DRAW_APP_BOARD_SOCKET` to that path and use:
+
+```sh
+cargo run --locked -- board inspect
+cargo run --locked -- board watch
+```
+
+`inspect` shows the revision, selected IDs, and visible objects. `watch` streams changes as JSON lines. Apply edits from stdin against the revision you inspected (replace `0` if the board has changed):
+
+```sh
+printf '%s\n' '[{"op":"add_text","at":[-100,20],"text":"Agent note"}]' \
+  | cargo run --locked -- board apply --revision 0
+```
+
+An agent can add text or strokes, edit text, move objects, and delete them. The whole batch is undoable in one step. Stale batches are rejected, and editing waits until the user's gesture or text draft is finished. This works from an existing terminal; Draw-app does not embed a terminal or run commands from board content. See the [live board guide](docs/interactive-cards-and-collaboration.md#editing-a-live-board-with-an-agent) for the edit shapes.
+
 ### Testing
 
 Prefer Rust unit tests for tool rules. For end-to-end cases, write `tests/NAME/NAME.steps` instead of hand-editing numeric events. `./run-test.sh` compiles these with Python 3 and uses the same player and golden snapshots as raw recordings. See `tests/text_edit/text_edit.steps`. Commands: `key Ctrl+V`, `hold K 15` (frames), `click 500 350`, `move 600 300`, `wheel -5` (halve zoom), `drag 100 200 150 220 200 250` (one or more destinations), `type "Hello"`, `wait 3` (frames). Coordinates are screen pixels; `#` starts a comment. To debug, redirect `python3 tests/replay.py tests/text_edit/text_edit.steps` to a temporary `.rae`. Keep raw recordings for exact timing and unusual input.

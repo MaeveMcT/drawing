@@ -1,4 +1,8 @@
-use std::path::PathBuf;
+use std::{
+    io::{self, Read, Write},
+    path::PathBuf,
+    time::Duration,
+};
 
 use app::TestSettings;
 use clap::{Parser, Subcommand};
@@ -14,6 +18,7 @@ mod drawing;
 mod gui;
 mod icons;
 mod input;
+mod live_board;
 mod media;
 mod menus;
 mod navigation;
@@ -70,7 +75,31 @@ enum Commands {
     Run {
         #[arg(long)]
         replay_path: Option<PathBuf>,
+        /// Share this window with an agent on a private local socket.
+        #[arg(long, conflicts_with = "replay_path")]
+        live_board: bool,
     },
+    /// Work with an already-open, opted-in drawing from a terminal.
+    Board {
+        /// Socket path printed by `run --live-board` (or DRAW_APP_BOARD_SOCKET).
+        #[arg(long, global = true)]
+        socket: Option<PathBuf>,
+        #[command(subcommand)]
+        command: BoardCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum BoardCommand {
+    /// Read the open board, its selection, object IDs, and revision as JSON.
+    Inspect,
+    /// Submit an atomic JSON array of edits on stdin.
+    Apply {
+        #[arg(long)]
+        revision: u64,
+    },
+    /// Stream changed board states as JSON lines until interrupted.
+    Watch,
 }
 
 fn main() {
@@ -110,12 +139,97 @@ fn main() {
                         background,
                     }),
                     board,
+                    None,
                 )
             }
-            Commands::Run { replay_path } => app::run(replay_path, None, Default::default()),
+            Commands::Run {
+                replay_path,
+                live_board,
+            } => {
+                let board = live_board.then(|| {
+                    live_board::LiveBoard::start().unwrap_or_else(|error| {
+                        eprintln!("Could not start live board: {error}");
+                        std::process::exit(1);
+                    })
+                });
+                if let Some(board) = &board {
+                    eprintln!("Live board socket: {}", board.endpoint().display());
+                }
+                app::run(replay_path, None, Default::default(), board);
+            }
+            Commands::Board { socket, command } => match board_command(socket, command) {
+                Ok(true) => {}
+                Ok(false) => std::process::exit(1),
+                Err(error) => {
+                    eprintln!("Live board: {error}");
+                    std::process::exit(1);
+                }
+            },
         },
-        None => app::run(None, None, Default::default()),
+        None => app::run(None, None, Default::default(), None),
     }
+}
+
+fn board_command(socket: Option<PathBuf>, command: BoardCommand) -> io::Result<bool> {
+    use live_board::{ErrorCode, Reply, Request};
+
+    let socket = socket
+        .or_else(|| std::env::var_os("DRAW_APP_BOARD_SOCKET").map(PathBuf::from))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pass --socket PATH or set DRAW_APP_BOARD_SOCKET",
+            )
+        })?;
+    let mut stdout = io::stdout().lock();
+    let request = match command {
+        BoardCommand::Inspect => Request::Inspect { since: None },
+        BoardCommand::Apply { revision } => {
+            let mut input = Vec::new();
+            io::stdin()
+                .take(live_board::MAX_REQUEST as u64 + 1)
+                .read_to_end(&mut input)?;
+            if input.len() > live_board::MAX_REQUEST {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "edit input exceeds 64 KiB",
+                ));
+            }
+            Request::Apply {
+                revision,
+                edits: serde_json::from_slice(&input)?,
+            }
+        }
+        BoardCommand::Watch => {
+            let mut seen = None;
+            loop {
+                let reply = live_board::request(&socket, &Request::Inspect { since: seen })?;
+                match &reply {
+                    Reply::Board { revision, .. } => {
+                        seen = Some(*revision);
+                        serde_json::to_writer(&mut stdout, &reply)?;
+                        writeln!(stdout)?;
+                        stdout.flush()?;
+                    }
+                    Reply::Unchanged { .. }
+                    | Reply::Error {
+                        code: ErrorCode::Busy,
+                        ..
+                    } => {}
+                    _ => {
+                        serde_json::to_writer(&mut stdout, &reply)?;
+                        writeln!(stdout)?;
+                        return Ok(false);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    };
+    let reply = live_board::request(&socket, &request)?;
+    serde_json::to_writer_pretty(&mut stdout, &reply)?;
+    writeln!(stdout)?;
+    Ok(!matches!(reply, Reply::Error { .. }))
 }
 
 fn prepare_test_clipboard(

@@ -15,8 +15,8 @@ use crate::{
     state::{ForegroundColor, OpenedDrawing, State},
 };
 
-// Version 2 adds cards and their resize geometry. Version 1 is a subset.
-const VERSION: u32 = 2;
+// Version 2 added cards; version 3 adds atomic edit batches to history.
+const VERSION: u32 = 3;
 
 #[derive(Deserialize, Serialize)]
 struct DrawingFile<D> {
@@ -125,6 +125,7 @@ impl LegacyFile {
             }
             // These actions were introduced after the legacy format.
             Action::EditText { .. }
+            | Action::Batch(_)
             | Action::AddGroup(_)
             | Action::RemoveGroup(_)
             | Action::ChangeGroups { .. } => None,
@@ -205,7 +206,7 @@ pub fn load(path: &Path) -> io::Result<OpenedDrawing> {
 fn decode(value: serde_json::Value) -> io::Result<OpenedDrawing> {
     if let Some(version) = value.get("version") {
         let version_number = version.as_u64();
-        if version_number != Some(1) && version_number != Some(u64::from(VERSION)) {
+        if !version_number.is_some_and(|version| (1..=u64::from(VERSION)).contains(&version)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unsupported drawing format version {version}"),
@@ -334,6 +335,30 @@ mod tests {
         assert_eq!(point(&drawing, key), rvec2(7, 13));
         drawing.redo();
         assert!(drawing.thing(key).is_none());
+    }
+
+    #[test]
+    fn live_board_batches_keep_their_single_undo_step_after_save_and_open() {
+        use crate::drawing::BoardEdit;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.draw");
+        let mut state = State::default();
+        let human = state.drawing.add_thing_with_undo(stroke(rvec2(1, 2)));
+        let agent = state.drawing.commit_batch(vec![
+            BoardEdit::Move(vec![human], rvec2(5, 7)),
+            BoardEdit::Add(stroke(rvec2(3, 4))),
+        ])[0];
+        save(&state, &path).unwrap();
+        let mut drawing = load(&path).unwrap().drawing;
+        assert_eq!(drawing.history_depths(), (2, 0));
+        assert_eq!(point(&drawing, human), rvec2(6, 9));
+        drawing.undo();
+        assert_eq!(point(&drawing, human), rvec2(1, 2));
+        assert!(drawing.thing(agent).is_none());
+        drawing.redo();
+        assert_eq!(point(&drawing, human), rvec2(6, 9));
+        assert_eq!(point(&drawing, agent), rvec2(3, 4));
     }
 
     #[test]

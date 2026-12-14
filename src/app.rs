@@ -82,6 +82,7 @@ pub fn run(
     replay_path: Option<PathBuf>,
     test_options: Option<TestSettings>,
     mut clipboard: BoardClipboard,
+    mut live_board: Option<crate::live_board::LiveBoard>,
 ) {
     let background = test_options
         .as_ref()
@@ -715,6 +716,9 @@ pub fn run(
                             match persistence::load(&path) {
                                 Ok(drawing) => {
                                     state.open(drawing, path);
+                                    if let Some(board) = &mut live_board {
+                                        board.replaced_drawing();
+                                    }
                                     navigation = Navigation::from_camera(&state.camera);
                                     renderer = CanvasRenderer::default();
                                     media.clear();
@@ -925,6 +929,15 @@ pub fn run(
             last_mouse_pos = state.mouse_pos;
         }
 
+        if let Some(board) = &mut live_board {
+            let busy = quit
+                || canvas.pointer_down()
+                || canvas.text().is_some()
+                || state.is_playing_inputs
+                || state.is_recording_inputs;
+            board.poll(&mut state, busy, &measure_text);
+        }
+
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(menu) = &native_menu {
             menu.update(&state);
@@ -946,6 +959,7 @@ pub fn run(
                 && !state.is_recording_inputs
                 && !notice.active()
                 && !media.needs_frames()
+                && live_board.is_none()
                 && last_activity.elapsed() > Duration::from_millis(250)
             {
                 drawing.enable_event_waiting();

@@ -33,6 +33,8 @@ struct Object {
 pub struct Drawing {
     #[serde(skip)]
     checkpoint: Option<(usize, Color, usize)>,
+    #[serde(skip)]
+    revision: u64,
     objects: SlotMap<ThingKey, Object>,
     // A key belongs to at most one group. Keep hidden members for undo/redo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -45,7 +47,19 @@ pub struct Drawing {
     pub locations: Vec<crate::document::Location>,
 }
 
+/// Edits already checked against the drawing by the command adapter.
+pub(crate) enum BoardEdit {
+    Add(Thing),
+    SetText(ThingKey, String),
+    Move(Vec<ThingKey>, Vector2),
+    Delete(Vec<ThingKey>),
+}
+
 impl Drawing {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn mark_saved(&mut self) {
         self.checkpoint = Some((
             self.undo_actions.len(),
@@ -72,6 +86,7 @@ impl Drawing {
         }
         self.redo_actions.clear();
         self.undo_actions.push(action);
+        self.revision += 1;
     }
 
     pub fn things(&self) -> impl Iterator<Item = (ThingKey, &Thing)> {
@@ -383,6 +398,53 @@ impl Drawing {
         }
     }
 
+    pub(crate) fn commit_batch(&mut self, edits: Vec<BoardEdit>) -> Vec<ThingKey> {
+        let mut created = Vec::new();
+        let mut actions = Vec::new();
+        for edit in edits {
+            let action = match edit {
+                BoardEdit::Add(thing) => {
+                    let key = self.import_thing(thing, true);
+                    created.push(key);
+                    actions.push(Action::AddThing(key));
+                    continue;
+                }
+                BoardEdit::SetText(key, content) => {
+                    let Some(Thing {
+                        kind: Renderable::Text(before),
+                    }) = self.thing(key)
+                    else {
+                        continue;
+                    };
+                    if before.content == content {
+                        continue;
+                    }
+                    let after = Text {
+                        content,
+                        ..before.clone()
+                    };
+                    Action::EditText {
+                        key,
+                        before: before.clone(),
+                        after,
+                    }
+                }
+                BoardEdit::Move(keys, delta) if delta != Vector2::zero() => {
+                    Action::MoveThings(keys, delta)
+                }
+                BoardEdit::Move(_, _) => continue,
+                BoardEdit::Delete(keys) => Action::RemoveGroup(keys),
+            };
+            if self.apply_action(&action, true) {
+                actions.push(action);
+            }
+        }
+        if !actions.is_empty() {
+            self.record(Action::Batch(actions));
+        }
+        created
+    }
+
     pub fn undo(&mut self) {
         self.swap_history(false);
     }
@@ -401,59 +463,76 @@ impl Drawing {
             let Some(action) = action else {
                 return;
             };
-            let applied = match &action {
-                Action::AddThing(key) => self.set_visible(*key, forward),
-                Action::RemoveThing(key) => self.set_visible(*key, !forward),
-                Action::AddGroup(keys) | Action::RemoveGroup(keys) => {
-                    let visible = matches!(action, Action::AddGroup(_)) == forward;
-                    let mut changed = false;
-                    for &key in keys {
-                        changed |= self.set_visible(key, visible);
-                    }
-                    changed
-                }
-                Action::ChangeGroups { before, after } => {
-                    if forward {
-                        self.replace_groups(before, after);
-                    } else {
-                        self.replace_groups(after, before);
-                    }
-                    true
-                }
-                Action::MoveThings(keys, delta) => {
-                    self.apply_move(keys, if forward { *delta } else { -*delta });
-                    true
-                }
-                Action::EditText { key, before, after } => {
-                    if let Some(Thing {
-                        kind: Renderable::Text(text),
-                    }) = self.thing_mut(*key)
-                    {
-                        *text = if forward { after } else { before }.clone();
-                        true
-                    } else {
-                        false
-                    }
-                }
-                Action::ResizeThings(changes) => {
-                    for change in changes {
-                        let geometry = if forward {
-                            &change.after
-                        } else {
-                            &change.before
-                        };
-                        self.apply_resize(change.key, geometry);
-                    }
-                    true
-                }
-            };
-            if applied {
+            if self.apply_action(&action, forward) {
+                self.revision += 1;
                 if forward {
                     self.undo_actions.push(action);
                 } else {
                     self.redo_actions.push(action);
                 }
                 return;
+            }
+        }
+    }
+
+    fn apply_action(&mut self, action: &Action, forward: bool) -> bool {
+        match action {
+            Action::Batch(actions) => {
+                let mut changed = false;
+                if forward {
+                    for action in actions {
+                        changed |= self.apply_action(action, true);
+                    }
+                } else {
+                    for action in actions.iter().rev() {
+                        changed |= self.apply_action(action, false);
+                    }
+                }
+                changed
+            }
+            Action::AddThing(key) => self.set_visible(*key, forward),
+            Action::RemoveThing(key) => self.set_visible(*key, !forward),
+            Action::AddGroup(keys) | Action::RemoveGroup(keys) => {
+                let visible = matches!(action, Action::AddGroup(_)) == forward;
+                let mut changed = false;
+                for &key in keys {
+                    changed |= self.set_visible(key, visible);
+                }
+                changed
+            }
+            Action::ChangeGroups { before, after } => {
+                if forward {
+                    self.replace_groups(before, after);
+                } else {
+                    self.replace_groups(after, before);
+                }
+                true
+            }
+            Action::MoveThings(keys, delta) => {
+                self.apply_move(keys, if forward { *delta } else { -*delta });
+                true
+            }
+            Action::EditText { key, before, after } => {
+                if let Some(Thing {
+                    kind: Renderable::Text(text),
+                }) = self.thing_mut(*key)
+                {
+                    *text = if forward { after } else { before }.clone();
+                    true
+                } else {
+                    false
+                }
+            }
+            Action::ResizeThings(changes) => {
+                for change in changes {
+                    let geometry = if forward {
+                        &change.after
+                    } else {
+                        &change.before
+                    };
+                    self.apply_resize(change.key, geometry);
+                }
+                true
             }
         }
     }

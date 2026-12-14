@@ -281,6 +281,7 @@ pub(crate) struct ResizeChange {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) enum Action {
+    Batch(Vec<Action>),
     AddThing(ThingKey),
     RemoveThing(ThingKey),
     AddGroup(Vec<ThingKey>),
