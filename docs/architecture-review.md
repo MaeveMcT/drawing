@@ -9,6 +9,10 @@ The prototype has a useful foundation: one world-space canvas, a screen-space ov
 - `document.rs` defines the drawing objects and history payloads. `state.rs` separates `Drawing` (objects and edit history) from the running editor session. `persistence.rs` reads and writes the drawing and saved view/style defaults, without replacing live input or replay state on Open.
 - `render.rs` owns world-space drawing and the texture cache. `whiteboard_ui.rs` owns overlay layout, focus, and pointer routing. Buttons and shortcuts share command execution in `commands.rs`. `input.rs` resolves keyboard chords before dispatch and supplies shortcut labels to the chrome.
 
-## Follow-up priorities
+## Saving and rendering
 
-**Version saves and stabilize identity.** Undo retargets older actions when an object is restored, using optional metadata that older saves lack. Use stable object IDs in a versioned format to remove the need for retargeting, and cover compatibility and complete edit histories after load. Replace files atomically so an interrupted write cannot truncate the only copy.
+`Drawing` keeps stable slots for hidden objects. Its save checkpoint tracks undo depth, background and the count of append-only locations. A new edit below the saved depth invalidates that checkpoint. If locations become editable, track replacements as well as insertions. The checkpoint and changed-key queue are runtime-only; `persistence.rs` writes versioned JSON by atomic replacement.
+
+`CanvasRenderer::prepare` consumes changed keys from `Drawing` to maintain the grid in `spatial.rs`. Update the queue for any new geometry or visibility mutation, including previews that mutate objects in place. Opening a drawing replaces the renderer because object keys are scoped to a single drawing. Sparse queries deduplicate candidates in stacking order; dense queries scan the slot-ordered bounds instead. Oversized objects bypass grid expansion.
+
+Only visible and moving images need GPU textures. For opaque views with at least 128 visible objects and no more than 16 megapixels, a render target holds the committed scene. Camera, document, background, editing target and move state invalidate it; previews and UI are separate. Native event waiting is disabled for recording, replay and held input. The manual `viewport_cost` benchmark measures only visibility queries. It excludes geometry updates, text layout, PNG decoding, texture uploads and rendering.

@@ -16,11 +16,16 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 - **F9** or **… → UI size** cycles the interface through 100%, 125%, and 150% without zooming the canvas. A small window can limit the scale; make it larger to use the full setting.
 - In the color picker, **←/→** changes hue, **↑/↓** changes brightness, and **Shift+↑/↓** changes saturation. The current hex color appears below the palette.
 - **Tab** and **Shift+Tab** move focus between controls. **Enter** activates the focused control; during text entry it still finishes typing. **Esc** dismisses the color popover or clears control focus before it can close the window.
-- The interface uses IBM Plex Sans under the [SIL Open Font License](assets/ibm-plex-license.txt). Canvas text still uses the Raylib default font.
+- **T** selects Text. Click the dock’s size readout and then **Font** to switch between Pixel (Raylib default) and IBM Plex Sans, including while editing. Each label saves its own face. IBM Plex Sans is bundled under the [SIL Open Font License](assets/ibm-plex-license.txt).
+- **F** cycles line → arrow → box → oval → freehand. Or open brush details and click the next shape. Drag from start to end; an outline is one object, including for moves, erasing and undo. **Q** returns to freehand.
+- Drop PNG or JPEG files onto the canvas, or paste clipboard images or text with **Ctrl+V** or **Cmd+V**. Images are embedded, so the drawing does not depend on the original files.
+- **N** or **… → Next area** bookmarks the current center and moves to empty space beyond the rightmost drawing or bookmark. **U** marks a location without moving. Open **F3** to jump back. Wheel zoom keeps the point under the cursor fixed.
+
+### Editing shortcuts
+
+Click **?** or press **/**, scroll to an action, click its row and press the new combination, e.g. **Ctrl+D**. Use letters, digits, punctuation, F1–F4 or F9–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. F5–F8 are reserved for the replay debugger. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Settings are stored in `~/.draw-app-keys.json`, not the drawing. Command-line replays start with defaults and never overwrite personal shortcuts.
 
 ## Limitations
-#### Key bindings
-Keys cannot be rebound yet until an interface is built for that.
 #### Selection Tool
 - Text and images can be resized using the handle at the bottom-right of a selection.
 - TODO: Decide how a click selects one `Thing` when several overlap at that point.
@@ -34,11 +39,11 @@ Keys cannot be rebound yet until an interface is built for that.
   precision, brush sizes, hit testing, selection handles, culling, and rendering at the new limits.
 
 #### Text Tool
-- The eraser only removes brush strokes.
-- Canvas text uses the Raylib default font. You can change size and color before committing text, but you cannot edit existing text.
+- The eraser removes strokes and shape outlines, not text or images. To remove text, edit it and commit an empty label.
+- The bundled faces have limited glyph coverage. Saving Unicode text does not guarantee that every character can be displayed.
 
 ### Save file
-There is no stable save versioning at the moment. Save files can and will break with changes to the program until a stable save versioning system is implemented.
+Use **… → Save** (Ctrl+S) to choose a file the first time, then save to that path. **Save as…** (Ctrl+Alt+S) always asks for a path and switches to it only after a successful write. **Open…** (Ctrl+O) reads versioned JSON drawings and supported older saves. Saves use atomic replacement. A `*` in the window title indicates unsaved edits or an active text draft. Opening another drawing or quitting with edits offers **Save**, **Discard** and **Cancel**. Canceling a save or encountering a write error stops the operation. Panning, zooming and changing tool defaults alone do not trigger a save prompt.
 
 ### Default Keys
 
@@ -58,6 +63,9 @@ Two types of key inputs:
 | KEY_E | ChangeBrushType to deleting |
 | KEY_Q | ChangeBrushType to drawing |
 | KEY_T | Change to Text Tool |
+| KEY_G | Select and move |
+| KEY_F | Cycle shape outlines |
+| KEY_N | Bookmark and move to the next area |
 | KEY_B | Change background color |
 | KEY_C | Change to Color Picker Tool |
 | KEY_U | Record the current camera location |
@@ -110,12 +118,14 @@ Run all unit tests and the input replay regression test with:
 ./run-test.sh
 ```
 
-Each replay test lives in `tests/<name>/`, with `<name>.rae` as its input recording and
+Each replay test lives in `tests/<name>/`, with `<name>.steps` or `<name>.rae` as its input and
 `expected-state.json` as its expected observable drawing state. `run-test.sh` discovers all such
 directories. If the directory contains `clipboard.png` or `clipboard.txt`, the runner places that
 image or text on the system clipboard for the replay and restores the user's previous clipboard
 contents afterward. Replay tests intentionally do not compare application save files, so unrelated
 persistence-format changes do not invalidate them.
+
+For the CPU visibility benchmark, run `cargo test --locked --release viewport_cost -- --ignored --nocapture`. This measures querying 50,000 cached object bounds, not drawing frames or GPU time. For interactive load testing hold **H** in a disposable document. Dense views cache the committed drawing separately from live previews. Outside recording and replay the app waits for native events after 250 ms of inactivity.
 
 Raylib does not record typed characters. Replay files can use draw-app event type `24`, with a
 Unicode code point in the first parameter, to replay text input deterministically.
