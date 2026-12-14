@@ -16,6 +16,7 @@ const INPUT_TEXT_CODEPOINT: u32 = 24;
 const INPUT_MOUSE_BUTTON_UP: u32 = 5;
 const INPUT_MOUSE_BUTTON_DOWN: u32 = 6;
 const INPUT_MOUSE_POSITION: u32 = 7;
+const INPUT_MOUSE_WHEEL: u32 = 8;
 const MOUSE_BUTTON_LEFT: i32 = 0;
 
 pub fn load_replay(
@@ -48,12 +49,14 @@ pub fn load_replay(
 
 pub fn play_replay(state: &mut State) {
     state.is_playing_inputs = true;
+    state.replay_text_input.clear();
     state.current_play_frame = 0;
     state.play_frame_counter = 0;
 }
 
 pub fn stop_replay(state: &mut State) {
     state.is_playing_inputs = false;
+    state.replay_text_input.clear();
     state.current_play_frame = 0;
     state.play_frame_counter = 0;
 }
@@ -108,20 +111,26 @@ fn finish_replay(state: &mut State, test_options: &Option<TestSettings>) -> bool
 /// Runs replay at its recorded frame boundaries. Returns true if the program should exit.
 pub fn replay_inputs(
     state: &mut State,
+    input: &mut RecordedInput,
     test_options: &Option<TestSettings>,
     automation_events: &[AutomationEvent],
 ) -> bool {
     // This runs after simulation. Events injected below won't be consumed until
     // the next update, so only finish if the queue was already exhausted.
     if state.current_play_frame == automation_events.len() {
+        *input = RecordedInput::default();
+        input.restore_buttons_and_keys(true);
         return finish_replay(state, test_options);
     }
+    play_raw_event(INPUT_MOUSE_WHEEL, [0; 4]);
     while state.current_play_frame < automation_events.len()
         && state.play_frame_counter == automation_events[state.current_play_frame].frame() as usize
     {
         let event = &automation_events[state.current_play_frame];
+        input.observe_event(event);
         play_event(state, event);
     }
+    input.restore_for_playback();
     state.play_frame_counter += 1;
     false
 }
@@ -141,10 +150,7 @@ pub struct ReplayDebugger {
     simulation_needed: bool,
     pause_after_simulation: bool,
     mouse_stroke_started: bool,
-    left_mouse_down: bool,
-    held_keys: [bool; 512],
-    held_mouse_buttons: [bool; 8],
-    mouse_position: (f32, f32),
+    input: RecordedInput,
     pending_finish: bool,
     waiting_for_ui_mouse_release: bool,
     user_mouse_position_to_restore: Option<(f32, f32)>,
@@ -158,10 +164,7 @@ impl ReplayDebugger {
             simulation_needed: false,
             pause_after_simulation: false,
             mouse_stroke_started: false,
-            left_mouse_down: false,
-            held_keys: [false; 512],
-            held_mouse_buttons: [false; 8],
-            mouse_position: (0.0, 0.0),
+            input: RecordedInput::default(),
             pending_finish: false,
             waiting_for_ui_mouse_release: false,
             user_mouse_position_to_restore: None,
@@ -186,26 +189,16 @@ impl ReplayDebugger {
     }
 
     pub fn mouse_position(&self) -> (f32, f32) {
-        self.mouse_position
+        (
+            self.input.mouse_position.0 as f32,
+            self.input.mouse_position.1 as f32,
+        )
     }
 
-    /// Rendering polls physical input even while replay simulation is paused. Restore replay-held
-    /// states after that poll so the next simulation update sees the recorded input, not the
-    /// developer's keyboard and mouse state.
+    /// Restore recorded holds between debugger updates without consuming live
+    /// debugger shortcuts such as F5 to pause.
     pub fn restore_held_input(&self) {
-        for (key, held) in self.held_keys.iter().enumerate() {
-            if *held {
-                play_raw_event(INPUT_KEY_DOWN, key as i32);
-            }
-        }
-        for (button, held) in self.held_mouse_buttons.iter().enumerate() {
-            let event_type = if *held {
-                INPUT_MOUSE_BUTTON_DOWN
-            } else {
-                INPUT_MOUSE_BUTTON_UP
-            };
-            play_raw_event(event_type, button as i32);
-        }
+        self.input.restore_buttons_and_keys(false);
     }
 
     pub fn step_frame(&mut self) {
@@ -223,7 +216,7 @@ impl ReplayDebugger {
     pub fn step_mouse_stroke(&mut self) {
         if !self.finished && self.step.is_none() {
             self.step = Some(DebugStep::MouseStroke);
-            self.mouse_stroke_started = self.left_mouse_down;
+            self.mouse_stroke_started = self.input.held_mouse_buttons[MOUSE_BUTTON_LEFT as usize];
         }
     }
 
@@ -298,6 +291,65 @@ impl ReplayDebugger {
             None => format!("{} | event {}/{}", mode, events.len(), events.len()),
         }
     }
+}
+
+/// Recorded input remains held across frames without events. Raylib polls the
+/// physical devices when rendering ends, so normal replay reinstates this
+/// state before the editor or Raygui reads input for the next simulation.
+pub(crate) struct RecordedInput {
+    held_keys: [bool; 512],
+    held_mouse_buttons: [bool; 8],
+    mouse_position: (i32, i32),
+}
+
+impl Default for RecordedInput {
+    fn default() -> Self {
+        Self {
+            held_keys: [false; 512],
+            held_mouse_buttons: [false; 8],
+            mouse_position: (0, 0),
+        }
+    }
+}
+
+impl RecordedInput {
+    pub(crate) fn restore_for_playback(&self) {
+        self.restore_buttons_and_keys(true);
+        let position = unsafe { ffi::GetMousePosition() };
+        if (position.x, position.y) != (self.mouse_position.0 as f32, self.mouse_position.1 as f32)
+        {
+            play_raw_event(
+                INPUT_MOUSE_POSITION,
+                [self.mouse_position.0, self.mouse_position.1, 0, 0],
+            );
+        }
+    }
+
+    fn restore_buttons_and_keys(&self, release_unrecorded_keys: bool) {
+        for (key, &held) in self.held_keys.iter().enumerate() {
+            let key = key as i32;
+            let current = unsafe { ffi::IsKeyDown(key) };
+            if held != current && (held || release_unrecorded_keys) {
+                play_raw_event(
+                    if held { INPUT_KEY_DOWN } else { INPUT_KEY_UP },
+                    [key, 0, 0, 0],
+                );
+            }
+        }
+        for (button, &held) in self.held_mouse_buttons.iter().enumerate() {
+            let button = button as i32;
+            if held != unsafe { ffi::IsMouseButtonDown(button) } {
+                play_raw_event(
+                    if held {
+                        INPUT_MOUSE_BUTTON_DOWN
+                    } else {
+                        INPUT_MOUSE_BUTTON_UP
+                    },
+                    [button, 0, 0, 0],
+                );
+            }
+        }
+    }
 
     fn observe_event(&mut self, event: &AutomationEvent) {
         self.observe_input(event.get_type(), event.params());
@@ -315,23 +367,20 @@ impl ReplayDebugger {
                 if let Some(held) = self.held_mouse_buttons.get_mut(input as usize) {
                     *held = event_type == INPUT_MOUSE_BUTTON_DOWN;
                 }
-                if input == MOUSE_BUTTON_LEFT {
-                    self.left_mouse_down = event_type == INPUT_MOUSE_BUTTON_DOWN;
-                }
             }
             INPUT_MOUSE_POSITION => {
-                self.mouse_position = (input as f32, params[1] as f32);
+                self.mouse_position = (input, params[1]);
             }
             _ => {}
         }
     }
 }
 
-fn play_raw_event(event_type: u32, input: i32) {
+fn play_raw_event(event_type: u32, params: [i32; 4]) {
     let event = ffi::AutomationEvent {
         frame: 0,
         type_: event_type,
-        params: [input, 0, 0, 0],
+        params,
     };
     unsafe { ffi::PlayAutomationEvent(event) };
 }
@@ -384,7 +433,7 @@ pub fn debug_replay_after_frame(
                 && events[state.current_play_frame].frame() as usize == state.play_frame_counter
             {
                 let event = &events[state.current_play_frame];
-                debugger.observe_event(event);
+                debugger.input.observe_event(event);
                 play_event(state, event);
             }
             state.play_frame_counter += 1;
@@ -394,7 +443,7 @@ pub fn debug_replay_after_frame(
             if let Some(event) = events.get(state.current_play_frame) {
                 let event_frame = event.frame() as usize;
                 state.play_frame_counter = event_frame;
-                debugger.observe_event(event);
+                debugger.input.observe_event(event);
                 play_event(state, event);
                 if events
                     .get(state.current_play_frame)
@@ -420,7 +469,7 @@ pub fn debug_replay_after_frame(
                     && debugger.mouse_stroke_started
                     && event.get_type() == INPUT_MOUSE_BUTTON_UP
                     && event.params()[0] == MOUSE_BUTTON_LEFT;
-                debugger.observe_event(event);
+                debugger.input.observe_event(event);
                 play_event(state, event);
                 if stroke_ended {
                     debugger.pause_after_simulation = true;
@@ -472,23 +521,48 @@ mod tests {
 
     #[test]
     fn recorded_input_state_survives_paused_render_frames() {
-        let mut debugger = ReplayDebugger::new();
+        let mut input = super::RecordedInput::default();
 
-        debugger.observe_input(INPUT_MOUSE_POSITION, [123, 456, 0, 0]);
-        debugger.observe_input(INPUT_MOUSE_BUTTON_DOWN, [0, 0, 0, 0]);
-        debugger.observe_input(INPUT_KEY_DOWN, [65, 0, 0, 0]);
+        input.observe_input(INPUT_MOUSE_POSITION, [123, 456, 0, 0]);
+        input.observe_input(INPUT_MOUSE_BUTTON_DOWN, [0, 0, 0, 0]);
+        input.observe_input(INPUT_KEY_DOWN, [65, 0, 0, 0]);
 
-        assert_eq!(debugger.mouse_position(), (123.0, 456.0));
-        assert!(debugger.left_mouse_down);
-        assert!(debugger.held_mouse_buttons[0]);
-        assert!(debugger.held_keys[65]);
+        assert_eq!(input.mouse_position, (123, 456));
+        assert!(input.held_mouse_buttons[0]);
+        assert!(input.held_keys[65]);
 
-        debugger.observe_input(INPUT_MOUSE_BUTTON_UP, [0, 0, 0, 0]);
-        debugger.observe_input(INPUT_KEY_UP, [65, 0, 0, 0]);
+        input.observe_input(INPUT_MOUSE_BUTTON_UP, [0, 0, 0, 0]);
+        input.observe_input(INPUT_KEY_UP, [65, 0, 0, 0]);
 
-        assert!(!debugger.left_mouse_down);
-        assert!(!debugger.held_mouse_buttons[0]);
-        assert!(!debugger.held_keys[65]);
+        assert!(!input.held_mouse_buttons[0]);
+        assert!(!input.held_keys[65]);
+    }
+
+    #[test]
+    fn normal_playback_replaces_input_polled_between_recorded_frames() {
+        use super::{play_raw_event, RecordedInput};
+        use raylib::{
+            consts::KeyboardKey::{KEY_A, KEY_W},
+            ffi,
+        };
+
+        // The locked Raylib automation inputs update its input state without
+        // needing a window. Make the getter use logical coordinates as it does
+        // after window initialization.
+        unsafe { ffi::SetMouseScale(1.0, 1.0) };
+        let mut input = RecordedInput::default();
+        input.observe_input(INPUT_KEY_DOWN, [KEY_A as i32, 0, 0, 0]);
+        input.observe_input(INPUT_MOUSE_POSITION, [123, 456, 0, 0]);
+        input.observe_input(INPUT_MOUSE_BUTTON_DOWN, [0; 4]);
+        play_raw_event(INPUT_KEY_DOWN, [KEY_W as i32, 0, 0, 0]);
+        play_raw_event(INPUT_MOUSE_POSITION, [90, 90, 0, 0]);
+        input.restore_for_playback();
+        let position = unsafe { ffi::GetMousePosition() };
+        assert_eq!((position.x, position.y), (123.0, 456.0));
+        assert!(unsafe { ffi::IsKeyDown(KEY_A as i32) });
+        assert!(!unsafe { ffi::IsKeyDown(KEY_W as i32) });
+        assert!(unsafe { ffi::IsMouseButtonDown(0) });
+        RecordedInput::default().restore_for_playback();
     }
 
     #[test]

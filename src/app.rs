@@ -6,7 +6,8 @@ use crate::gui::{
     GuiColorPickerInfo, SECONDARY, TEXT,
 };
 use crate::replay::{
-    debug_replay_after_frame, load_replay, play_replay, replay_inputs, ReplayDebugger,
+    debug_replay_after_frame, load_replay, play_replay, replay_inputs, RecordedInput,
+    ReplayDebugger,
 };
 use crate::whiteboard_ui::{Layout, UiAction, WhiteboardUi};
 use crate::{
@@ -122,6 +123,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     state.drawing.locations = vec![rvec2(500, 500), rvec2(1500, 500), rvec2(3500, 500)];
 
     let mut ui = WhiteboardUi::default();
+    let mut replay_input = RecordedInput::default();
 
     if let Some(replay_path) = replay_path {
         if let Some(()) = load_replay(
@@ -131,6 +133,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             &mut automation_events,
         ) {
             play_replay(&mut state);
+            if replay_debugger.is_none() {
+                replay_input.restore_for_playback();
+            }
         } else {
             error!("Could not load replay")
         }
@@ -376,12 +381,12 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     }
                     canvas.edit_text(&mut state, input);
                 } else if !pasting_text {
-                    let codepoint =
-                        if state.is_playing_inputs && !state.replay_text_input.is_empty() {
-                            Some(state.replay_text_input.remove(0))
-                        } else {
-                            get_char_pressed()
-                        };
+                    let codepoint = if state.is_playing_inputs {
+                        (!state.replay_text_input.is_empty())
+                            .then(|| state.replay_text_input.remove(0))
+                    } else {
+                        get_char_pressed()
+                    };
                     if let Some(ch) = codepoint
                         .and_then(char::from_u32)
                         .filter(|ch| !ch.is_control())
@@ -450,6 +455,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         .is_some()
                         {
                             play_replay(&mut state);
+                            replay_input = RecordedInput::default();
                         }
                     }
                     Some(Effect::Paste) => {
@@ -694,7 +700,12 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 rl.set_mouse_position(rvec2(x, y));
             }
         } else if state.is_playing_inputs
-            && replay_inputs(&mut state, &test_options, &automation_events)
+            && replay_inputs(
+                &mut state,
+                &mut replay_input,
+                &test_options,
+                &automation_events,
+            )
         {
             return;
         }
