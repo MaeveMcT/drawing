@@ -11,6 +11,7 @@ use crate::{
     gui::{surface, BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK},
     icons::Icon,
     input::{Shortcuts, COUNT},
+    menus::{self, MenuSection},
     state::{Brush, BrushType, Mode, State, Tool},
 };
 const LAYER: Color = Color::new(244, 244, 244, 255);
@@ -38,8 +39,8 @@ pub(crate) enum UiAction {
 }
 
 use PressCommand::{
-    ChangeBrushType, Load, PickBackgroundColor, RecordLocation, Redo, Save, SaveAs,
-    ToggleKeymapWindow, Undo, UseColorPicker, UseSelectionPicker, UseTextTool,
+    ChangeBrushType, RecordLocation, Redo, ToggleKeymapWindow, Undo, UseColorPicker,
+    UseSelectionPicker, UseTextTool,
 };
 use UiAction::*;
 
@@ -47,6 +48,8 @@ use UiAction::*;
 enum Target {
     Action(UiAction),
     More,
+    MenuTab(MenuSection),
+    MenuCommand(PressCommand),
     Details,
     CloseLocations,
     CloseHelp,
@@ -58,7 +61,7 @@ impl Target {
     fn shortcut(self, keys: &Shortcuts) -> String {
         let press_label = |cmd| keys.press_label(cmd);
         match self {
-            Self::Action(Command(command)) => press_label(command),
+            Self::Action(Command(command)) | Self::MenuCommand(command) => press_label(command),
             Self::Action(ToggleDock) => press_label(PressCommand::ToggleDock),
             Self::Action(ToggleLocations) | Self::CloseLocations => {
                 press_label(PressCommand::ToggleLocations)
@@ -292,6 +295,7 @@ pub(crate) struct WhiteboardUi {
     help: bool,
     clean: bool,
     menu: bool,
+    menu_section: MenuSection,
     details: bool,
     location_scroll: f32,
     help_scroll: f32,
@@ -310,6 +314,7 @@ impl Default for WhiteboardUi {
             help: false,
             clean: false,
             menu: false,
+            menu_section: MenuSection::File,
             details: false,
             location_scroll: 0.0,
             help_scroll: 0.,
@@ -589,7 +594,7 @@ impl WhiteboardUi {
             layout.add(
                 area(348.0, 28.0),
                 Target::More,
-                "File and canvas options",
+                "File, Edit, and View menus",
                 Face::Ellipsis,
                 self.menu,
             );
@@ -657,34 +662,40 @@ impl WhiteboardUi {
         }
 
         if self.dock && self.menu && state.mode != Mode::TypingText {
-            let menu_row = ROW.min((height - PADDING - panel_y - 16.) / 7.).floor();
-            let menu = rrect(
-                PADDING,
-                panel_y,
-                if compact { 112.0 } else { 184.0 },
-                menu_row * 7.0 + 16.0,
-            );
+            let items = self.menu_section.items();
+            let rows = (1 + items.len()) as f32;
+            let menu_row = ROW.min((height - PADDING - panel_y - 16.) / rows).floor();
+            let menu_width = if compact && self.help && self.locations {
+                112.
+            } else {
+                224.
+            };
+            let menu = rrect(PADDING, panel_y, menu_width, menu_row * rows + 16.0);
             layout.add_surface(SurfaceId::Menu, menu, menu.width, 12.0);
-            for (i, (command, label)) in [
-                (Save, "Save"),
-                (SaveAs, "Save as..."),
-                (Load, "Open..."),
-                (PressCommand::NextArea, "Next area"),
-                (PressCommand::FitAll, "Fit all content"),
-                (PickBackgroundColor, "Background..."),
-                (PressCommand::CycleUiScale, "Interface size"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            let tab_width = (menu.width - 8.) / MenuSection::ALL.len() as f32;
+            for (i, section) in MenuSection::ALL.into_iter().enumerate() {
                 layout.add(
                     rrect(
-                        menu.x + 4.0,
-                        menu.y + 16.0 + menu_row * i as f32,
-                        menu.width - 8.0,
+                        menu.x + 4. + tab_width * i as f32,
+                        menu.y + 16.,
+                        tab_width,
                         menu_row,
                     ),
-                    Command(command),
+                    Target::MenuTab(section),
+                    section.label(),
+                    Face::Label,
+                    section == self.menu_section,
+                );
+            }
+            for (i, &(command, label)) in items.iter().enumerate() {
+                layout.add(
+                    rrect(
+                        menu.x + 4.,
+                        menu.y + 16. + menu_row * (i + 1) as f32,
+                        menu.width - 8.,
+                        menu_row,
+                    ),
+                    Target::MenuCommand(command),
                     label,
                     if command == PressCommand::CycleUiScale {
                         Face::Scale
@@ -693,6 +704,7 @@ impl WhiteboardUi {
                     },
                     false,
                 );
+                layout.controls.last_mut().unwrap().enabled = menus::enabled(command, state);
             }
         }
 
@@ -873,26 +885,25 @@ impl WhiteboardUi {
         layout
     }
 
-    fn is_menu_item(target: Target) -> bool {
-        matches!(
-            target,
-            Target::Action(Command(
-                Save | SaveAs
-                    | Load
-                    | PressCommand::NextArea
-                    | PressCommand::FitAll
-                    | PickBackgroundColor
-                    | PressCommand::CycleUiScale
-            ))
-        )
-    }
-
     fn activate(&mut self, target: Target) -> Option<UiAction> {
         match target {
             Target::More => {
                 self.menu = !self.menu;
                 self.details = false;
                 None
+            }
+            Target::MenuTab(section) => {
+                self.menu_section = section;
+                None
+            }
+            Target::MenuCommand(command) => {
+                if command != PressCommand::CycleUiScale {
+                    self.menu = false;
+                    if self.focus == Some(target) {
+                        self.focus = Some(Target::More);
+                    }
+                }
+                Some(Command(command))
             }
             Target::Details => {
                 self.details = !self.details;
@@ -910,15 +921,7 @@ impl WhiteboardUi {
                 self.keys.reset();
                 None
             }
-            Target::Action(action) => {
-                if Self::is_menu_item(target) && action != Command(PressCommand::CycleUiScale) {
-                    self.menu = false;
-                    if self.focus == Some(target) {
-                        self.focus = Some(Target::More);
-                    }
-                }
-                Some(action)
-            }
+            Target::Action(action) => Some(action),
         }
     }
 
@@ -986,7 +989,12 @@ impl WhiteboardUi {
                 .iter()
                 .find(|surface| hit(surface.grip, mouse));
             if !blocked
-                && !target.is_some_and(|t| t == Target::More || Self::is_menu_item(t))
+                && !target.is_some_and(|t| {
+                    matches!(
+                        t,
+                        Target::More | Target::MenuTab(_) | Target::MenuCommand(_)
+                    )
+                })
                 && !grip.is_some_and(|g| g.id == SurfaceId::Menu)
             {
                 self.menu = false;
@@ -1247,15 +1255,19 @@ impl WhiteboardUi {
                     let label = format!("UI size {:.0}%", self.preferred_scale() * 100.0);
                     text(drawing, font, &label, bounds.x + 8.0, cy - 7.0, 14.0, color);
                 }
-                Face::Label => text(
-                    drawing,
-                    font,
-                    control.label,
-                    bounds.x + 8.0,
-                    cy - 8.0,
-                    15.0,
-                    color,
-                ),
+                Face::Label => {
+                    let width = font.measure_text(control.label, 15., 0.).x;
+                    let size = 15. * ((bounds.width - 12.) / width.max(1.)).min(1.);
+                    text(
+                        drawing,
+                        font,
+                        control.label,
+                        bounds.x + 8.,
+                        cy - size / 2.,
+                        size,
+                        color,
+                    );
+                }
                 Face::Binding(i) => {
                     let (label, chord) = self.keys.row(i);
                     let size = 15.
@@ -1572,6 +1584,70 @@ mod tests {
         assert!(ui.scroll(&scrolled, row, -100.0));
         let end = ui.layout(1280, 720, &state, &brush()).locations.unwrap();
         assert_eq!(end.first + end.rows, state.drawing.locations.len());
+    }
+
+    #[test]
+    fn portable_edit_menu_routes_group_and_ungroup_to_the_same_commands_as_shortcuts() {
+        let mut ui = WhiteboardUi::default();
+        let mut state = State::default();
+        let click = |ui: &mut WhiteboardUi, state: &State, target| {
+            let layout = ui.layout(1280, 720, state, &brush());
+            let control = layout
+                .controls
+                .iter()
+                .find(|control| control.target == target)
+                .unwrap();
+            let at = rvec2(
+                control.bounds.x + control.bounds.width / 2.,
+                control.bounds.y + control.bounds.height / 2.,
+            );
+            assert!(!ui.pointer(&layout, at, true, false).canvas_down);
+            ui.pointer(&layout, at, false, false).action
+        };
+        click(&mut ui, &state, Target::More);
+        click(&mut ui, &state, Target::MenuTab(MenuSection::Edit));
+        assert_eq!(
+            click(
+                &mut ui,
+                &state,
+                Target::MenuCommand(PressCommand::GroupSelection)
+            ),
+            None
+        );
+
+        let keys = state.drawing.add_objects_with_undo(
+            (0..2)
+                .map(|_| crate::document::Thing {
+                    kind: crate::document::Renderable::Stroke(crate::document::Stroke::new(
+                        Color::BLACK,
+                        2.,
+                    )),
+                })
+                .collect(),
+            Vec::new(),
+        );
+        state.select(keys.clone());
+        click(&mut ui, &state, Target::More);
+        let Some(Command(group)) = click(
+            &mut ui,
+            &state,
+            Target::MenuCommand(PressCommand::GroupSelection),
+        ) else {
+            panic!("expected Group command")
+        };
+        group.apply(&mut state, &mut brush());
+        assert_eq!(state.drawing.expand_selection(vec![keys[0]]), keys);
+
+        click(&mut ui, &state, Target::More);
+        let Some(Command(ungroup)) = click(
+            &mut ui,
+            &state,
+            Target::MenuCommand(PressCommand::UngroupSelection),
+        ) else {
+            panic!("expected Ungroup command")
+        };
+        ungroup.apply(&mut state, &mut brush());
+        assert_eq!(state.drawing.expand_selection(vec![keys[0]]), [keys[0]]);
     }
 
     #[test]

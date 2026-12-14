@@ -269,6 +269,10 @@ pub(crate) enum Action {
     RemoveThing(ThingKey),
     AddGroup(Vec<ThingKey>),
     RemoveGroup(Vec<ThingKey>),
+    ChangeGroups {
+        before: Vec<Vec<ThingKey>>,
+        after: Vec<Vec<ThingKey>>,
+    },
     MoveThings(Vec<ThingKey>, Vector2),
     ResizeThings(Vec<ResizeChange>),
     EditText {

@@ -102,6 +102,22 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
         Chord(KEY_BACKSPACE, 0),
         Press(DeleteSelection),
     ),
+    ("Group selection", Chord(KEY_G, CTRL), Press(GroupSelection)),
+    (
+        "Group (alternate)",
+        Chord(KEY_G, SUPER),
+        Press(GroupSelection),
+    ),
+    (
+        "Ungroup selection",
+        Chord(KEY_G, CTRL | SHIFT),
+        Press(UngroupSelection),
+    ),
+    (
+        "Ungroup (alternate)",
+        Chord(KEY_G, SUPER | SHIFT),
+        Press(UngroupSelection),
+    ),
     ("Paste", Chord(KEY_V, CTRL), Press(Paste)),
     ("Paste (alternate)", Chord(KEY_V, SUPER), Press(Paste)),
     ("Save drawing", Chord(KEY_S, CTRL), Press(Save)),
@@ -388,6 +404,29 @@ mod tests {
         keys.resolve(|_| false);
         assert_eq!(keys.resolve(|k| k == KEY_V).pressed, [ToggleRecording]);
     }
+    #[test]
+    fn group_and_ungroup_bindings_can_be_changed_and_reloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Some(dir.path().join("keys.json"));
+        let mut keys = Shortcuts::from_path(path.clone());
+        for (command, key) in [(GroupSelection, KEY_J), (UngroupSelection, KEY_I)] {
+            keys.capture = DEFAULTS.iter().position(|row| row.2 == Press(command));
+            keys.capture_key(key, |k| [key, KEY_LEFT_CONTROL].contains(&k));
+        }
+        let mut keys = Shortcuts::from_path(path);
+        assert_eq!(
+            keys.resolve(|k| [KEY_LEFT_CONTROL, KEY_J].contains(&k))
+                .pressed,
+            [GroupSelection]
+        );
+        keys.resolve(|_| false);
+        assert_eq!(
+            keys.resolve(|k| [KEY_LEFT_CONTROL, KEY_I].contains(&k))
+                .pressed,
+            [UngroupSelection]
+        );
+    }
+
     #[test]
     fn custom_hold_key_survives_restart_and_reset() {
         let dir = tempfile::tempdir().unwrap();

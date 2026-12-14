@@ -77,6 +77,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         .build();
     rl.set_window_min_size(480, 360);
     rl.set_exit_key(None);
+    // Replays use only recorded input and can run unattended.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let native_menu = if custom_keys {
+        crate::menus::NativeMenu::install(&mut rl)
+    } else {
+        None
+    };
     let ui_font = rl
         .load_font_from_memory(
             &rl_thread,
@@ -373,19 +380,34 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 keys.pressed.clear();
                 keys.held.clear();
             }
-            // File chords finish the draft first; a bare key rebound to a file
-            // action must still type a character rather than open a dialog.
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let menu_commands = native_menu.as_ref().map_or_else(Vec::new, |menu| {
+                let commands = menu.take_commands(&state);
+                if capturing {
+                    Vec::new()
+                } else {
+                    commands
+                }
+            });
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let menu_commands = [];
+            // File actions finish the draft first; a bare key rebound to a
+            // file action must still type a character rather than open a dialog.
             let command_modifier = keys.control
                 || rl.is_key_down(KeyboardKey::KEY_LEFT_SUPER)
                 || rl.is_key_down(KeyboardKey::KEY_RIGHT_SUPER);
+            let finishes_draft = |cmd: &PressCommand| {
+                matches!(
+                    cmd,
+                    PressCommand::Save
+                        | PressCommand::SaveAs
+                        | PressCommand::Load
+                        | PressCommand::Quit
+                )
+            };
             if state.mode == Mode::TypingText
-                && command_modifier
-                && keys.pressed.iter().any(|cmd| {
-                    matches!(
-                        cmd,
-                        PressCommand::Save | PressCommand::SaveAs | PressCommand::Load
-                    )
-                })
+                && ((command_modifier && keys.pressed.iter().any(finishes_draft))
+                    || menu_commands.iter().any(finishes_draft))
             {
                 canvas.edit_text(&mut state, TextInput::Commit);
                 color_picker_info = None;
@@ -402,6 +424,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         )
                 });
                 keys.held.clear();
+            }
+            for command in menu_commands {
+                if !keys.pressed.contains(&command) {
+                    keys.pressed.push(command);
+                }
             }
             let mut text_key = overlay_keys.text_input(&rl);
             let picker_color = if state.mode == Mode::PickingBackgroundColor {
@@ -562,6 +589,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     Some(Effect::Save { choose_path }) => {
                         save_drawing(&mut state, choose_path);
                     }
+                    Some(Effect::Quit) => quit = true,
                     Some(Effect::Open) => {
                         if !confirm_leave(&mut state, "opening another drawing") {
                             continue;
@@ -772,6 +800,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             navigation.project(&mut state.camera);
 
             last_mouse_pos = state.mouse_pos;
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(menu) = &native_menu {
+            menu.update(&state);
         }
 
         // Camera input runs after the canvas update. Draw the cursor against

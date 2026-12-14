@@ -10,6 +10,7 @@ pub(crate) enum PressCommand {
     Save,
     SaveAs,
     Load,
+    Quit,
     ChangeBrushType(BrushType),
     CycleShape,
     PickBackgroundColor,
@@ -25,6 +26,8 @@ pub(crate) enum PressCommand {
     CutSelection,
     DuplicateSelection,
     DeleteSelection,
+    GroupSelection,
+    UngroupSelection,
     Paste,
     ToggleClean,
     ToggleLocations,
@@ -53,6 +56,7 @@ pub(crate) enum Effect {
     ToggleBounds,
     Save { choose_path: bool },
     Open,
+    Quit,
     FitAll,
     NextArea,
     ToggleKeymapWindow,
@@ -111,6 +115,8 @@ impl PressCommand {
                 }
             }
             DeleteSelection => state.delete_selection(),
+            GroupSelection => state.drawing.group_with_undo(&state.selected_things),
+            UngroupSelection => state.drawing.ungroup_with_undo(&state.selected_things),
             Undo => state.drawing.undo(),
             Redo => state.drawing.redo(),
             CycleShape => {
@@ -137,6 +143,7 @@ impl PressCommand {
                 })
             }
             Load => return Some(Effect::Open),
+            Quit => return Some(Effect::Quit),
             ToggleDebugging => return Some(Effect::ToggleDebugging),
             ToggleBounds => return Some(Effect::ToggleBounds),
             ToggleKeymapWindow => return Some(Effect::ToggleKeymapWindow),

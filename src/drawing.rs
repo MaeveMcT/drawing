@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use raylib::{
     check_collision_circles,
     color::Color,
@@ -32,6 +34,9 @@ pub struct Drawing {
     #[serde(skip)]
     checkpoint: Option<(usize, Color, usize)>,
     objects: SlotMap<ThingKey, Object>,
+    // A key belongs to at most one group. Keep hidden members for undo/redo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Vec<ThingKey>>,
     #[serde(skip)]
     changed: Vec<ThingKey>,
     undo_actions: Vec<Action>,
@@ -115,7 +120,11 @@ impl Drawing {
         key
     }
 
-    pub fn add_group_with_undo(&mut self, mut things: Vec<Thing>) -> Vec<ThingKey> {
+    pub fn add_objects_with_undo(
+        &mut self,
+        mut things: Vec<Thing>,
+        groups: Vec<Vec<usize>>,
+    ) -> Vec<ThingKey> {
         if things.len() == 1 {
             return vec![self.add_thing_with_undo(things.pop().unwrap())];
         }
@@ -124,9 +133,76 @@ impl Drawing {
             .map(|thing| self.import_thing(thing, true))
             .collect();
         if !keys.is_empty() {
+            self.groups.extend(groups.into_iter().map(|group| {
+                let mut members: Vec<_> = group.into_iter().map(|index| keys[index]).collect();
+                members.sort_unstable();
+                members
+            }));
             self.record(Action::AddGroup(keys.clone()));
         }
         keys
+    }
+
+    pub fn groups_intersecting<'a>(
+        &'a self,
+        keys: &[ThingKey],
+    ) -> impl Iterator<Item = &'a Vec<ThingKey>> {
+        let keys: HashSet<_> = keys.iter().copied().collect();
+        self.groups
+            .iter()
+            .filter(move |group| group.iter().any(|key| keys.contains(key)))
+    }
+
+    pub fn expand_selection(&self, mut keys: Vec<ThingKey>) -> Vec<ThingKey> {
+        if keys.is_empty() || self.groups.is_empty() {
+            return keys;
+        }
+        let initial_len = keys.len();
+        let grouped: Vec<_> = self
+            .groups_intersecting(&keys)
+            .flatten()
+            .copied()
+            .filter(|&key| self.thing(key).is_some())
+            .collect();
+        keys.extend(grouped);
+        if keys.len() != initial_len {
+            // Keep the same stacking order as a marquee selection.
+            keys.sort_unstable();
+            keys.dedup();
+        }
+        keys
+    }
+
+    pub fn group_with_undo(&mut self, keys: &[ThingKey]) {
+        if keys.len() < 2 {
+            return;
+        }
+        let before: Vec<_> = self.groups_intersecting(keys).cloned().collect();
+        let mut members = keys.to_vec();
+        members.extend(before.iter().flatten().copied());
+        members.sort_unstable();
+        members.dedup();
+        self.change_groups_with_undo(before, vec![members]);
+    }
+
+    pub fn ungroup_with_undo(&mut self, keys: &[ThingKey]) {
+        let before = self.groups_intersecting(keys).cloned().collect();
+        self.change_groups_with_undo(before, Vec::new());
+    }
+
+    fn change_groups_with_undo(&mut self, before: Vec<Vec<ThingKey>>, after: Vec<Vec<ThingKey>>) {
+        if before != after {
+            self.replace_groups(&before, &after);
+            self.record(Action::ChangeGroups { before, after });
+        }
+    }
+
+    fn replace_groups(&mut self, removed: &[Vec<ThingKey>], added: &[Vec<ThingKey>]) {
+        // The first member identifies the group being replaced, even if hidden.
+        let removed: HashSet<_> = removed.iter().filter_map(|group| group.first()).collect();
+        self.groups
+            .retain(|group| group.first().is_none_or(|key| !removed.contains(key)));
+        self.groups.extend_from_slice(added);
     }
 
     pub fn remove_group_with_undo(&mut self, mut keys: Vec<ThingKey>) {
@@ -329,6 +405,14 @@ impl Drawing {
                     }
                     changed
                 }
+                Action::ChangeGroups { before, after } => {
+                    if forward {
+                        self.replace_groups(before, after);
+                    } else {
+                        self.replace_groups(after, before);
+                    }
+                    true
+                }
                 Action::MoveThings(keys, delta) => {
                     self.apply_move(keys, if forward { *delta } else { -*delta });
                     true
@@ -457,6 +541,32 @@ mod tests {
         drawing.redo();
         assert!(drawing.thing(a).is_none());
         assert!(drawing.thing(b).is_some());
+    }
+
+    #[test]
+    fn merging_groups_is_flat_and_undo_restores_the_previous_groups() {
+        let mut drawing = Drawing::default();
+        let keys = drawing.add_objects_with_undo(
+            (0..4)
+                .map(|_| Thing {
+                    kind: Renderable::Stroke(Stroke::new(Color::BLACK, 2.)),
+                })
+                .collect(),
+            Vec::new(),
+        );
+        drawing.group_with_undo(&keys[..2]);
+        drawing.group_with_undo(&keys[2..]);
+        drawing.group_with_undo(&keys);
+        assert_eq!(drawing.expand_selection(vec![keys[0]]), keys);
+        drawing.group_with_undo(&keys);
+        assert_eq!(drawing.history_depths(), (4, 0));
+        drawing.undo();
+        assert_eq!(drawing.expand_selection(vec![keys[0]]), keys[..2]);
+        assert_eq!(drawing.expand_selection(vec![keys[3]]), keys[2..]);
+        drawing.redo();
+        drawing.ungroup_with_undo(&keys);
+        assert_eq!(drawing.expand_selection(vec![keys[0]]), [keys[0]]);
+        assert_eq!(drawing.expand_selection(vec![keys[3]]), [keys[3]]);
     }
 
     #[test]

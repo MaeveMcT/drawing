@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use raylib::prelude::{rrect, rvec2, Rectangle, Vector2};
 
@@ -88,36 +88,52 @@ impl TextDraft {
 #[derive(Clone)]
 pub(crate) struct ObjectCopy {
     pub things: Vec<Thing>,
+    groups: Vec<Vec<usize>>,
     origin: Vector2,
 }
 impl ObjectCopy {
     pub fn from_selection(state: &State) -> Option<Self> {
-        let things: Vec<_> = state
-            .selected_things
-            .iter()
-            .filter_map(|&key| state.drawing.thing(key).cloned())
-            .collect();
+        let mut indices = HashMap::new();
+        let mut things = Vec::new();
+        for &key in &state.selected_things {
+            if let Some(thing) = state.drawing.thing(key) {
+                indices.insert(key, things.len());
+                things.push(thing.clone());
+            }
+        }
         // Text bounds start at the label position; the extent isn't needed.
         let origin = things
             .iter()
             .filter_map(|t| t.bounding_box(&|_| Vector2::zero()).map(|b| b.min))
             .reduce(|a, b| rvec2(a.x.min(b.x), a.y.min(b.y)))?;
-        Some(Self { things, origin })
+        let groups = state
+            .drawing
+            .groups_intersecting(&state.selected_things)
+            .map(|group| {
+                group
+                    .iter()
+                    .filter_map(|key| indices.get(key).copied())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|group| group.len() > 1)
+            .collect();
+        Some(Self {
+            things,
+            groups,
+            origin,
+        })
     }
     fn place(self, state: &mut State, offset: Vector2) {
         let mut things = self.things;
         for t in &mut things {
             t.translate(offset);
         }
-        select_new(state, things);
+        let keys = state.drawing.add_objects_with_undo(things, self.groups);
+        state.select(keys);
     }
     pub fn duplicate(self, state: &mut State) {
         self.place(state, rvec2(24, 24) * state.units_per_pixel());
     }
-}
-fn select_new(state: &mut State, things: Vec<Thing>) {
-    let keys = state.drawing.add_group_with_undo(things);
-    state.select(keys);
 }
 
 pub(crate) enum Paste {
@@ -539,7 +555,8 @@ impl Canvas {
             if self.text.is_some() {
                 self.edit_text(state, TextInput::Commit);
             }
-            select_new(state, things);
+            let keys = state.drawing.add_objects_with_undo(things, Vec::new());
+            state.select(keys);
         }
     }
 
@@ -853,6 +870,48 @@ mod tests {
             pointer(&mut canvas, &mut state, at, false);
             assert_eq!(state.selected_things, [key]);
         }
+    }
+
+    #[test]
+    fn duplicating_a_group_keeps_its_copies_grouped_separately() {
+        let mut canvas = Canvas::default();
+        let mut state = State::default();
+        let keys = state.drawing.add_objects_with_undo(
+            [rvec2(10, 10), rvec2(10, 90)]
+                .into_iter()
+                .map(|start| {
+                    let mut stroke = Stroke::new(Color::BLACK, 4.);
+                    shape(
+                        &mut stroke,
+                        BrushType::Line,
+                        start,
+                        start + rvec2(50, 0),
+                        1.,
+                    );
+                    Thing {
+                        kind: Renderable::Stroke(stroke),
+                    }
+                })
+                .collect(),
+            Vec::new(),
+        );
+        state.drawing.group_with_undo(&keys);
+        state.select(vec![keys[0]]);
+        ObjectCopy::from_selection(&state)
+            .unwrap()
+            .duplicate(&mut state);
+        let copies = state.selected_things.clone();
+        assert_eq!(copies.len(), 2);
+        assert!(copies.iter().all(|key| !keys.contains(key)));
+        state.select(Vec::new());
+        pointer(&mut canvas, &mut state, rvec2(50, 34), true);
+        pointer(&mut canvas, &mut state, rvec2(50, 34), false);
+        assert_eq!(state.selected_things, copies);
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 2);
+        state.drawing.redo();
+        state.select(vec![copies[1]]);
+        assert_eq!(state.selected_things, copies);
     }
 
     #[test]

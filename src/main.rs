@@ -13,6 +13,7 @@ mod drawing;
 mod gui;
 mod icons;
 mod input;
+mod menus;
 mod navigation;
 mod persistence;
 mod render;

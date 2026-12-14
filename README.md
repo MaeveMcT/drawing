@@ -23,13 +23,16 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 
 ### Selecting and pasting
 
-- Press **G** to click or drag the frontmost object. Ink takes priority over text, then images. Drag from empty space to select a group; drag any selected member to move the group. Click empty space or press **Esc** to deselect.
+- Press **G** to click or drag the frontmost object. Ink takes priority over text, then images. Drag from empty space to select multiple objects, and drag any selected member to move the selection. Click empty space or press **Esc** to deselect.
+- **Ctrl/Cmd+G** groups the selection. Click any member later to select the whole group. **Ctrl/Cmd+Shift+G** ungroups without moving anything. Groups are saved with the drawing, and both commands support undo and redo. Grouping existing groups merges them into a single group, not a nested one.
 - Drag the bottom-right handle to resize any selection proportionally, including mixed groups. Brush strokes and shapes scale in both size and line thickness.
 - **Ctrl/Cmd+V** pastes at the pointer and selects the result immediately. Use **T** and click a label to edit it. While typing, paste inserts text into the draft instead.
 - Copy PNG or JPEG files in Finder and paste them together, or drop files on the canvas. Each image is independent. Unsupported files are skipped with a brief notice.
 - **Ctrl/Cmd+C** copies, **Ctrl/Cmd+X** cuts, **Ctrl/Cmd+D** duplicates with a small offset, and **Delete** or **Backspace** removes the selection. Group edits undo in one step. The running app keeps object styles and relative positions. Other apps receive a single image, plain label text, or a description for selections without labels or a standalone image.
 
-### Editing shortcuts
+### Menus and shortcuts
+
+**File**, **Edit**, and **View** appear in the macOS menu bar and the Windows window menu. The dock’s **…** button opens the same menus in the canvas window on all platforms, including Linux.
 
 Click **?** or press **/**, scroll to an action, click its row and press the new combination, e.g. **Ctrl+Shift+D**. Use letters, digits, punctuation, F1–F4 or F9–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. F5–F8 are reserved for the replay debugger. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Settings are stored in `~/.draw-app-keys.json`, not the drawing. Command-line replays start with defaults and never overwrite personal shortcuts.
 

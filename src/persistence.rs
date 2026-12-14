@@ -122,8 +122,11 @@ impl LegacyFile {
                 keys.retain_mut(|key| remap(key, &live_keys));
                 (!keys.is_empty()).then_some(Action::MoveThings(keys, delta))
             }
-            // In-place text edits were introduced after the legacy format.
-            Action::EditText { .. } | Action::AddGroup(_) | Action::RemoveGroup(_) => None,
+            // These actions were introduced after the legacy format.
+            Action::EditText { .. }
+            | Action::AddGroup(_)
+            | Action::RemoveGroup(_)
+            | Action::ChangeGroups { .. } => None,
             Action::ResizeThings(mut changes) => {
                 changes.retain_mut(|change| remap(&mut change.key, &live_keys));
                 (!changes.is_empty()).then_some(Action::ResizeThings(changes))
@@ -261,7 +264,7 @@ mod tests {
         let mut state = State::default();
         let keys = state
             .drawing
-            .add_group_with_undo(vec![stroke(rvec2(1, 2)), stroke(rvec2(3, 4))]);
+            .add_objects_with_undo(vec![stroke(rvec2(1, 2)), stroke(rvec2(3, 4))], Vec::new());
         state.drawing.remove_group_with_undo(keys.clone());
         save(&state, &path).unwrap();
         let mut drawing = load(&path).unwrap().drawing;
@@ -303,6 +306,32 @@ mod tests {
         assert_eq!(point(&drawing, key), rvec2(7, 13));
         drawing.redo();
         assert!(drawing.thing(key).is_none());
+    }
+
+    #[test]
+    fn grouping_and_ungrouping_survive_save_with_undo_and_redo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("groups.draw");
+        let mut state = State::default();
+        let keys = state
+            .drawing
+            .add_objects_with_undo(vec![stroke(rvec2(1, 2)), stroke(rvec2(3, 4))], Vec::new());
+        state.drawing.group_with_undo(&keys);
+        state.drawing.ungroup_with_undo(&keys);
+        state.drawing.undo();
+        save(&state, &path).unwrap();
+        let mut drawing = load(&path).unwrap().drawing;
+
+        let select_first = |drawing: &Drawing| drawing.expand_selection(vec![keys[0]]);
+        assert_eq!(select_first(&drawing), keys);
+        drawing.redo();
+        assert_eq!(select_first(&drawing), [keys[0]]);
+        drawing.undo();
+        assert_eq!(select_first(&drawing), keys);
+        drawing.undo();
+        assert_eq!(select_first(&drawing), [keys[0]]);
+        drawing.redo();
+        assert_eq!(select_first(&drawing), keys);
     }
 
     #[test]

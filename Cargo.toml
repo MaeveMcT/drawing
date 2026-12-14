@@ -8,6 +8,9 @@ edition = "2021"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+muda = { version = "0.22.2", default-features = false }
+
 [dependencies]
 arboard = "3.6.1"
 base64 = "0.22.1"

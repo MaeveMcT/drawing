@@ -108,6 +108,7 @@ pub struct OpenedDrawing {
 
 impl State {
     pub(crate) fn select(&mut self, keys: Vec<ThingKey>) {
+        let keys = self.drawing.expand_selection(keys);
         self.mode = Mode::UsingTool(if keys.is_empty() {
             Tool::Selection
         } else {

@@ -1,0 +1,22 @@
+# Group two lines, then undo and redo the grouping.
+key F
+drag 420 300 480 300
+drag 420 360 480 360
+key G
+drag 400 280 500 380
+key Ctrl+G
+key Z
+key R
+
+# Drag one member to move the group after reselecting it.
+drag 450 300 470 320
+
+# Undo Ungroup: dragging the second member again should move both.
+key Ctrl+Shift+G
+key Z
+drag 470 380 490 400
+
+# Ungroup for real, deselect, and move only the first line.
+key Ctrl+Shift+G
+click 520 430
+drag 490 340 510 350
