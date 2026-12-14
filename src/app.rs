@@ -45,7 +45,7 @@ pub struct TestSettings {
 
 pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let mut debugging = false;
-    let mut shortcuts = Shortcuts::default();
+    let custom_keys = replay_path.is_none() && test_options.is_none();
     let mut commands = CommandQueue::default();
 
     let mut screen_width = 1280;
@@ -124,6 +124,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
 
     state.drawing.mark_saved();
     let mut ui = WhiteboardUi::default();
+    if custom_keys {
+        ui.keys = Shortcuts::load();
+    }
     let mut replay_input = RecordedInput::default();
 
     if let Some(replay_path) = replay_path {
@@ -204,7 +207,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         let did_simulate = replay_debugger
             .as_ref()
             .is_none_or(ReplayDebugger::should_simulate);
-        // TODO: Hotkey configuration
         // TODO(reece): Have zoom follow the cursor i.e zoom into where the cursor is rather than
         // "top left corner"
         // TODO(reece): Improve how the lines look. Make a line renderer or something?
@@ -262,7 +264,18 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_MIDDLE),
                 !over_ui && !picker_is_open,
             );
-            let escape_pressed = overlay_keys.pressed(&rl, KeyboardKey::KEY_ESCAPE);
+            let capturing = ui.keys.capture.is_some();
+            let escape_pressed = overlay_keys.pressed(&rl, KeyboardKey::KEY_ESCAPE) && !capturing;
+            if capturing {
+                if left_pressed {
+                    ui.keys.capture = None;
+                    ui.keys.message = None;
+                } else {
+                    while let Some(key) = rl.get_key_pressed() {
+                        ui.keys.capture_key(key, |k| rl.is_key_down(k));
+                    }
+                }
+            }
             if escape_pressed && picker_is_open {
                 color_picker_info = None;
                 if state.mode == Mode::PickingBackgroundColor {
@@ -276,14 +289,18 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             if !state.using_text_tool_or_typing() && state.mode != Mode::UsingTool(Tool::Brush) {
                 color_picker_info = None;
             }
-            let keyboard_action = overlay_keys.update(
-                &rl,
-                &mut ui,
-                &layout,
-                state.mode,
-                picker_is_open,
-                escape_pressed,
-            );
+            let keyboard_action = if capturing {
+                None
+            } else {
+                overlay_keys.update(
+                    &rl,
+                    &mut ui,
+                    &layout,
+                    state.mode,
+                    picker_is_open,
+                    escape_pressed,
+                )
+            };
             let ui_action = pointer.action.or_else(|| {
                 keyboard_action.filter(|action| {
                     !canvas_left_down
@@ -319,8 +336,16 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
 
-            let mut keys = shortcuts.resolve(|key| rl.is_key_down(key));
+            let mut keys = ui.keys.resolve(|key| rl.is_key_down(key));
+            if capturing || ui.keys.capture.is_some() {
+                keys.pressed.clear();
+                keys.held.clear();
+            }
             let typing = state.mode == Mode::TypingText;
+            if typing {
+                keys.pressed.retain(|cmd| *cmd == PressCommand::Paste);
+                keys.held.clear();
+            }
             let mut text_key = overlay_keys.text_input(&rl);
             let picker_color = if state.mode == Mode::PickingBackgroundColor {
                 Some(&mut state.drawing.background_color.0)

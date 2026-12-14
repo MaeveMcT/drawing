@@ -171,7 +171,7 @@ pub fn save(state: &State, path: &Path) -> io::Result<()> {
     atomic_write(path, |out| Ok(serde_json::to_writer(out, &file)?))
 }
 
-fn atomic_write(
+pub(crate) fn atomic_write(
     path: &Path,
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<()> {

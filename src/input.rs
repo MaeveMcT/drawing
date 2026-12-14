@@ -1,68 +1,163 @@
-use std::collections::HashSet;
-
-use raylib::consts::KeyboardKey::{self, *};
-
 use crate::{
     commands::{HoldCommand, PressCommand},
     state::BrushType,
 };
+use raylib::{
+    consts::KeyboardKey::{self, *},
+    core::input::key_from_i32,
+};
+use std::{collections::HashMap, path::PathBuf};
 
 const CTRL: u8 = 1;
 const ALT: u8 = 2;
 const SUPER: u8 = 4;
 const SHIFT: u8 = 8;
 
-const PRESS: &[(KeyboardKey, u8, PressCommand)] = {
-    use PressCommand::*;
-    &[
-        (KEY_M, 0, ToggleDebugging),
-        (KEY_S, CTRL, Save),
-        (KEY_S, CTRL | ALT, SaveAs),
-        (KEY_O, CTRL, Load),
-        (KEY_Z, 0, Undo),
-        (KEY_R, 0, Redo),
-        (KEY_E, 0, ChangeBrushType(BrushType::Deleting)),
-        (KEY_Q, 0, ChangeBrushType(BrushType::Drawing)),
-        (KEY_F, 0, CycleShape),
-        (KEY_T, 0, UseTextTool),
-        (KEY_B, 0, PickBackgroundColor),
-        (KEY_SLASH, 0, ToggleKeymapWindow),
-        (KEY_C, 0, UseColorPicker),
-        (KEY_V, 0, ToggleRecording),
-        (KEY_V, CTRL, Paste),
-        (KEY_V, SUPER, Paste),
-        (KEY_APOSTROPHE, 0, LoadAndPlayRecordedInputs),
-        (KEY_G, 0, UseSelectionPicker),
-        (KEY_U, 0, RecordLocation),
-        (KEY_F2, 0, ToggleClean),
-        (KEY_F3, 0, ToggleLocations),
-        (KEY_F4, 0, ToggleDock),
-        (KEY_F9, 0, CycleUiScale),
-        (KEY_F10, 0, ResetChrome),
-    ]
-};
-
-const HOLD: &[(KeyboardKey, HoldCommand)] = {
-    use HoldCommand::*;
-    &[
-        (KEY_W, PanCameraVertical(-250)),
-        (KEY_A, PanCameraHorizontal(-250)),
-        (KEY_S, PanCameraVertical(250)),
-        (KEY_D, PanCameraHorizontal(250)),
-        (KEY_K, CameraZoom(5)),
-        (KEY_L, CameraZoom(-5)),
-        (KEY_LEFT_BRACKET, ChangeToolSize(-50)),
-        (KEY_RIGHT_BRACKET, ChangeToolSize(50)),
-        (KEY_H, SpawnBrushStrokes),
-    ]
-};
-
-#[derive(Default)]
-pub(crate) struct Shortcuts {
-    held_primary: HashSet<KeyboardKey>,
-    chord_keys: HashSet<KeyboardKey>,
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Action {
+    Press(PressCommand),
+    Hold(HoldCommand),
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Chord(KeyboardKey, u8);
+impl Chord {
+    fn label(self) -> String {
+        let mut s = String::new();
+        for (bit, label) in [
+            (CTRL, "Ctrl+"),
+            (ALT, "Alt+"),
+            (SUPER, "Cmd+"),
+            (SHIFT, "Shift+"),
+        ] {
+            if self.1 & bit != 0 {
+                s.push_str(label);
+            }
+        }
+        match self.0 {
+            KEY_SLASH => s.push('/'),
+            KEY_APOSTROPHE => s.push('\''),
+            KEY_LEFT_BRACKET => s.push('['),
+            KEY_RIGHT_BRACKET => s.push(']'),
+            k => s.push_str(format!("{k:?}").trim_start_matches("KEY_")),
+        }
+        s
+    }
+}
+fn modifiers(down: &impl Fn(KeyboardKey) -> bool) -> u8 {
+    let bit = |l, r, b| if down(l) || down(r) { b } else { 0 };
+    bit(KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL, CTRL)
+        | bit(KEY_LEFT_ALT, KEY_RIGHT_ALT, ALT)
+        | bit(KEY_LEFT_SUPER, KEY_RIGHT_SUPER, SUPER)
+        | bit(KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT, SHIFT)
 }
 
+use Action::*;
+use HoldCommand::*;
+use PressCommand::*;
+const DEFAULTS: &[(&str, Chord, Action)] = &[
+    (
+        "Draw freehand",
+        Chord(KEY_Q, 0),
+        Press(ChangeBrushType(BrushType::Drawing)),
+    ),
+    (
+        "Erase strokes",
+        Chord(KEY_E, 0),
+        Press(ChangeBrushType(BrushType::Deleting)),
+    ),
+    ("Cycle shapes", Chord(KEY_F, 0), Press(CycleShape)),
+    ("Write or edit text", Chord(KEY_T, 0), Press(UseTextTool)),
+    (
+        "Select and move",
+        Chord(KEY_G, 0),
+        Press(UseSelectionPicker),
+    ),
+    ("Pick ink color", Chord(KEY_C, 0), Press(UseColorPicker)),
+    ("Canvas color", Chord(KEY_B, 0), Press(PickBackgroundColor)),
+    ("Undo edit", Chord(KEY_Z, 0), Press(Undo)),
+    ("Redo edit", Chord(KEY_R, 0), Press(Redo)),
+    ("Paste", Chord(KEY_V, CTRL), Press(Paste)),
+    ("Paste (alternate)", Chord(KEY_V, SUPER), Press(Paste)),
+    ("Save drawing", Chord(KEY_S, CTRL), Press(Save)),
+    ("Save as...", Chord(KEY_S, CTRL | ALT), Press(SaveAs)),
+    ("Open drawing", Chord(KEY_O, CTRL), Press(Load)),
+    ("Mark location", Chord(KEY_U, 0), Press(RecordLocation)),
+    ("Show locations", Chord(KEY_F3, 0), Press(ToggleLocations)),
+    ("Hide/show UI", Chord(KEY_F2, 0), Press(ToggleClean)),
+    ("Toggle tools", Chord(KEY_F4, 0), Press(ToggleDock)),
+    (
+        "Edit shortcuts",
+        Chord(KEY_SLASH, 0),
+        Press(ToggleKeymapWindow),
+    ),
+    ("Scale UI", Chord(KEY_F9, 0), Press(CycleUiScale)),
+    ("Reset panels", Chord(KEY_F10, 0), Press(ResetChrome)),
+    (
+        "Pan up (hold)",
+        Chord(KEY_W, 0),
+        Hold(PanCameraVertical(-250)),
+    ),
+    (
+        "Pan left (hold)",
+        Chord(KEY_A, 0),
+        Hold(PanCameraHorizontal(-250)),
+    ),
+    (
+        "Pan down (hold)",
+        Chord(KEY_S, 0),
+        Hold(PanCameraVertical(250)),
+    ),
+    (
+        "Pan right (hold)",
+        Chord(KEY_D, 0),
+        Hold(PanCameraHorizontal(250)),
+    ),
+    ("Zoom in (hold)", Chord(KEY_K, 0), Hold(CameraZoom(5))),
+    ("Zoom out (hold)", Chord(KEY_L, 0), Hold(CameraZoom(-5))),
+    (
+        "Smaller (hold)",
+        Chord(KEY_LEFT_BRACKET, 0),
+        Hold(ChangeToolSize(-50)),
+    ),
+    (
+        "Larger (hold)",
+        Chord(KEY_RIGHT_BRACKET, 0),
+        Hold(ChangeToolSize(50)),
+    ),
+    ("Debug overlay", Chord(KEY_M, 0), Press(ToggleDebugging)),
+    ("Record inputs", Chord(KEY_V, 0), Press(ToggleRecording)),
+    (
+        "Play recording",
+        Chord(KEY_APOSTROPHE, 0),
+        Press(LoadAndPlayRecordedInputs),
+    ),
+    (
+        "Stress test (hold)",
+        Chord(KEY_H, 0),
+        Hold(SpawnBrushStrokes),
+    ),
+];
+pub const COUNT: usize = DEFAULTS.len();
+type Config = HashMap<String, (i32, u8)>;
+
+pub(crate) struct Shortcuts {
+    bindings: Vec<Chord>,
+    held: HashMap<KeyboardKey, u8>,
+    pub capture: Option<usize>,
+    pub message: Option<String>,
+    path: Option<PathBuf>,
+}
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self {
+            bindings: DEFAULTS.iter().map(|row| row.1).collect(),
+            held: HashMap::new(),
+            capture: None,
+            message: None,
+            path: None,
+        }
+    }
+}
 #[derive(Default)]
 pub(crate) struct ShortcutFrame {
     pub pressed: Vec<PressCommand>,
@@ -70,88 +165,139 @@ pub(crate) struct ShortcutFrame {
     pub control: bool,
 }
 
+fn primary(code: i32) -> Option<KeyboardKey> {
+    match code {
+        39..=96 | 290..=293 | 298..=301 => key_from_i32(code),
+        _ => None,
+    }
+}
 impl Shortcuts {
-    /// Match exact modifiers, and latch the primary key until release. Releasing
-    /// a modifier first must not fire the plain binding or begin panning.
-    pub(crate) fn resolve(&mut self, down: impl Fn(KeyboardKey) -> bool) -> ShortcutFrame {
-        let modifier = |left, right, bit| if down(left) || down(right) { bit } else { 0 };
-        let modifiers = modifier(KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL, CTRL)
-            | modifier(KEY_LEFT_ALT, KEY_RIGHT_ALT, ALT)
-            | modifier(KEY_LEFT_SUPER, KEY_RIGHT_SUPER, SUPER)
-            | modifier(KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT, SHIFT);
-        let mut frame = ShortcutFrame {
-            control: modifiers & CTRL != 0,
-            ..ShortcutFrame::default()
-        };
-        self.held_primary.retain(|key| down(*key));
-        for &(key, required, command) in PRESS {
-            if modifiers == required && down(key) && !self.held_primary.contains(&key) {
-                frame.pressed.push(command);
-            }
-        }
-        if modifiers == 0 {
-            for &(key, command) in HOLD {
-                // Unmodified held keys are allowed, except keys first observed
-                // as part of a modified chord (until their primary is released).
-                if down(key) && !self.chord_keys.contains(&key) {
-                    frame.held.push(command);
+    pub fn load() -> Self {
+        let mut keys = Self::default();
+        keys.path = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|home| PathBuf::from(home).join(".draw-app-keys.json"));
+        if let Some(path) = &keys.path {
+            if let Ok(bytes) = std::fs::read(path) {
+                if let Ok(config) = serde_json::from_slice::<Config>(&bytes) {
+                    let mut bindings = keys.bindings.clone();
+                    for (i, (name, _, _)) in DEFAULTS.iter().enumerate() {
+                        if let Some(&(code, m)) = config.get(*name) {
+                            if let Some(key) = primary(code).filter(|_| m < 16) {
+                                bindings[i] = Chord(key, m);
+                            }
+                        }
+                    }
+                    if !bindings
+                        .iter()
+                        .enumerate()
+                        .any(|(i, c)| bindings[..i].contains(c))
+                    {
+                        keys.bindings = bindings;
+                    }
                 }
             }
         }
-        self.chord_keys.retain(|key| down(*key));
-        if modifiers != 0 {
-            self.chord_keys
-                .extend(HOLD.iter().map(|&(key, _)| key).filter(|&key| down(key)));
+        keys
+    }
+    fn save(&mut self) {
+        let Some(path) = &self.path else { return };
+        let config: Config = DEFAULTS
+            .iter()
+            .zip(&self.bindings)
+            .map(|((name, _, _), c)| (name.to_string(), (c.0 as i32, c.1)))
+            .collect();
+        if crate::persistence::atomic_write(path, |out| {
+            Ok(serde_json::to_writer_pretty(out, &config)?)
+        })
+        .is_err()
+        {
+            self.message = Some("Session only: save failed".into());
         }
-        self.held_primary.extend(
-            PRESS
-                .iter()
-                .map(|&(key, _, _)| key)
-                .filter(|&key| down(key)),
-        );
+    }
+    pub fn reset(&mut self) {
+        self.bindings = Self::default().bindings;
+        self.capture = None;
+        self.message = None;
+        self.save();
+    }
+    pub fn row(&self, i: usize) -> (&'static str, String) {
+        (DEFAULTS[i].0, self.bindings[i].label())
+    }
+    fn labels(&self, filter: impl Fn(Action) -> bool) -> String {
+        DEFAULTS
+            .iter()
+            .zip(&self.bindings)
+            .filter(|(row, _)| filter(row.2))
+            .map(|(_, key)| key.label())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+    pub fn press_label(&self, cmd: PressCommand) -> String {
+        self.labels(|a| a == Press(cmd))
+    }
+    pub fn hold_labels(&self, filter: impl Fn(HoldCommand) -> bool) -> String {
+        self.labels(|a| matches!(a,Hold(cmd) if filter(cmd)))
+    }
+
+    pub fn capture_key(&mut self, key: KeyboardKey, down: impl Fn(KeyboardKey) -> bool) {
+        let Some(index) = self.capture else { return };
+        if key == KEY_ESCAPE {
+            self.capture = None;
+            self.message = None;
+            return;
+        }
+        if key as i32 >= 340 {
+            return;
+        }
+        if primary(key as i32).is_none() {
+            self.message = Some("Use A-Z, digits or F keys".into());
+            return;
+        }
+        let chord = Chord(key, modifiers(&down));
+        self.held.insert(key, 255);
+        if let Some(other) = self
+            .bindings
+            .iter()
+            .position(|&c| c == chord)
+            .filter(|&i| i != index)
+        {
+            self.message = Some(format!("Used: {}", DEFAULTS[other].0));
+            return;
+        }
+        self.bindings[index] = chord;
+        self.capture = None;
+        self.message = None;
+        self.save();
+    }
+    // Remember modifiers at the primary edge. A released Ctrl must not turn
+    // Ctrl+D into a pan, nor should a captured chord fire its new command.
+    pub fn resolve(&mut self, down: impl Fn(KeyboardKey) -> bool) -> ShortcutFrame {
+        let m = modifiers(&down);
+        let mut frame = ShortcutFrame {
+            control: m & CTRL != 0,
+            ..Default::default()
+        };
+        self.held.retain(|&key, _| down(key));
+        for ((_, _, action), &Chord(key, required)) in DEFAULTS.iter().zip(&self.bindings) {
+            if m != required || !down(key) {
+                continue;
+            }
+            match action {
+                Press(cmd) if !self.held.contains_key(&key) => frame.pressed.push(*cmd),
+                Hold(cmd) if self.held.get(&key).is_none_or(|&first| first == m) => {
+                    frame.held.push(*cmd)
+                }
+                _ => {}
+            }
+        }
+        for &Chord(key, _) in &self.bindings {
+            if down(key) {
+                self.held.entry(key).or_insert(m);
+            }
+        }
         frame
     }
-}
-
-fn key_label(key: KeyboardKey) -> String {
-    match key {
-        KEY_SLASH => "/".into(),
-        KEY_APOSTROPHE => "'".into(),
-        KEY_LEFT_BRACKET => "[".into(),
-        KEY_RIGHT_BRACKET => "]".into(),
-        _ => format!("{key:?}").trim_start_matches("KEY_").into(),
-    }
-}
-
-pub(crate) fn press_label(command: PressCommand) -> String {
-    PRESS
-        .iter()
-        .filter(|entry| entry.2 == command)
-        .map(|&(key, modifiers, _)| {
-            let mut label = String::new();
-            for (bit, prefix) in [
-                (CTRL, "Ctrl+"),
-                (ALT, "Alt+"),
-                (SUPER, "Cmd+"),
-                (SHIFT, "Shift+"),
-            ] {
-                if modifiers & bit != 0 {
-                    label.push_str(prefix);
-                }
-            }
-            label.push_str(&key_label(key));
-            label
-        })
-        .collect::<Vec<_>>()
-        .join(" / ")
-}
-
-pub(crate) fn hold_labels(matches: impl Fn(HoldCommand) -> bool, separator: &str) -> String {
-    HOLD.iter()
-        .filter(|entry| matches(entry.1))
-        .map(|&(key, _)| key_label(key))
-        .collect::<Vec<_>>()
-        .join(separator)
 }
 
 pub(crate) fn get_char_pressed() -> Option<u32> {
@@ -162,38 +308,47 @@ pub(crate) fn get_char_pressed() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn save_as_neither_saves_twice_nor_pans_when_modifiers_are_released_first() {
         let mut shortcuts = Shortcuts::default();
         let frame =
             shortcuts.resolve(|key| [KEY_S, KEY_RIGHT_CONTROL, KEY_LEFT_ALT].contains(&key));
-        assert_eq!(frame.pressed, [PressCommand::SaveAs]);
+        assert_eq!(frame.pressed, [SaveAs]);
         assert!(frame.held.is_empty());
         let frame = shortcuts.resolve(|key| key == KEY_S);
-        assert!(frame.pressed.is_empty());
-        assert!(frame.held.is_empty());
+        assert!(frame.pressed.is_empty() && frame.held.is_empty());
         shortcuts.resolve(|_| false);
         assert_eq!(
-            shortcuts.resolve(|key| key == KEY_S).held,
-            [HoldCommand::PanCameraVertical(250)]
+            shortcuts.resolve(|k| k == KEY_S).held,
+            [PanCameraVertical(250)]
         );
     }
-
     #[test]
     fn paste_does_not_toggle_recording_even_after_releasing_its_modifier() {
-        let mut shortcuts = Shortcuts::default();
+        let mut keys = Shortcuts::default();
         assert_eq!(
-            shortcuts
-                .resolve(|key| [KEY_V, KEY_LEFT_SUPER].contains(&key))
+            keys.resolve(|k| [KEY_V, KEY_LEFT_SUPER].contains(&k))
                 .pressed,
-            [PressCommand::Paste]
+            [Paste]
         );
-        assert!(shortcuts.resolve(|key| key == KEY_V).pressed.is_empty());
-        shortcuts.resolve(|_| false);
+        assert!(keys.resolve(|k| k == KEY_V).pressed.is_empty());
+        keys.resolve(|_| false);
+        assert_eq!(keys.resolve(|k| k == KEY_V).pressed, [ToggleRecording]);
+    }
+    #[test]
+    fn capture_refuses_collisions_and_latches_chords() {
+        let mut keys = Shortcuts::default();
+        keys.capture = Some(0);
+        keys.capture_key(KEY_T, |_| false);
+        assert!(keys.message.is_some());
+        let down = |k| [KEY_D, KEY_LEFT_CONTROL].contains(&k);
+        keys.capture_key(KEY_D, down);
+        assert!(keys.resolve(down).pressed.is_empty());
+        keys.resolve(|_| false);
         assert_eq!(
-            shortcuts.resolve(|key| key == KEY_V).pressed,
-            [PressCommand::ToggleRecording]
+            keys.resolve(down).pressed,
+            [ChangeBrushType(BrushType::Drawing)]
         );
+        assert!(keys.resolve(|k| k == KEY_D).held.is_empty());
     }
 }

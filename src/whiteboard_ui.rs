@@ -10,7 +10,7 @@ use crate::{
     commands::{HoldCommand, PressCommand},
     gui::{surface, BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK},
     icons::Icon,
-    input::{hold_labels, press_label},
+    input::{Shortcuts, COUNT},
     state::{Brush, BrushType, Mode, State, Tool},
 };
 const LAYER: Color = Color::new(244, 244, 244, 255);
@@ -50,10 +50,13 @@ enum Target {
     Details,
     CloseLocations,
     CloseHelp,
+    Bind(usize),
+    ResetKeys,
 }
 
 impl Target {
-    fn shortcut(self) -> String {
+    fn shortcut(self, keys: &Shortcuts) -> String {
+        let press_label = |cmd| keys.press_label(cmd);
         match self {
             Self::Action(Command(command)) => press_label(command),
             Self::Action(ToggleDock) => press_label(PressCommand::ToggleDock),
@@ -63,11 +66,10 @@ impl Target {
             Self::Action(ToggleClean) => press_label(PressCommand::ToggleClean),
             Self::CloseHelp => press_label(ToggleKeymapWindow),
             Self::Details => {
-                hold_labels(|cmd| matches!(cmd, HoldCommand::ChangeToolSize(_)), " / ")
+                keys.hold_labels(|cmd| matches!(cmd, HoldCommand::ChangeToolSize(_)))
             }
-            Self::Action(Zoom(delta)) => hold_labels(
+            Self::Action(Zoom(delta)) => keys.hold_labels(
                 |cmd| matches!(cmd, HoldCommand::CameraZoom(step) if step.signum() as f32 == delta.signum()),
-                " / ",
             ),
             _ => String::new(),
         }
@@ -91,6 +93,7 @@ enum Face {
     Zoom,
     Label,
     Location(usize),
+    Binding(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -248,7 +251,7 @@ impl Layout {
                 self.mode,
                 Mode::UsingTool(Tool::Brush | Tool::Text) | Mode::TypingText
             ),
-            Target::More => self.mode != Mode::TypingText,
+            Target::More | Target::Bind(_) | Target::ResetKeys => self.mode != Mode::TypingText,
             Target::Action(Command(command)) if command != ToggleKeymapWindow => {
                 self.mode != Mode::TypingText
             }
@@ -291,6 +294,8 @@ pub(crate) struct WhiteboardUi {
     menu: bool,
     details: bool,
     location_scroll: f32,
+    help_scroll: f32,
+    pub keys: Shortcuts,
     focus: Option<Target>,
     gesture: Option<Gesture>,
     positions: Vec<(SurfaceId, Vector2)>,
@@ -307,6 +312,8 @@ impl Default for WhiteboardUi {
             menu: false,
             details: false,
             location_scroll: 0.0,
+            help_scroll: 0.,
+            keys: Shortcuts::default(),
             focus: None,
             gesture: None,
             positions: Vec::new(),
@@ -319,7 +326,13 @@ impl WhiteboardUi {
     pub(crate) fn toggle_help(&mut self) {
         self.help = !self.help;
         if !self.help {
-            self.clear_focus_if(|target| target == Target::CloseHelp);
+            self.keys.capture = None;
+            self.clear_focus_if(|target| {
+                matches!(
+                    target,
+                    Target::CloseHelp | Target::Bind(_) | Target::ResetKeys
+                )
+            });
         }
     }
 
@@ -459,6 +472,10 @@ impl WhiteboardUi {
         let mouse = layout.local(mouse);
         if !layout.contains_local(mouse) {
             return false;
+        }
+        if let Some(bounds) = layout.help.filter(|b| hit(*b, mouse)) {
+            let rows = ((bounds.height - HEADER) / ROW) as usize;
+            self.help_scroll = (self.help_scroll - delta).clamp(0., (COUNT + 1 - rows) as f32);
         }
         if let Some(panel) = layout.locations.filter(|p| hit(p.bounds, mouse)) {
             let max = panel.max_scroll() as f32;
@@ -793,14 +810,42 @@ impl WhiteboardUi {
         }
         if self.help {
             let panel_width = if compact { 170.0 } else { 240.0 };
+            let rows = (((height - panel_y - PADDING - HEADER) / ROW) as usize).clamp(1, 12);
+            let first = (self.help_scroll as usize).min(COUNT + 1 - rows);
             let bounds = rrect(
                 right - panel_width,
                 panel_y,
                 panel_width,
-                HEADER + SHORTCUTS.len() as f32 * help_line_height(height, panel_y) + 8.0,
+                HEADER + rows as f32 * ROW,
             );
             layout.add_surface(SurfaceId::Help, bounds, panel_width - HIT, HEADER);
             layout.help = Some(bounds);
+            for n in 0..rows {
+                let i = first + n;
+                let b = rrect(
+                    bounds.x + 4.,
+                    bounds.y + HEADER + n as f32 * ROW,
+                    panel_width - 8.,
+                    ROW,
+                );
+                if i == COUNT {
+                    layout.add(
+                        b,
+                        Target::ResetKeys,
+                        "Reset all shortcuts",
+                        Face::Label,
+                        false,
+                    );
+                } else {
+                    layout.add(
+                        b,
+                        Target::Bind(i),
+                        "",
+                        Face::Binding(i),
+                        self.keys.capture == Some(i),
+                    );
+                }
+            }
             layout.add(
                 area(right - HIT, bounds.y),
                 Target::CloseHelp,
@@ -838,6 +883,15 @@ impl WhiteboardUi {
             }
             Target::CloseLocations => Some(ToggleLocations),
             Target::CloseHelp => Some(Command(ToggleKeymapWindow)),
+            Target::Bind(i) => {
+                self.keys.capture = Some(i);
+                self.keys.message = None;
+                None
+            }
+            Target::ResetKeys => {
+                self.keys.reset();
+                None
+            }
             Target::Action(action) => {
                 if Self::is_menu_item(target) && action != Command(PressCommand::CycleUiScale) {
                     self.menu = false;
@@ -1029,20 +1083,26 @@ impl WhiteboardUi {
             }
         }
         if let Some(bounds) = layout.help {
-            panel_heading(drawing, font, bounds, "Shortcuts");
-            for (index, &(name, shortcut)) in SHORTCUTS.iter().enumerate() {
-                let keys = shortcut();
-                let x = bounds.x + 12.0;
-                let row = (bounds.height - HEADER - 8.0) / SHORTCUTS.len() as f32;
-                let size = row.min(15.0);
-                let combined_width =
-                    font.measure_text(name, size, 0.0).x + font.measure_text(&keys, size, 0.0).x;
-                let size = size * ((bounds.width - 30.0) / combined_width.max(1.0)).min(1.0);
-                let y = bounds.y + HEADER + 4.0 + index as f32 * row + (row - size) / 2.0;
-                let key_x = bounds.x + bounds.width - 12.0 - font.measure_text(&keys, size, 0.0).x;
-                text(drawing, font, name, x, y, size, INK);
-                text(drawing, font, &keys, key_x, y, size, MUTED);
-            }
+            let title = self
+                .keys
+                .message
+                .as_deref()
+                .unwrap_or(if self.keys.capture.is_some() {
+                    "Press keys / Esc"
+                } else {
+                    "Edit keys · Scroll"
+                });
+            let size =
+                14. * ((bounds.width - HIT - 16.) / font.measure_text(title, 14., 0.).x).min(1.);
+            text(
+                drawing,
+                font,
+                title,
+                bounds.x + 8.,
+                bounds.y + 16.,
+                size,
+                INK,
+            );
         }
         if let Some(b) = layout.details {
             let text_tool = state.using_text_tool_or_typing();
@@ -1178,6 +1238,32 @@ impl WhiteboardUi {
                     15.0,
                     color,
                 ),
+                Face::Binding(i) => {
+                    let (label, chord) = self.keys.row(i);
+                    let size = 15.
+                        * ((bounds.width - 20.)
+                            / (font.measure_text(label, 15., 0.).x
+                                + font.measure_text(&chord, 15., 0.).x))
+                            .min(1.);
+                    text(
+                        drawing,
+                        font,
+                        label,
+                        bounds.x + 6.,
+                        cy - size / 2.,
+                        size,
+                        color,
+                    );
+                    text(
+                        drawing,
+                        font,
+                        &chord,
+                        bounds.x + bounds.width - 6. - font.measure_text(&chord, size, 0.).x,
+                        cy - size / 2.,
+                        size,
+                        BLUE,
+                    );
+                }
                 Face::Location(index) => {
                     let location = state.drawing.locations[index];
                     let coordinate = |n: f32| {
@@ -1220,7 +1306,7 @@ impl WhiteboardUi {
             tooltip.filter(|c| !c.label.is_empty() && !matches!(c.face, Face::Label))
         {
             let b = control.bounds;
-            let shortcut = control.target.shortcut();
+            let shortcut = control.target.shortcut(&self.keys);
             let label = if shortcut.is_empty() {
                 std::borrow::Cow::Borrowed(control.label)
             } else {
@@ -1238,61 +1324,6 @@ impl WhiteboardUi {
             text(drawing, font, &label, x + 8.0, y + 8.0, 15.0, SURFACE);
         }
     }
-}
-
-type ShortcutRow = (&'static str, fn() -> String);
-const SHORTCUTS: &[ShortcutRow] = &[
-    ("Clean mode", || press_label(PressCommand::ToggleClean)),
-    ("Locations / save", || {
-        press_group(&[PressCommand::ToggleLocations, RecordLocation])
-    }),
-    ("Tool dock", || press_label(PressCommand::ToggleDock)),
-    ("Shortcuts", || press_label(ToggleKeymapWindow)),
-    ("Move focus", || "Tab / Shift+Tab".into()),
-    ("Activate / clear", || "Enter / Esc".into()),
-    ("UI size / reset", || {
-        press_group(&[PressCommand::CycleUiScale, PressCommand::ResetChrome])
-    }),
-    ("Draw / erase / text", || {
-        press_group(&[
-            ChangeBrushType(BrushType::Drawing),
-            ChangeBrushType(BrushType::Deleting),
-            UseTextTool,
-        ])
-    }),
-    ("Select / eyedropper", || {
-        press_group(&[UseSelectionPicker, UseColorPicker])
-    }),
-    ("Undo / redo", || press_group(&[Undo, Redo])),
-    ("Pan / zoom", || {
-        format!(
-            "{} / {}",
-            hold_labels(
-                |cmd| matches!(
-                    cmd,
-                    HoldCommand::PanCameraHorizontal(_) | HoldCommand::PanCameraVertical(_)
-                ),
-                ""
-            ),
-            hold_labels(|cmd| matches!(cmd, HoldCommand::CameraZoom(_)), ", ")
-        )
-    }),
-    ("Brush / text size", || Target::Details.shortcut()),
-];
-
-fn press_group(commands: &[PressCommand]) -> String {
-    commands
-        .iter()
-        .copied()
-        .map(press_label)
-        .collect::<Vec<_>>()
-        .join(" / ")
-}
-
-fn help_line_height(height: f32, panel_y: f32) -> f32 {
-    ((height - PADDING - panel_y - HEADER - 8.0) / SHORTCUTS.len() as f32)
-        .floor()
-        .clamp(14.0, 20.0)
 }
 
 fn hit(bounds: Rectangle, mouse: Vector2) -> bool {
