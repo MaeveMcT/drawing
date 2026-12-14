@@ -107,6 +107,24 @@ pub struct OpenedDrawing {
 }
 
 impl State {
+    pub(crate) fn select(&mut self, keys: Vec<ThingKey>) {
+        self.mode = Mode::UsingTool(if keys.is_empty() {
+            Tool::Selection
+        } else {
+            Tool::Move
+        });
+        self.selected_things = keys;
+        self.mouse_drag_box = None;
+    }
+
+    pub(crate) fn delete_selection(&mut self) {
+        if !self.selected_things.is_empty() {
+            self.drawing
+                .remove_group_with_undo(std::mem::take(&mut self.selected_things));
+            self.select(Vec::new());
+        }
+    }
+
     /// Convert creation-time pixel sizes to world units. Existing objects keep
     /// their geometry as the camera changes.
     pub fn units_per_pixel(&self) -> f32 {

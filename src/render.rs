@@ -167,25 +167,10 @@ pub(crate) fn measure_canvas_text(font: &CanvasFonts, text: &Text) -> Vector2 {
         * text.scale
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum RenderLayer {
-    Image,
-    Text,
-    Stroke,
-}
+use crate::document::RenderLayer;
 
 const RENDER_LAYERS: [RenderLayer; 3] =
     [RenderLayer::Image, RenderLayer::Text, RenderLayer::Stroke];
-
-impl Renderable {
-    fn render_layer(&self) -> RenderLayer {
-        match self {
-            Self::Image(_) => RenderLayer::Image,
-            Self::Text(_) => RenderLayer::Text,
-            Self::Stroke(_) => RenderLayer::Stroke,
-        }
-    }
-}
 
 pub(crate) struct CanvasView {
     pub position: Vector2,

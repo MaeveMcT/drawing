@@ -26,7 +26,7 @@ impl Default for TextSize {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct Point {
     pub x: f32,
     pub y: f32,
@@ -45,7 +45,7 @@ impl Display for Point {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct Stroke {
     pub points: Vec<Point>,
     pub color: Color,
@@ -54,17 +54,34 @@ pub(crate) struct Stroke {
     pub straight: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub enum Renderable {
     Stroke(Stroke),
     Text(Text),
     Image(CanvasImage),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RenderLayer {
+    Image,
+    Text,
+    Stroke,
+}
+
+impl Renderable {
+    pub(crate) fn render_layer(&self) -> RenderLayer {
+        match self {
+            Self::Image(_) => RenderLayer::Image,
+            Self::Text(_) => RenderLayer::Text,
+            Self::Stroke(_) => RenderLayer::Stroke,
+        }
+    }
+}
+
 /// A pasted image is positioned and selected like every other renderable. The compressed PNG is
 /// embedded in the drawing so a save remains a single portable file; only the GPU texture is kept
 /// outside serialized state.
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct CanvasImage {
     pub rect: Rectangle,
     #[serde(with = "base64_bytes")]
@@ -91,7 +108,7 @@ mod base64_bytes {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct Thing {
     pub kind: Renderable,
 }
@@ -122,6 +139,26 @@ impl BoundingBox2D {
 }
 
 impl Thing {
+    pub fn translate(&mut self, offset: Vector2) {
+        match &mut self.kind {
+            Renderable::Stroke(stroke) => {
+                for point in &mut stroke.points {
+                    point.x += offset.x;
+                    point.y += offset.y;
+                }
+            }
+            Renderable::Text(text) => {
+                if let Some(p) = &mut text.position {
+                    *p += offset;
+                }
+            }
+            Renderable::Image(image) => {
+                image.rect.x += offset.x;
+                image.rect.y += offset.y;
+            }
+        }
+    }
+
     pub fn bounding_box(&self, measure_text: &impl Fn(&Text) -> Vector2) -> Option<BoundingBox2D> {
         match &self.kind {
             Renderable::Stroke(stroke) => {
@@ -182,6 +219,19 @@ impl Thing {
 }
 
 impl Stroke {
+    pub fn hits_path(&self, point: Vector2, tolerance: f32) -> bool {
+        let radius = self.brush_size * 0.5 + tolerance;
+        if let [p] = self.points.as_slice() {
+            return point.distance_to(rvec2(p.x, p.y)) <= radius;
+        }
+        self.points.windows(2).any(|pair| {
+            let a = rvec2(pair[0].x, pair[0].y);
+            let v = rvec2(pair[1].x, pair[1].y) - a;
+            let t = ((point - a).dot(v) / v.dot(v).max(f32::MIN_POSITIVE)).clamp(0., 1.);
+            point.distance_to(a + v * t) <= radius
+        })
+    }
+
     pub fn new(color: Color, brush_size: f32) -> Self {
         let default_num_of_points = 30;
         Stroke {
@@ -212,6 +262,8 @@ pub(crate) struct ResizeChange {
 pub(crate) enum Action {
     AddThing(ThingKey),
     RemoveThing(ThingKey),
+    AddGroup(Vec<ThingKey>),
+    RemoveGroup(Vec<ThingKey>),
     MoveThings(Vec<ThingKey>, Vector2),
     ResizeThings(Vec<ResizeChange>),
     EditText {

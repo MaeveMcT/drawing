@@ -123,7 +123,7 @@ impl LegacyFile {
                 (!keys.is_empty()).then_some(Action::MoveThings(keys, delta))
             }
             // In-place text edits were introduced after the legacy format.
-            Action::EditText { .. } => None,
+            Action::EditText { .. } | Action::AddGroup(_) | Action::RemoveGroup(_) => None,
             Action::ResizeThings(mut changes) => {
                 changes.retain_mut(|change| remap(&mut change.key, &live_keys));
                 (!changes.is_empty()).then_some(Action::ResizeThings(changes))
@@ -252,6 +252,28 @@ mod tests {
             serde_json::from_value(json!({"content":"before zoom", "position":{"x":8,"y":16}}))
                 .unwrap();
         assert_eq!(label.scale, 1.);
+    }
+
+    #[test]
+    fn group_add_and_remove_remain_atomic_after_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("group.draw");
+        let mut state = State::default();
+        let keys = state
+            .drawing
+            .add_group_with_undo(vec![stroke(rvec2(1, 2)), stroke(rvec2(3, 4))]);
+        state.drawing.remove_group_with_undo(keys.clone());
+        save(&state, &path).unwrap();
+        let mut drawing = load(&path).unwrap().drawing;
+        assert_eq!(drawing.history_counts(), (2, 0, 2));
+        drawing.undo();
+        assert_eq!(drawing.things().map(|(k, _)| k).collect::<Vec<_>>(), keys);
+        drawing.undo();
+        assert_eq!(drawing.things().count(), 0);
+        drawing.redo();
+        assert_eq!(drawing.things().count(), 2);
+        drawing.redo();
+        assert_eq!(drawing.things().count(), 0);
     }
 
     #[test]

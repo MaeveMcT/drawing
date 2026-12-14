@@ -65,6 +65,7 @@ impl Drawing {
         {
             self.checkpoint = None;
         }
+        self.redo_actions.clear();
         self.undo_actions.push(action);
     }
 
@@ -114,6 +115,29 @@ impl Drawing {
         key
     }
 
+    pub fn add_group_with_undo(&mut self, mut things: Vec<Thing>) -> Vec<ThingKey> {
+        if things.len() == 1 {
+            return vec![self.add_thing_with_undo(things.pop().unwrap())];
+        }
+        let keys: Vec<_> = things
+            .into_iter()
+            .map(|thing| self.import_thing(thing, true))
+            .collect();
+        if !keys.is_empty() {
+            self.record(Action::AddGroup(keys.clone()));
+        }
+        keys
+    }
+
+    pub fn remove_group_with_undo(&mut self, mut keys: Vec<ThingKey>) {
+        keys.retain(|key| self.set_visible(*key, false));
+        match keys.as_slice() {
+            [] => {}
+            [key] => self.record(Action::RemoveThing(*key)),
+            _ => self.record(Action::RemoveGroup(keys)),
+        }
+    }
+
     pub(crate) fn import_thing(&mut self, thing: Thing, visible: bool) -> ThingKey {
         let key = self.objects.insert(Object { thing, visible });
         self.changed.push(key);
@@ -152,23 +176,7 @@ impl Drawing {
     fn apply_move(&mut self, keys: &[ThingKey], offset: Vector2) {
         for &key in keys {
             if let Some(thing) = self.thing_mut(key) {
-                match &mut thing.kind {
-                    Renderable::Stroke(stroke) => {
-                        for point in &mut stroke.points {
-                            point.x += offset.x;
-                            point.y += offset.y;
-                        }
-                    }
-                    Renderable::Text(text) => {
-                        if let Some(position) = &mut text.position {
-                            *position += offset;
-                        }
-                    }
-                    Renderable::Image(image) => {
-                        image.rect.x += offset.x;
-                        image.rect.y += offset.y;
-                    }
-                }
+                thing.translate(offset);
             }
         }
     }
@@ -273,6 +281,14 @@ impl Drawing {
             let applied = match &action {
                 Action::AddThing(key) => self.set_visible(*key, forward),
                 Action::RemoveThing(key) => self.set_visible(*key, !forward),
+                Action::AddGroup(keys) | Action::RemoveGroup(keys) => {
+                    let visible = matches!(action, Action::AddGroup(_)) == forward;
+                    let mut changed = false;
+                    for &key in keys {
+                        changed |= self.set_visible(key, visible);
+                    }
+                    changed
+                }
                 Action::MoveThings(keys, delta) => {
                     self.apply_move(keys, if forward { *delta } else { -*delta });
                     true
@@ -316,16 +332,7 @@ impl Drawing {
                     return None;
                 };
                 if stroke.straight {
-                    return stroke
-                        .points
-                        .windows(2)
-                        .any(|pair| {
-                            let a = Vector2::new(pair[0].x, pair[0].y);
-                            let v = Vector2::new(pair[1].x, pair[1].y) - a;
-                            let t = ((point - a).dot(v) / v.dot(v).max(f32::EPSILON)).clamp(0., 1.);
-                            point.distance_to(a + v * t) <= (stroke.brush_size + brush_size) * 0.5
-                        })
-                        .then_some(key);
+                    return stroke.hits_path(point, brush_size * 0.5).then_some(key);
                 }
                 stroke
                     .points
