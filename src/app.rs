@@ -1,5 +1,5 @@
 use crate::canvas::{Canvas, CanvasPointer, TextInput};
-use crate::clipboard::read_clipboard;
+use crate::clipboard::{BoardClipboard, ClipboardItems};
 use crate::commands::{CommandQueue, Effect, PressCommand};
 use crate::gui::{
     draw_color_dropper_icon, draw_color_dropper_preview, draw_color_picker, style_widgets, surface,
@@ -61,6 +61,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let mut tools = DebugTools::default();
     let custom_keys = replay_path.is_none() && test_options.is_none();
     let mut commands = CommandQueue::default();
+    let mut clipboard = BoardClipboard::default();
+    let mut notice = crate::gui::Notice::default();
 
     let mut screen_width = 1280;
     let mut screen_height = 720;
@@ -314,8 +316,12 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             } else if escape_pressed && state.mode == Mode::TypingText {
                 canvas.edit_text(&mut state, TextInput::Cancel);
-            } else if escape_pressed && !ui.has_focus() {
-                quit = true;
+            } else if escape_pressed && !ui.has_focus() && !canvas_left_down {
+                if state.selected_things.is_empty() {
+                    quit = true;
+                } else {
+                    state.select(Vec::new());
+                }
             }
             if !state.using_text_tool_or_typing() && state.mode != Mode::UsingTool(Tool::Brush) {
                 color_picker_info = None;
@@ -391,8 +397,15 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
             let typing = state.mode == Mode::TypingText;
             if typing {
-                keys.pressed
-                    .retain(|cmd| command_modifier && *cmd == PressCommand::Paste);
+                keys.pressed.retain(|cmd| {
+                    command_modifier
+                        && matches!(
+                            cmd,
+                            PressCommand::Paste
+                                | PressCommand::CopySelection
+                                | PressCommand::CutSelection
+                        )
+                });
                 keys.held.clear();
             }
             let mut text_key = overlay_keys.text_input(&rl);
@@ -431,12 +444,27 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     ui.move_focused(&layout, delta);
                 }
             }
-            let pasting_text = typing && keys.pressed.contains(&PressCommand::Paste);
-            if pasting_text {
-                keys.pressed
-                    .retain(|command| *command != PressCommand::Paste);
-                if let Some(paste) = read_clipboard(true) {
-                    canvas.paste(&mut state, mouse_drawing_pos, paste);
+            let draft_command = typing && !keys.pressed.is_empty();
+            if draft_command {
+                for command in keys.pressed.drain(..) {
+                    if command == PressCommand::Paste {
+                        match clipboard.text() {
+                            Ok(text) => canvas.paste(
+                                &mut state,
+                                mouse_drawing_pos,
+                                crate::canvas::Paste::Text(text),
+                            ),
+                            Err(message) => notice.show(message),
+                        }
+                    } else if let Some(draft) = canvas.text().filter(|d| d.select_all) {
+                        match clipboard.copy_text(&draft.text.content, test_options.is_some()) {
+                            Ok(()) if command == PressCommand::CutSelection => {
+                                canvas.edit_text(&mut state, TextInput::Delete)
+                            }
+                            Ok(()) => {}
+                            Err(message) => notice.show(message),
+                        }
+                    }
                 }
             }
 
@@ -476,7 +504,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         color_picker_info = None;
                     }
                     canvas.edit_text(&mut state, input);
-                } else if !pasting_text {
+                } else if !draft_command {
                     let codepoint = if state.is_playing_inputs {
                         (!state.replay_text_input.is_empty())
                             .then(|| state.replay_text_input.remove(0))
@@ -580,11 +608,27 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                             replay_input = RecordedInput::default();
                         }
                     }
-                    Some(Effect::Paste) => {
-                        if let Some(paste) = read_clipboard(state.mode == Mode::TypingText) {
-                            canvas.paste(&mut state, mouse_drawing_pos, paste);
+                    Some(Effect::CopySelection { cut }) => {
+                        if let Some(copy) = crate::canvas::ObjectCopy::from_selection(&state) {
+                            match clipboard.copy(copy, test_options.is_some()) {
+                                Ok(()) if cut => state.delete_selection(),
+                                Ok(()) => notice.show("Selection copied"),
+                                Err(message) => notice.show(message),
+                            }
+                        } else {
+                            notice.show("Select objects to copy or cut");
                         }
                     }
+                    Some(Effect::Paste) => match clipboard.read() {
+                        Ok(batch) => {
+                            if batch.skipped > 0 {
+                                notice.show("Skipped unsupported files");
+                            }
+                            color_picker_info = None;
+                            canvas.paste_many(&mut state, mouse_drawing_pos, batch.items);
+                        }
+                        Err(message) => notice.show(message),
+                    },
                     Some(Effect::ToggleDock) => ui.toggle_dock(),
                     Some(Effect::ResetChrome) => ui.reset_positions(),
                     Some(Effect::CycleUiScale) => ui.cycle_scale(),
@@ -627,16 +671,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 && test_options.is_none()
             {
                 let files = rl.load_dropped_files();
-                let mut pos = mouse_drawing_pos;
-                for file in files.paths() {
-                    let path = Path::new(file);
-                    match crate::clipboard::dropped_image(path) {
-                        Ok(image) => {
-                            canvas.paste(&mut state, pos, image);
-                            pos += rvec2(28, 28) / state.camera.zoom;
-                        }
-                        Err(err) => file_error("import image into", path, err),
-                    }
+                let batch = ClipboardItems::files(files.paths().into_iter().map(PathBuf::from));
+                if batch.skipped > 0 {
+                    notice.show("Skipped unsupported files");
+                }
+                if !batch.items.is_empty() {
+                    color_picker_info = None;
+                    canvas.paste_many(&mut state, mouse_drawing_pos, batch.items);
                 }
             }
             if middle_gesture.canvas_owned {
@@ -752,6 +793,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 && test_options.is_none()
                 && !state.is_playing_inputs
                 && !state.is_recording_inputs
+                && !notice.active()
                 && last_activity.elapsed() > Duration::from_millis(250)
             {
                 drawing.enable_event_waiting();
@@ -832,6 +874,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
             drawing.gui_unlock();
 
+            notice.draw(&mut drawing, &ui_font);
             if let Some(writer) = trace
                 .as_mut()
                 .filter(|_| did_simulate && state.is_playing_inputs)

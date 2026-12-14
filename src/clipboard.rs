@@ -1,12 +1,21 @@
-use std::{borrow::Cow, io::Cursor, path::Path};
+use std::{
+    borrow::Cow,
+    hash::{DefaultHasher, Hash, Hasher},
+    io::Cursor,
+    path::{Path, PathBuf},
+};
 
 use arboard::{Clipboard, ImageData};
 use image::{DynamicImage, ImageFormat, RgbaImage};
-use log::{debug, error};
+use log::error;
 
-use crate::canvas::Paste;
+use crate::{
+    canvas::{ObjectCopy, Paste},
+    document::Renderable,
+};
 
 enum SavedClipboardContents {
+    Files(Vec<PathBuf>),
     Image {
         width: usize,
         height: usize,
@@ -26,6 +35,7 @@ pub struct TestClipboardGuard {
 impl Drop for TestClipboardGuard {
     fn drop(&mut self) {
         let result = match &self.previous {
+            SavedClipboardContents::Files(paths) => self.clipboard.set().file_list(paths),
             SavedClipboardContents::Image {
                 width,
                 height,
@@ -46,16 +56,20 @@ impl Drop for TestClipboardGuard {
 
 fn test_clipboard_guard() -> Result<TestClipboardGuard, String> {
     let mut clipboard = Clipboard::new().map_err(|error| error.to_string())?;
-    let previous = match clipboard.get_image() {
-        Ok(image) => SavedClipboardContents::Image {
-            width: image.width,
-            height: image.height,
-            bytes: image.bytes.into_owned(),
-        },
-        Err(_) => match clipboard.get_text() {
-            Ok(text) => SavedClipboardContents::Text(text),
-            Err(_) => SavedClipboardContents::Empty,
-        },
+    let previous = if let Ok(paths) = clipboard.get().file_list() {
+        SavedClipboardContents::Files(paths)
+    } else {
+        match clipboard.get_image() {
+            Ok(image) => SavedClipboardContents::Image {
+                width: image.width,
+                height: image.height,
+                bytes: image.bytes.into_owned(),
+            },
+            Err(_) => match clipboard.get_text() {
+                Ok(text) => SavedClipboardContents::Text(text),
+                Err(_) => SavedClipboardContents::Empty,
+            },
+        }
     };
     Ok(TestClipboardGuard {
         clipboard,
@@ -92,6 +106,59 @@ pub fn set_clipboard_text_for_test(path: &Path) -> Result<TestClipboardGuard, St
     Ok(guard)
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "temporarily replaces the system clipboard; run serially"]
+fn mac_pasteboard_distinguishes_external_text_and_finder_files() {
+    use crate::{canvas::Canvas, state::State};
+    let mut guard = test_clipboard_guard().unwrap();
+    let mut board = BoardClipboard::default();
+    let mut state = State::default();
+    Canvas::default().paste(
+        &mut state,
+        raylib::prelude::Vector2::zero(),
+        Paste::Text("API".into()),
+    );
+    board
+        .copy(ObjectCopy::from_selection(&state).unwrap(), false)
+        .unwrap();
+    assert!(matches!(
+        board.read().unwrap().items.as_slice(),
+        [Paste::Objects(_)]
+    ));
+    guard.clipboard.set_text("API").unwrap();
+    assert!(matches!(board.read().unwrap().items.as_slice(),[Paste::Text(t)] if t=="API"));
+    let path = Path::new("tests/clipboard_groups/clipboard.png")
+        .canonicalize()
+        .unwrap();
+    guard.clipboard.set().file_list(&[path]).unwrap();
+    assert!(matches!(
+        board.read().unwrap().items.as_slice(),
+        [Paste::Image {
+            width: 64,
+            height: 40,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn file_list_keeps_supported_images_in_order_and_reports_skips() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["first.png", "missing.txt", "last.jpg"].map(|name| dir.path().join(name));
+    DynamicImage::new_rgb8(12, 9).save(&paths[0]).unwrap();
+    DynamicImage::new_rgb8(15, 10).save(&paths[2]).unwrap();
+    let batch = ClipboardItems::files(paths);
+    assert_eq!(batch.skipped, 1);
+    assert!(matches!(
+        batch.items.as_slice(),
+        [
+            Paste::Image { width: 12, .. },
+            Paste::Image { width: 15, .. }
+        ]
+    ));
+}
+
 #[test]
 fn dropped_jpeg_becomes_a_portable_png() {
     let dir = tempfile::tempdir().unwrap();
@@ -126,32 +193,189 @@ pub(crate) fn dropped_image(path: &Path) -> image::ImageResult<Paste> {
     embedded_image(image)
 }
 
-pub(crate) fn read_clipboard(text_only: bool) -> Option<Paste> {
-    let mut clipboard = match Clipboard::new() {
-        Ok(clipboard) => clipboard,
-        Err(err) => {
-            error!("Could not open clipboard: {err}");
-            return None;
-        }
-    };
-    if !text_only {
-        if let Ok(image) = clipboard.get_image() {
-            let width = image.width as u32;
-            let height = image.height as u32;
-            let Some(rgba) = RgbaImage::from_raw(width, height, image.bytes.into_owned()) else {
-                error!("Clipboard returned invalid RGBA image data");
-                return None;
-            };
-            return embedded_image(DynamicImage::ImageRgba8(rgba))
-                .map_err(|err| error!("Could not encode clipboard image: {err}"))
-                .ok();
+const UNAVAILABLE: &str = "Clipboard unavailable";
+const UNSUPPORTED: &str = "Paste supports text and images";
+
+/// Keep native data interoperable with other applications. Rich objects (style,
+/// layout, strokes) live only in this session while the native content matches.
+#[derive(PartialEq)]
+enum Stamp {
+    Text(String),
+    Image(u64),
+}
+impl Stamp {
+    fn image(image: &ImageData<'_>) -> Self {
+        let mut h = DefaultHasher::new();
+        (image.width, image.height, &image.bytes).hash(&mut h);
+        Self::Image(h.finish())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BoardClipboard {
+    // Keep ownership alive on platforms where the clipboard is served by the app.
+    native: Option<Clipboard>,
+    local: Option<(Stamp, ObjectCopy)>,
+    #[cfg(target_os = "macos")]
+    generation: isize,
+    replay_guard: Option<TestClipboardGuard>,
+}
+
+pub(crate) struct ClipboardItems {
+    pub items: Vec<Paste>,
+    pub skipped: usize,
+}
+impl ClipboardItems {
+    fn single(item: Paste) -> Self {
+        Self {
+            items: vec![item],
+            skipped: 0,
         }
     }
-    match clipboard.get_text() {
-        Ok(content) => Some(Paste::Text(content)),
-        Err(err) => {
-            debug!("Could not read clipboard text: {err}");
-            None
+    pub fn files(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut result = Self {
+            items: Vec::new(),
+            skipped: 0,
+        };
+        for path in paths {
+            match dropped_image(&path) {
+                Ok(item) => result.items.push(item),
+                Err(_) => result.skipped += 1,
+            }
         }
+        result
+    }
+}
+
+impl BoardClipboard {
+    fn open(&mut self) -> Result<&mut Clipboard, &'static str> {
+        if self.native.is_none() {
+            self.native = Some(Clipboard::new().map_err(|_| UNAVAILABLE)?);
+        }
+        self.native.as_mut().ok_or(UNAVAILABLE)
+    }
+
+    fn guard_replay(&mut self, replay: bool) -> Result<(), &'static str> {
+        if replay && self.replay_guard.is_none() {
+            self.replay_guard = Some(test_clipboard_guard().map_err(|_| UNAVAILABLE)?);
+        }
+        Ok(())
+    }
+
+    pub fn copy_text(&mut self, text: &str, replay: bool) -> Result<(), &'static str> {
+        self.guard_replay(replay)?;
+        self.open()?.set_text(text).map_err(|_| UNAVAILABLE)?;
+        self.local = None;
+        Ok(())
+    }
+
+    pub fn copy(&mut self, copy: ObjectCopy, replay: bool) -> Result<(), &'static str> {
+        self.guard_replay(replay)?;
+        let clipboard = self.open()?;
+        let stamp = if let [crate::document::Thing {
+            kind: Renderable::Image(image),
+        }] = copy.things.as_slice()
+        {
+            let rgba = image::load_from_memory_with_format(&image.png_data, ImageFormat::Png)
+                .map_err(|_| "Cannot copy this image")?
+                .into_rgba8();
+            let data = ImageData {
+                width: rgba.width() as usize,
+                height: rgba.height() as usize,
+                bytes: Cow::Owned(rgba.into_raw()),
+            };
+            let stamp = Stamp::image(&data);
+            clipboard.set_image(data).map_err(|_| UNAVAILABLE)?;
+            stamp
+        } else {
+            let mut text = copy
+                .things
+                .iter()
+                .filter_map(|t| match &t.kind {
+                    Renderable::Text(t) => Some(t.content.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.is_empty() {
+                text = format!("Draw selection ({} objects)", copy.things.len());
+            }
+            clipboard.set_text(text.as_str()).map_err(|_| UNAVAILABLE)?;
+            Stamp::Text(text)
+        };
+        #[cfg(target_os = "macos")]
+        {
+            self.generation = objc2_app_kit::NSPasteboard::generalPasteboard().changeCount();
+        }
+        self.local = Some((stamp, copy));
+        Ok(())
+    }
+
+    fn matching(&mut self, stamp: &Stamp) -> Option<Paste> {
+        if let Some((saved, copy)) = &self.local {
+            if saved == stamp {
+                return Some(Paste::Objects(copy.clone()));
+            }
+        }
+        self.local = None;
+        None
+    }
+
+    pub fn text(&mut self) -> Result<String, &'static str> {
+        let mut text = self
+            .open()?
+            .get_text()
+            .map_err(|_| "No text on clipboard")?;
+        text.retain(|c| c != '\0');
+        if text.is_empty() {
+            return Err("No text on clipboard");
+        }
+        Ok(text)
+    }
+
+    pub fn read(&mut self) -> Result<ClipboardItems, &'static str> {
+        // Another app can copy identical plain text. On macOS track ownership
+        // directly, also avoiding an expensive round trip for large images.
+        #[cfg(target_os = "macos")]
+        if let Some((_, copy)) = &self.local {
+            if self.generation == objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() {
+                return Ok(ClipboardItems::single(Paste::Objects(copy.clone())));
+            }
+            self.local = None;
+        }
+        let clipboard = self.open()?;
+        // Finder can expose a generic icon as well as the actual file URL.
+        if let Ok(paths) = clipboard.get().file_list() {
+            if !paths.is_empty() {
+                self.local = None;
+                let batch = ClipboardItems::files(paths);
+                return if batch.items.is_empty() {
+                    Err("No supported image files on clipboard")
+                } else {
+                    Ok(batch)
+                };
+            }
+        }
+        if let Ok(image) = clipboard.get_image() {
+            if self.local.is_some() {
+                if let Some(local) = self.matching(&Stamp::image(&image)) {
+                    return Ok(ClipboardItems::single(local));
+                }
+            }
+            let rgba = RgbaImage::from_raw(
+                image.width as u32,
+                image.height as u32,
+                image.bytes.into_owned(),
+            )
+            .ok_or("Invalid clipboard image")?;
+            let paste = embedded_image(DynamicImage::ImageRgba8(rgba))
+                .map_err(|_| "Could not paste image")?;
+            return Ok(ClipboardItems::single(paste));
+        }
+        let text = self.text().map_err(|_| UNSUPPORTED)?;
+        let item = self
+            .matching(&Stamp::Text(text.clone()))
+            .unwrap_or(Paste::Text(text));
+        Ok(ClipboardItems::single(item))
     }
 }

@@ -34,6 +34,7 @@ impl Chord {
             }
         }
         match self.0 {
+            KEY_NULL => return "Unbound".into(),
             KEY_ZERO => s.push('0'),
             KEY_SLASH => s.push('/'),
             KEY_APOSTROPHE => s.push('\''),
@@ -77,6 +78,30 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
     ("Canvas color", Chord(KEY_B, 0), Press(PickBackgroundColor)),
     ("Undo edit", Chord(KEY_Z, 0), Press(Undo)),
     ("Redo edit", Chord(KEY_R, 0), Press(Redo)),
+    ("Copy selection", Chord(KEY_C, CTRL), Press(CopySelection)),
+    (
+        "Copy (alternate)",
+        Chord(KEY_C, SUPER),
+        Press(CopySelection),
+    ),
+    ("Cut selection", Chord(KEY_X, CTRL), Press(CutSelection)),
+    ("Cut (alternate)", Chord(KEY_X, SUPER), Press(CutSelection)),
+    ("Duplicate", Chord(KEY_D, CTRL), Press(DuplicateSelection)),
+    (
+        "Duplicate (alternate)",
+        Chord(KEY_D, SUPER),
+        Press(DuplicateSelection),
+    ),
+    (
+        "Delete selection",
+        Chord(KEY_DELETE, 0),
+        Press(DeleteSelection),
+    ),
+    (
+        "Delete (alternate)",
+        Chord(KEY_BACKSPACE, 0),
+        Press(DeleteSelection),
+    ),
     ("Paste", Chord(KEY_V, CTRL), Press(Paste)),
     ("Paste (alternate)", Chord(KEY_V, SUPER), Press(Paste)),
     ("Save drawing", Chord(KEY_S, CTRL), Press(Save)),
@@ -176,7 +201,7 @@ pub(crate) struct ShortcutFrame {
 
 fn primary(code: i32) -> Option<KeyboardKey> {
     match code {
-        39..=96 | 290..=293 | 298..=301 => key_from_i32(code),
+        39..=96 | 259 | 261 | 290..=293 | 298..=301 => key_from_i32(code),
         _ => None,
     }
 }
@@ -203,10 +228,22 @@ impl Shortcuts {
                             }
                         }
                     }
+                    // A newly introduced default must not invalidate an older
+                    // custom keymap that already used its chord.
+                    for (i, (name, _, _)) in DEFAULTS.iter().enumerate() {
+                        if !config.contains_key(*name)
+                            && bindings
+                                .iter()
+                                .enumerate()
+                                .any(|(j, c)| i != j && *c == bindings[i])
+                        {
+                            bindings[i] = Chord(KEY_NULL, 0);
+                        }
+                    }
                     if !bindings
                         .iter()
                         .enumerate()
-                        .any(|(i, c)| bindings[..i].contains(c))
+                        .any(|(i, c)| c.0 != KEY_NULL && bindings[..i].contains(c))
                     {
                         keys.bindings = bindings;
                     }
@@ -220,6 +257,7 @@ impl Shortcuts {
         let config: Config = DEFAULTS
             .iter()
             .zip(&self.bindings)
+            .filter(|(_, c)| c.0 != KEY_NULL)
             .map(|((name, _, _), c)| (name.to_string(), (c.0 as i32, c.1)))
             .collect();
         if crate::persistence::atomic_write(path, |out| {
@@ -295,7 +333,7 @@ impl Shortcuts {
         };
         self.held.retain(|&key, _| down(key));
         for ((_, _, action), &Chord(key, required)) in DEFAULTS.iter().zip(&self.bindings) {
-            if m != required || !down(key) {
+            if key == KEY_NULL || m != required || !down(key) {
                 continue;
             }
             match action {
@@ -371,6 +409,25 @@ mod tests {
         );
     }
     #[test]
+    fn existing_custom_ctrl_d_wins_over_the_new_duplicate_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys.json");
+        std::fs::write(&path, r#"{"Write or edit text":[68,1]}"#).unwrap();
+        let mut keys = Shortcuts::from_path(Some(path));
+        assert_eq!(
+            keys.resolve(|k| [KEY_LEFT_CONTROL, KEY_D].contains(&k))
+                .pressed,
+            [UseTextTool]
+        );
+        keys.resolve(|_| false);
+        assert_eq!(
+            keys.resolve(|k| [KEY_RIGHT_SUPER, KEY_D].contains(&k))
+                .pressed,
+            [DuplicateSelection]
+        );
+    }
+
+    #[test]
     fn capture_refuses_collisions_and_latches_chords() {
         let mut keys = Shortcuts {
             capture: Some(0),
@@ -378,7 +435,7 @@ mod tests {
         };
         keys.capture_key(KEY_T, |_| false);
         assert!(keys.message.is_some());
-        let down = |k| [KEY_D, KEY_LEFT_CONTROL].contains(&k);
+        let down = |k| [KEY_D, KEY_LEFT_CONTROL, KEY_LEFT_SHIFT].contains(&k);
         keys.capture_key(KEY_D, down);
         assert!(keys.resolve(down).pressed.is_empty());
         keys.resolve(|_| false);

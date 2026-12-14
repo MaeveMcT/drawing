@@ -110,6 +110,27 @@ pub(crate) fn draw_color_picker(
     color
 }
 
+#[derive(Default)]
+pub(crate) struct Notice(Option<(&'static str, std::time::Instant)>);
+impl Notice {
+    pub fn show(&mut self, message: &'static str) {
+        self.0 = Some((message, std::time::Instant::now()));
+    }
+    pub fn active(&self) -> bool {
+        self.0
+            .is_some_and(|(_, started)| started.elapsed() < std::time::Duration::from_secs(2))
+    }
+    pub fn draw(&self, d: &mut RaylibDrawHandle, font: &Font) {
+        if let Some((message, _)) = self.0.filter(|_| self.active()) {
+            let width = font.measure_text(message, 15., 0.).x + 32.;
+            let x = (d.get_screen_width() as f32 - width) * 0.5;
+            let y = d.get_screen_height() as f32 - 64.;
+            d.draw_rectangle_rec(rrect(x, y, width, 36.), TEXT);
+            d.draw_text_ex(font, message, rvec2(x + 16., y + 10.), 15., 0., SURFACE);
+        }
+    }
+}
+
 pub fn debug_draw_center_crosshair(
     drawing: &mut RaylibMode2D<'_, RaylibDrawHandle<'_>>,
     state: &State,

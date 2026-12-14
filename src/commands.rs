@@ -21,6 +21,10 @@ pub(crate) enum PressCommand {
     RecordLocation,
     FitAll,
     NextArea,
+    CopySelection,
+    CutSelection,
+    DuplicateSelection,
+    DeleteSelection,
     Paste,
     ToggleClean,
     ToggleLocations,
@@ -54,6 +58,7 @@ pub(crate) enum Effect {
     ToggleKeymapWindow,
     ToggleRecording,
     PlayRecording,
+    CopySelection { cut: bool },
     Paste,
     ToggleClean,
     ToggleLocations,
@@ -80,7 +85,32 @@ impl PressCommand {
 
     pub(crate) fn apply(self, state: &mut State, brush: &mut Brush) -> Option<Effect> {
         use PressCommand::*;
+        if matches!(
+            self,
+            ChangeBrushType(_)
+                | CycleShape
+                | UseTextTool
+                | UseColorPicker
+                | PickBackgroundColor
+                | UseSelectionPicker
+                | Undo
+                | Redo
+        ) && !state.selected_things.is_empty()
+        {
+            state.select(Vec::new());
+        }
         match self {
+            CopySelection | CutSelection => {
+                return Some(Effect::CopySelection {
+                    cut: self == CutSelection,
+                })
+            }
+            DuplicateSelection => {
+                if let Some(copy) = crate::canvas::ObjectCopy::from_selection(state) {
+                    copy.duplicate(state);
+                }
+            }
+            DeleteSelection => state.delete_selection(),
             Undo => state.drawing.undo(),
             Redo => state.drawing.redo(),
             CycleShape => {

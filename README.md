@@ -21,15 +21,19 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 - Drop PNG or JPEG files onto the canvas, or paste clipboard images or text with **Ctrl+V** or **Cmd+V**. Images are embedded, so the drawing does not depend on the original files.
 - **N** or **… → Next area** bookmarks the current center and moves to empty space beyond the rightmost drawing or bookmark. **U** marks a location without moving. Open **F3** to jump back. Wheel zoom keeps the point under the cursor fixed.
 
+### Selecting and pasting
+
+- Press **G** to click or drag the frontmost object. Ink takes priority over text, then images. Drag from empty space to select a group; drag any selected member to move the group. Click empty space or press **Esc** to deselect.
+- **Ctrl/Cmd+V** pastes at the pointer and selects the result immediately. Drag it to move, or use the bottom-right handle to resize text and images. Selections containing ink have no resize handle. Use **T** and click a label to edit it. While typing, paste inserts text into the draft instead.
+- Copy PNG or JPEG files in Finder and paste them together, or drop files on the canvas. Each image is independent. Unsupported files are skipped with a brief notice.
+- **Ctrl/Cmd+C** copies, **Ctrl/Cmd+X** cuts, **Ctrl/Cmd+D** duplicates with a small offset, and **Delete** or **Backspace** removes the selection. Group edits undo in one step. The running app keeps object styles and relative positions. Other apps receive a single image, plain label text, or a description for selections without labels or a standalone image.
+
 ### Editing shortcuts
 
-Click **?** or press **/**, scroll to an action, click its row and press the new combination, e.g. **Ctrl+D**. Use letters, digits, punctuation, F1–F4 or F9–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. F5–F8 are reserved for the replay debugger. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Settings are stored in `~/.draw-app-keys.json`, not the drawing. Command-line replays start with defaults and never overwrite personal shortcuts.
+Click **?** or press **/**, scroll to an action, click its row and press the new combination, e.g. **Ctrl+Shift+D**. Use letters, digits, punctuation, F1–F4 or F9–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. F5–F8 are reserved for the replay debugger. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Settings are stored in `~/.draw-app-keys.json`, not the drawing. Command-line replays start with defaults and never overwrite personal shortcuts.
 
 ## Limitations
 #### Selection Tool
-- Text and images can be resized using the handle at the bottom-right of a selection.
-- TODO: Decide how a click selects one `Thing` when several overlap at that point.
-- TODO: Allow editing an existing text element after selecting it.
 - TODO: Allow changing the colour of selected things. A group colour change should apply to all
   supported selected types even when their current colours differ; images may remain unaffected.
 - TODO: Decide how resizing should affect brush strokes (point scaling, brush-width scaling, or both).
@@ -68,6 +72,8 @@ Two types of key inputs:
 | KEY_Q | ChangeBrushType to drawing |
 | KEY_T | Change to Text Tool |
 | KEY_G | Select and move |
+| Ctrl/Cmd+C, X, V, D | Copy, cut, paste, duplicate |
+| Delete / Backspace | Remove selection |
 | KEY_F | Cycle shape outlines |
 | KEY_N | Bookmark and move to the next area |
 | KEY_B | Change background color |

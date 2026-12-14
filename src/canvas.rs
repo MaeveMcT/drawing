@@ -84,7 +84,45 @@ impl TextDraft {
     }
 }
 
+/// Detached object data, never keys into a live drawing. The origin is the
+/// top-left of the group, regardless of which item is backmost.
+#[derive(Clone)]
+pub(crate) struct ObjectCopy {
+    pub things: Vec<Thing>,
+    origin: Vector2,
+}
+impl ObjectCopy {
+    pub fn from_selection(state: &State) -> Option<Self> {
+        let things: Vec<_> = state
+            .selected_things
+            .iter()
+            .filter_map(|&key| state.drawing.thing(key).cloned())
+            .collect();
+        // Text bounds start at the label position; the extent isn't needed.
+        let origin = things
+            .iter()
+            .filter_map(|t| t.bounding_box(&|_| Vector2::zero()).map(|b| b.min))
+            .reduce(|a, b| rvec2(a.x.min(b.x), a.y.min(b.y)))?;
+        Some(Self { things, origin })
+    }
+    fn place(self, state: &mut State, offset: Vector2) {
+        let mut things = self.things;
+        for t in &mut things {
+            t.translate(offset);
+        }
+        select_new(state, things);
+    }
+    pub fn duplicate(self, state: &mut State) {
+        self.place(state, rvec2(24, 24) * state.units_per_pixel());
+    }
+}
+fn select_new(state: &mut State, things: Vec<Thing>) {
+    let keys = state.drawing.add_group_with_undo(things);
+    state.select(keys);
+}
+
 pub(crate) enum Paste {
+    Objects(ObjectCopy),
     Text(String),
     Image {
         width: u32,
@@ -201,13 +239,20 @@ impl Canvas {
                 state.foreground_color.0 = pointer.sampled_color;
                 state.mode = Mode::default();
             }
-            Tool::Selection => Self::update_selection(state, position, pointer.down, &measure_text),
-            Tool::Move => {
-                if pointer.down {
-                    self.update_transform(state, position, &measure_text);
-                }
-                if released {
+            Tool::Selection | Tool::Move => {
+                if pressed {
+                    self.begin_selection(state, position, &measure_text);
+                } else if state.mouse_drag_box.is_some() {
+                    Self::update_selection(state, position, pointer.down, &measure_text);
+                } else if released {
                     self.commit_transform(state, position);
+                } else if pointer.down {
+                    if let Some(resize) = &mut self.resize {
+                        resize.preview(state, position);
+                    }
+                    if let Some((_, current)) = &mut self.moving {
+                        *current = position;
+                    }
                 }
             }
             _ => {}
@@ -226,8 +271,15 @@ impl Canvas {
                 max: position,
             });
         } else if let Some(bounds) = state.mouse_drag_box.take() {
-            let selection = bounds.rect();
-            state.selected_things = state
+            let selection = BoundingBox2D {
+                min: bounds.min,
+                max: position,
+            }
+            .rect();
+            if selection.width == 0. && selection.height == 0. {
+                return;
+            }
+            let selected = state
                 .drawing
                 .things()
                 .filter(|(_, thing)| {
@@ -237,23 +289,17 @@ impl Canvas {
                 })
                 .map(|(key, _)| key)
                 .collect();
-            if !state.selected_things.is_empty() {
-                state.mode = Mode::UsingTool(Tool::Move);
-            }
+            state.select(selected);
         }
     }
 
-    fn update_transform(
+    fn begin_selection(
         &mut self,
         state: &mut State,
         position: Vector2,
         measure_text: &impl Fn(&Text) -> Vector2,
     ) {
-        if let Some(resize) = &mut self.resize {
-            resize.preview(state, position);
-        } else if let Some((_, current)) = &mut self.moving {
-            *current = position;
-        } else if let Some((anchor, _)) = selection_handle(state, measure_text)
+        if let Some((anchor, _)) = selection_handle(state, measure_text)
             .filter(|(_, handle)| handle.check_collision_point_rec(position))
         {
             self.resize = Some(Resize {
@@ -261,25 +307,43 @@ impl Canvas {
                 diagonal: position - anchor,
                 changes: state.drawing.capture_resize_changes(&state.selected_things),
             });
-        } else {
+            return;
+        }
+        // Match renderer layering, then the last inserted object in that layer.
+        let hit = state
+            .drawing
+            .things()
+            .filter(|(_, thing)| match &thing.kind {
+                Renderable::Stroke(s) => s.hits_path(position, 3. * state.units_per_pixel()),
+                _ => thing
+                    .bounding_box(measure_text)
+                    .is_some_and(|b| b.rect().check_collision_point_rec(position)),
+            })
+            .max_by_key(|(_, t)| t.kind.render_layer())
+            .map(|(key, _)| key);
+        if let Some(key) = hit {
+            if !state.selected_things.contains(&key) {
+                state.select(vec![key]);
+            }
             self.moving = Some((position, position));
+        } else {
+            state.select(Vec::new());
+            state.mouse_drag_box = Some(BoundingBox2D {
+                min: position,
+                max: position,
+            });
         }
     }
 
     fn commit_transform(&mut self, state: &mut State, position: Vector2) {
-        let move_offset = self.move_offset();
         if let Some(mut resize) = self.resize.take() {
             resize.preview(state, position);
             state.drawing.commit_resize_with_undo(resize.changes);
-        } else if let Some(offset) = move_offset {
-            if offset != Vector2::zero() {
-                let selected = std::mem::take(&mut state.selected_things);
-                state.drawing.move_things_with_undo(&selected, offset);
-            }
+        } else if let Some((start, _)) = self.moving.take() {
+            state
+                .drawing
+                .move_things_with_undo(&state.selected_things, position - start);
         }
-        self.moving = None;
-        state.selected_things.clear();
-        state.mode = Mode::default();
     }
 
     fn begin_text(
@@ -427,37 +491,61 @@ impl Canvas {
     }
 
     pub(crate) fn paste(&mut self, state: &mut State, position: Vector2, paste: Paste) {
-        let kind = match paste {
-            Paste::Text(mut content) => {
-                content.retain(|ch| ch != '\0');
-                if let Some(draft) = self
-                    .text
-                    .as_mut()
-                    .filter(|_| state.mode == Mode::TypingText)
-                {
-                    draft.insert(content);
+        self.paste_many(state, position, [paste]);
+    }
+
+    pub fn paste_many(
+        &mut self,
+        state: &mut State,
+        mut position: Vector2,
+        items: impl IntoIterator<Item = Paste>,
+    ) {
+        let mut things = Vec::new();
+        for paste in items {
+            let kind = match paste {
+                Paste::Objects(copy) => {
+                    let offset = position - copy.origin;
+                    copy.place(state, offset);
                     return;
                 }
-                if content.is_empty() {
-                    return;
+                Paste::Text(mut content) => {
+                    content.retain(|ch| ch != '\0');
+                    if let Some(draft) = self
+                        .text
+                        .as_mut()
+                        .filter(|_| state.mode == Mode::TypingText)
+                    {
+                        draft.insert(content);
+                        return;
+                    }
+                    if content.is_empty() {
+                        return;
+                    }
+                    Renderable::Text(text_at(state, position, content))
                 }
-                Renderable::Text(text_at(state, position, content))
+                Paste::Image {
+                    width,
+                    height,
+                    png_data,
+                } => Renderable::Image(CanvasImage {
+                    rect: rrect(
+                        position.x,
+                        position.y,
+                        width as f32 * state.units_per_pixel(),
+                        height as f32 * state.units_per_pixel(),
+                    ),
+                    png_data,
+                }),
+            };
+            things.push(Thing { kind });
+            position += rvec2(28, 28) * state.units_per_pixel();
+        }
+        if !things.is_empty() {
+            if self.text.is_some() {
+                self.edit_text(state, TextInput::Commit);
             }
-            Paste::Image {
-                width,
-                height,
-                png_data,
-            } => Renderable::Image(CanvasImage {
-                rect: rrect(
-                    position.x,
-                    position.y,
-                    width as f32 * state.units_per_pixel(),
-                    height as f32 * state.units_per_pixel(),
-                ),
-                png_data,
-            }),
-        };
-        state.drawing.add_thing_with_undo(Thing { kind });
+            select_new(state, things);
+        }
     }
 
     pub(crate) fn pointer_down(&self) -> bool {
@@ -492,11 +580,19 @@ pub(crate) fn selection_handle(
     state: &State,
     measure_text: &impl Fn(&Text) -> Vector2,
 ) -> Option<(Vector2, Rectangle)> {
+    // Don't offer a handle that would resize only part of a mixed selection.
+    if state.selected_things.iter().any(|&key| {
+        matches!(
+            state.drawing.thing(key).map(|t| &t.kind),
+            Some(Renderable::Stroke(_))
+        )
+    }) {
+        return None;
+    }
     let bounds = state
         .selected_things
         .iter()
         .filter_map(|key| state.drawing.thing(*key))
-        .filter(|thing| matches!(thing.kind, Renderable::Text(_) | Renderable::Image(_)))
         .filter_map(|thing| thing.bounding_box(measure_text))
         .reduce(|combined, bounds| BoundingBox2D {
             min: rvec2(
@@ -508,7 +604,7 @@ pub(crate) fn selection_handle(
                 combined.max.y.max(bounds.max.y),
             ),
         })?;
-    let size = 14.0 / state.camera.zoom;
+    let size = 14.0 * state.units_per_pixel();
     let handle = rrect(
         bounds.max.x - size / 2.0,
         bounds.max.y - size / 2.0,
@@ -721,6 +817,59 @@ mod tests {
     }
 
     #[test]
+    fn pasted_object_is_draggable_then_blank_click_deselects_and_direct_drag_reselects() {
+        let mut canvas = Canvas::default();
+        let mut state = State::default();
+        canvas.paste(&mut state, rvec2(100, 100), Paste::Text("Label".into()));
+        assert_eq!(state.selected_things.len(), 1);
+        for (from, to) in [
+            (rvec2(112, 110), rvec2(122, 130)),
+            (rvec2(112, 130), rvec2(100, 100)),
+        ] {
+            pointer(&mut canvas, &mut state, from, true);
+            pointer(&mut canvas, &mut state, to, false);
+            assert_eq!(state.selected_things.len(), 1);
+            pointer(&mut canvas, &mut state, rvec2(500, 500), true);
+            pointer(&mut canvas, &mut state, rvec2(500, 500), false);
+            assert!(state.selected_things.is_empty());
+        }
+        assert_eq!(only_text(&state).position, Some(rvec2(98, 90)));
+        assert_eq!(state.drawing.history_depths(), (3, 0));
+    }
+
+    #[test]
+    fn selection_hits_frontmost_ink_not_the_empty_interior_of_a_shape() {
+        let mut canvas = Canvas::default();
+        let mut state = State::default();
+        let mut outline = Stroke::new(Color::BLACK, 4.);
+        shape(&mut outline, BrushType::Box, rvec2(0, 0), rvec2(60, 60), 1.);
+        let stroke = state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Stroke(outline),
+        });
+        canvas.paste(&mut state, rvec2(0, 0), Paste::Text("front".into()));
+        let label = state.selected_things[0];
+        canvas.paste(
+            &mut state,
+            rvec2(0, 0),
+            Paste::Image {
+                width: 100,
+                height: 100,
+                png_data: vec![],
+            },
+        );
+        let image = state.selected_things[0];
+        for (at, key) in [
+            (rvec2(25, 0), stroke),
+            (rvec2(25, 25), label),
+            (rvec2(90, 20), image),
+        ] {
+            pointer(&mut canvas, &mut state, at, true);
+            pointer(&mut canvas, &mut state, at, false);
+            assert_eq!(state.selected_things, [key]);
+        }
+    }
+
+    #[test]
     fn selection_moves_with_a_preview_and_one_undoable_edit() {
         let (mut canvas, mut state) = select_text();
         pointer(&mut canvas, &mut state, rvec2(30, 40), true);
@@ -731,7 +880,7 @@ mod tests {
         pointer(&mut canvas, &mut state, rvec2(40, 60), false);
         assert_eq!(only_text(&state).position, Some(rvec2(30, 50)));
         assert!(canvas.move_offset().is_none());
-        assert!(state.selected_things.is_empty());
+        assert_eq!(state.selected_things.len(), 1);
         state.drawing.undo();
         assert_eq!(only_text(&state).position, Some(rvec2(20, 30)));
     }

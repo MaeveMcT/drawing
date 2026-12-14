@@ -1,0 +1,25 @@
+# Paste directly, then drag and resize without switching tools.
+move 300 230
+key Cmd+V
+drag 320 240 350 270
+drag 394 300 458 340
+key Cmd+C
+move 740 220
+key Ctrl+V
+key Delete
+
+# Select the original and a label as a group, then cut and paste.
+key T
+click 480 280
+type "API"
+key Enter
+key G
+drag 310 245 620 370
+key Ctrl+X
+move 600 300
+key Cmd+V
+drag 625 320 645 330
+key Cmd+D
+key Backspace
+key Z
+key R

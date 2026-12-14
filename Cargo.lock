@@ -580,6 +580,7 @@ dependencies = [
  "env_logger",
  "image",
  "log",
+ "objc2-app-kit",
  "raylib",
  "rfd",
  "serde",
