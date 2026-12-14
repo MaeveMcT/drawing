@@ -34,9 +34,12 @@ Click **?** or press **/**, scroll to an action, click its row and press the new
   supported selected types even when their current colours differ; images may remain unaffected.
 - TODO: Decide how resizing should affect brush strokes (point scaling, brush-width scaling, or both).
 
-#### Canvas and zoom
-- TODO: Expand the zoom range in both directions so more canvas is usable. Verify coordinate
-  precision, brush sizes, hit testing, selection handles, culling, and rendering at the new limits.
+### Exploring the canvas
+
+- Wheel zoom follows the pointer. Five wheel steps double or halve the view; fractional trackpad deltas work too. **K / L** and the dock’s **+ / −** zoom around the center. Click the zoom readout to return to **100%** without moving the center.
+- **0** or **… → Fit all content** frames the drawing. On an empty canvas it returns to the origin at 100%. **U** and **Next area** remember both the center and zoom, so **F3** can take you back to a detail.
+- New strokes, labels and images start at their usual screen size wherever you place them. Zoom into a box, draw a smaller diagram inside it, then zoom out to see both scales. Existing objects keep their world dimensions, including when you edit a label.
+- The range is **1/4096× to 4096×**, not literally infinite. Navigation uses double precision, but Raylib and saved geometry still use single precision. At high magnification far from the origin, nearby points may round to the same coordinate.
 
 #### Text Tool
 - The eraser removes strokes and shape outlines, not text or images. To remove text, edit it and commit an empty label.
@@ -110,7 +113,7 @@ cargo run --locked
 
 ### Testing
 
-Prefer Rust unit tests for tool rules. For end-to-end cases, write `tests/NAME/NAME.steps` instead of hand-editing numeric events. `./run-test.sh` compiles these with Python 3 and uses the same player and golden snapshots as raw recordings. See `tests/text_edit/text_edit.steps`. Commands: `key Ctrl+V`, `click 500 350`, `move 600 300`, `drag 100 200 150 220 200 250` (one or more destinations), `type "Hello"`, `wait 3` (frames). Coordinates are screen pixels; `#` starts a comment. To debug, redirect `python3 tests/replay.py tests/text_edit/text_edit.steps` to a temporary `.rae`. Keep raw recordings for exact timing and unusual input.
+Prefer Rust unit tests for tool rules. For end-to-end cases, write `tests/NAME/NAME.steps` instead of hand-editing numeric events. `./run-test.sh` compiles these with Python 3 and uses the same player and golden snapshots as raw recordings. See `tests/text_edit/text_edit.steps`. Commands: `key Ctrl+V`, `click 500 350`, `move 600 300`, `wheel -5` (halve zoom), `drag 100 200 150 220 200 250` (one or more destinations), `type "Hello"`, `wait 3` (frames). Coordinates are screen pixels; `#` starts a comment. To debug, redirect `python3 tests/replay.py tests/text_edit/text_edit.steps` to a temporary `.rae`. Keep raw recordings for exact timing and unusual input.
 
 Run all unit tests and the input replay regression test with:
 

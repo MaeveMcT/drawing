@@ -1291,7 +1291,11 @@ impl WhiteboardUi {
                             format!("{n:.0e}")
                         }
                     };
-                    let coords = format!("{}, {}", coordinate(location.x), coordinate(location.y));
+                    let coords = if location.zoom == 1. {
+                        format!("{}, {}", coordinate(location.x), coordinate(location.y))
+                    } else {
+                        crate::navigation::label(location.zoom)
+                    };
                     let label = if bounds.width < 160.0 || index > 999 {
                         format!("{:02}", index + 1)
                     } else {
@@ -1469,7 +1473,10 @@ mod tests {
         ui.toggle_locations();
         ui.toggle_help();
         let mut state = State::default();
-        state.drawing.locations.push(rvec2(100, 200));
+        state
+            .drawing
+            .locations
+            .push(crate::document::Location::new(rvec2(100, 200), 1.));
         let layout = ui.layout(1280, 720, &state, &brush());
         assert_eq!(layout.scale, 1.5);
         let row = layout
@@ -1541,7 +1548,7 @@ mod tests {
     fn locations_scroll_and_keep_replay_rows_stable() {
         let mut ui = WhiteboardUi::default();
         let mut state = State::default();
-        state.drawing.locations = vec![rvec2(0.0, 0.0); 50];
+        state.drawing.locations = vec![crate::document::Location::new(rvec2(0, 0), 1.); 50];
         assert!(ui.layout(1280, 720, &state, &brush()).locations.is_none());
         ui.toggle_locations();
         let layout = ui.layout(1280, 720, &state, &brush());
@@ -1577,7 +1584,7 @@ mod tests {
             is_recording_inputs: true,
             ..State::default()
         };
-        state.drawing.locations = vec![rvec2(0.0, 0.0); 20];
+        state.drawing.locations = vec![crate::document::Location::new(rvec2(0, 0), 1.); 20];
         for (width, height) in [
             (480, 360),
             (767, 360),

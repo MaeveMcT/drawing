@@ -65,7 +65,7 @@ struct LegacyFile {
     #[serde(default)]
     background_color: BackgroundColor,
     #[serde(default)]
-    locations: Vec<Vector2>,
+    locations: Vec<crate::document::Location>,
     #[serde(with = "LegacyCamera", default)]
     camera: Camera2D,
     #[serde(default)]
@@ -244,6 +244,17 @@ mod tests {
     }
 
     #[test]
+    fn unscaled_objects_and_bookmarks_keep_their_old_geometry() {
+        let location: crate::document::Location =
+            serde_json::from_value(json!({"x":12,"y":34})).unwrap();
+        assert_eq!(location.zoom, 1.);
+        let label: crate::document::Text =
+            serde_json::from_value(json!({"content":"before zoom", "position":{"x":8,"y":16}}))
+                .unwrap();
+        assert_eq!(label.scale, 1.);
+    }
+
+    #[test]
     fn versioned_file_round_trips_history_and_keeps_the_original_ids() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("document.draw");
@@ -289,7 +300,8 @@ mod tests {
             ..State::default()
         };
         other.camera.target = rvec2(10, 20);
-        other.drawing.locations.push(rvec2(50, 60));
+        let bookmark = crate::document::Location::new(rvec2(50, 60), 256.);
+        other.drawing.locations.push(bookmark);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("opened.sav");
         save(&other, &path).unwrap();
@@ -300,7 +312,7 @@ mod tests {
         assert!(!current.drawing.dirty());
         assert!(current.selected_things.is_empty());
         assert_eq!(current.drawing.history_counts(), (0, 0, 0));
-        assert_eq!(current.drawing.locations, [rvec2(50, 60)]);
+        assert_eq!(current.drawing.locations, [bookmark]);
         assert_eq!(current.camera.target, rvec2(10, 20));
         assert_eq!(current.camera.offset, rvec2(320, 240));
         assert_eq!(current.output_path.as_deref(), Some(path.as_path()));

@@ -641,7 +641,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             match ui_action.filter(|_| !opened) {
                 Some(UiAction::JumpLocation(index)) => {
                     if let Some(location) = state.drawing.locations.get(index) {
-                        navigation.jump(*location);
+                        state.camera.target = rvec2(location.x, location.y);
+                        state.camera.zoom = location.zoom;
+                        navigation = Navigation::from_camera(&state.camera);
                     }
                 }
                 Some(UiAction::OpenToolColor) => {
@@ -1007,8 +1009,9 @@ fn next_area(state: &mut State, width: f32, measure: &impl Fn(&Text) -> Vector2)
         })
         .chain(state.drawing.locations.iter().map(|p| p.x + half))
         .fold(current.x + half, f32::max);
-    if !state.drawing.locations.contains(&current) {
-        state.drawing.locations.push(current);
+    let bookmark = crate::document::Location::new(current, state.camera.zoom);
+    if !state.drawing.locations.contains(&bookmark) {
+        state.drawing.locations.push(bookmark);
     }
     state.camera.target.x = right + half * 1.15;
     state.selected_things.clear();

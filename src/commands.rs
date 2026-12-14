@@ -86,7 +86,10 @@ impl PressCommand {
             PickBackgroundColor => state.mode = Mode::PickingBackgroundColor,
             UseColorPicker => state.mode = Mode::UsingTool(Tool::ColorPicker),
             UseSelectionPicker => state.mode = Mode::UsingTool(Tool::Selection),
-            RecordLocation => state.drawing.locations.push(state.camera.target),
+            RecordLocation => state.drawing.locations.push(crate::document::Location::new(
+                state.camera.target,
+                state.camera.zoom,
+            )),
             FitAll => return Some(Effect::FitAll),
             NextArea => return Some(Effect::NextArea),
             Save | SaveAs => {

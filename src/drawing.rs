@@ -37,7 +37,7 @@ pub struct Drawing {
     undo_actions: Vec<Action>,
     redo_actions: Vec<Action>,
     pub background_color: BackgroundColor,
-    pub locations: Vec<Vector2>,
+    pub locations: Vec<crate::document::Location>,
 }
 
 impl Drawing {
@@ -379,7 +379,8 @@ mod tests {
         d.background_color.0 = Color::BLUE;
         assert!(d.dirty());
         d.mark_saved();
-        d.locations.push(Vector2::zero());
+        d.locations
+            .push(crate::document::Location::new(Vector2::zero(), 1.));
         assert!(d.dirty());
     }
 

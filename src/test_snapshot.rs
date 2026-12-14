@@ -27,7 +27,7 @@ pub struct StateSnapshot<'a> {
     foreground_color: Color,
     text_size: TextSize,
     text_color: TextColor,
-    locations: &'a [Vector2],
+    locations: &'a [crate::document::Location],
 }
 
 #[derive(Debug, Serialize, PartialEq)]

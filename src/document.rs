@@ -236,6 +236,29 @@ pub(crate) struct Text {
     pub scale: f32,
 }
 
+/// Older drawings stored locations as just {x, y}.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Location {
+    pub x: f32,
+    pub y: f32,
+    #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
+    pub zoom: f32,
+}
+
+fn is_unit_scale(value: &f32) -> bool {
+    *value == 1.
+}
+
+impl Location {
+    pub fn new(center: Vector2, zoom: f32) -> Self {
+        Self {
+            x: center.x,
+            y: center.y,
+            zoom,
+        }
+    }
+}
+
 fn unit_scale() -> f32 {
     1.
 }
