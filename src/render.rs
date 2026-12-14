@@ -40,40 +40,40 @@ fn draw_stroke_at_offset(
     drawing.draw_spline_basis(&points, brush_size, stroke.color);
 }
 
-fn draw_thing(
-    drawing: &mut RaylibMode2D<RaylibDrawHandle>,
-    thing: &Thing,
-    image_texture: Option<&Texture2D>,
-) {
-    match &thing.kind {
-        Renderable::Stroke(stroke) => draw_stroke(drawing, stroke, stroke.brush_size),
-        Renderable::Text(text) => {
-            if let Some(position) = text.position {
-                drawing.draw_text(
-                    &text.content,
-                    position.x as i32,
-                    position.y as i32,
-                    text.size.0 as i32,
-                    text.color.0,
-                );
-            }
-        }
-        Renderable::Image(image) => {
-            if let Some(texture) = image_texture {
-                drawing.draw_texture_pro(
-                    texture,
-                    rrect(0, 0, texture.width, texture.height),
-                    image.rect,
-                    rvec2(0, 0),
-                    0.0,
-                    Color::WHITE,
-                );
-            }
+use crate::document::Typeface;
+
+pub(crate) struct CanvasFonts<'a> {
+    pub pixel: WeakFont,
+    pub plex: &'a raylib::text::Font,
+}
+
+trait CanvasFace: AsRef<raylib::ffi::Font> {
+    fn measure_text(&self, text: &str, size: f32, spacing: f32) -> Vector2;
+}
+impl<T: RaylibFont> CanvasFace for T {
+    fn measure_text(&self, text: &str, size: f32, spacing: f32) -> Vector2 {
+        RaylibFont::measure_text(self, text, size, spacing)
+    }
+}
+
+impl CanvasFonts<'_> {
+    fn get(&self, face: Typeface) -> &dyn CanvasFace {
+        match face {
+            Typeface::Pixel => &self.pixel,
+            Typeface::Plex => self.plex,
         }
     }
 }
 
+fn spacing(face: Typeface, size: f32) -> f32 {
+    match face {
+        Typeface::Pixel => (size / 10.0).floor(),
+        Typeface::Plex => 0.0,
+    }
+}
+
 fn draw_thing_at_offset(
+    fonts: &CanvasFonts,
     drawing: &mut RaylibMode2D<RaylibDrawHandle>,
     thing: &Thing,
     offset: Vector2,
@@ -89,11 +89,13 @@ fn draw_thing_at_offset(
                     x: pos.x + offset.x,
                     y: pos.y + offset.y,
                 };
-                drawing.draw_text(
+                let size = text.size.0.max(10) as f32;
+                drawing.draw_text_ex(
+                    fonts.get(text.font),
                     &text.content,
-                    offset_pos.x as i32,
-                    offset_pos.y as i32,
-                    text.size.0 as i32,
+                    offset_pos,
+                    size,
+                    spacing(text.font, size),
                     text.color.0,
                 );
             }
@@ -133,7 +135,7 @@ fn draw_brush_marker(
 fn draw_bounding_boxes(
     drawing: &Drawing,
     drawing_camera: &mut RaylibMode2D<'_, RaylibDrawHandle<'_>>,
-    font: &WeakFont,
+    font: &CanvasFonts,
 ) {
     for (_, thing) in drawing.things() {
         let bounding_box = thing
@@ -144,17 +146,15 @@ fn draw_bounding_boxes(
 }
 
 /// Full glyph width for picking and editing, including Raylib DrawText spacing.
-pub(crate) fn measure_drawn_text(font: &WeakFont, text: &Text) -> Vector2 {
+pub(crate) fn measure_drawn_text(font: &CanvasFonts, text: &Text) -> Vector2 {
     let size = text.size.0.max(10) as f32;
-    font.measure_text(&text.content, size, (size / 10.0).floor())
+    font.get(text.font)
+        .measure_text(&text.content, size, spacing(text.font, size))
 }
 
-pub(crate) fn measure_canvas_text(font: &WeakFont, text: &Text) -> Vector2 {
-    let content = std::ffi::CString::new(text.content.as_str()).unwrap();
-    let size = unsafe {
-        raylib::ffi::MeasureTextEx(*font.as_ref(), content.as_ptr(), text.size.0 as f32, 0.0)
-    };
-    rvec2(size.x, size.y)
+pub(crate) fn measure_canvas_text(font: &CanvasFonts, text: &Text) -> Vector2 {
+    font.get(text.font)
+        .measure_text(&text.content, text.size.0 as f32, 0.0)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -193,7 +193,7 @@ impl CanvasRenderer {
     pub(crate) fn draw(
         &self,
         drawing: &mut RaylibDrawHandle,
-        font: &WeakFont,
+        font: &CanvasFonts,
         state: &State,
         canvas: &Canvas,
         brush: &Brush,
@@ -229,9 +229,11 @@ impl CanvasRenderer {
                     && move_offset.is_some()
                     && state.selected_things.contains(&thing_key);
                 if !is_dragging_selected && is_thing_in_camera_view(&camera_view_boundary, thing) {
-                    draw_thing(
+                    draw_thing_at_offset(
+                        font,
                         &mut drawing_camera,
                         thing,
+                        Vector2::zero(),
                         self.textures.get(&thing_key).map(|(_, texture)| texture),
                     );
                 }
@@ -265,6 +267,7 @@ impl CanvasRenderer {
                         if let Some(thing) = state.drawing.thing(*selected_key) {
                             if thing.kind.render_layer() == layer {
                                 draw_thing_at_offset(
+                                    font,
                                     &mut drawing_camera,
                                     thing,
                                     move_diff,
@@ -307,11 +310,13 @@ impl CanvasRenderer {
         }
 
         if state.mode == Mode::UsingTool(Tool::Text) && cursor.show_text {
-            drawing_camera.draw_text(
+            let size = state.text_size.0.max(10) as f32;
+            drawing_camera.draw_text_ex(
+                font.get(state.font),
                 "Your text here",
-                cursor.position.x as i32,
-                cursor.position.y as i32,
-                state.text_size.0 as i32,
+                cursor.position,
+                size,
+                spacing(state.font, size),
                 state.text_color.0,
             );
         }
@@ -372,7 +377,7 @@ impl CanvasRenderer {
 
 fn draw_text_draft(
     drawing: &mut impl RaylibDraw,
-    font: &WeakFont,
+    fonts: &CanvasFonts,
     draft: &TextDraft,
     state: &State,
 ) {
@@ -380,7 +385,8 @@ fn draw_text_draft(
         return;
     };
     let size = state.text_size.0.max(10) as f32;
-    let spacing = (size / 10.0).floor(); // Same spacing as Raylib DrawText.
+    let font = fonts.get(state.font);
+    let spacing = spacing(state.font, size);
     let content = &draft.text.content;
     let extent = font.measure_text(content, size, spacing);
     let line_width = (extent.x + spacing).max(size / 2.0);
@@ -401,11 +407,12 @@ fn draw_text_draft(
         drawing.draw_rectangle_rec(frame, background);
         drawing.draw_rectangle_lines_ex(frame, 2.0 / state.camera.zoom, ink);
     }
-    drawing.draw_text(
+    drawing.draw_text_ex(
+        font,
         content,
-        pos.x as i32,
-        pos.y as i32,
-        size as i32,
+        pos,
+        size,
+        spacing,
         if draft.select_all {
             Color::WHITE
         } else {

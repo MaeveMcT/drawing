@@ -153,7 +153,10 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let mut color_picker_info: Option<GuiColorPickerInfo> = None;
     let mut background_picker: Option<GuiColorPickerInfo> = None;
 
-    let font = rl.get_font_default();
+    let font = crate::render::CanvasFonts {
+        pixel: rl.get_font_default(),
+        plex: &ui_font,
+    };
 
     let measure_text = |text: &Text| measure_canvas_text(&font, text);
 
@@ -561,6 +564,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                             ));
                         }
                     }
+                }
+                Some(UiAction::CycleFont) => {
+                    use crate::document::Typeface::*;
+                    state.font = match state.font {
+                        Pixel => Plex,
+                        Plex => Pixel,
+                    };
                 }
                 Some(UiAction::AdjustToolSize(delta)) => {
                     if state.using_text_tool_or_typing() {

@@ -47,7 +47,7 @@ pub(crate) struct TextDraft {
     pub text: Text,
     pub cursor: usize,
     pub select_all: bool,
-    previous_style: Option<(TextSize, TextColor)>,
+    previous_style: Option<(TextSize, TextColor, crate::document::Typeface)>,
 }
 
 impl TextDraft {
@@ -263,7 +263,8 @@ impl Canvas {
             hits.first().copied()
         };
         let (target, text, previous_style) = if let Some((key, text)) = target {
-            let previous = (state.text_size, state.text_color);
+            let previous = (state.text_size, state.text_color, state.font);
+            state.font = text.font;
             state.text_size = text.size;
             state.text_color = text.color;
             (Some(key), text.clone(), Some(previous))
@@ -349,6 +350,7 @@ impl Canvas {
             Commit | Cancel => {
                 let mut draft = self.text.take().unwrap();
                 if matches!(input, Commit) {
+                    draft.text.font = state.font;
                     draft.text.color = state.text_color;
                     draft.text.size = state.text_size;
                     if let Some(key) = draft.target {
@@ -359,7 +361,8 @@ impl Canvas {
                         });
                     }
                 }
-                state.mode = if let Some((size, color)) = draft.previous_style {
+                state.mode = if let Some((size, color, font)) = draft.previous_style {
+                    state.font = font;
                     state.text_size = size;
                     state.text_color = color;
                     Mode::UsingTool(Tool::Text)
@@ -421,6 +424,7 @@ fn text_at(state: &State, position: Vector2, content: String) -> Text {
         content,
         position: Some(position),
         size: state.text_size,
+        font: state.font,
         color: state.text_color,
     }
 }
@@ -577,6 +581,7 @@ mod tests {
         assert_eq!(canvas.text().unwrap().text.content, "éπ");
         assert!(state.drawing.things().next().is_none());
 
+        state.font = crate::document::Typeface::Plex;
         state.text_size = TextSize(24);
         state.text_color = TextColor(Color::BLUE);
         canvas.edit_text(&mut state, TextInput::Commit);
@@ -584,6 +589,7 @@ mod tests {
         assert!(canvas.text().is_none());
         assert_eq!(only_text(&state).content, "éπ");
         assert_eq!(only_text(&state).position, Some(rvec2(20, 30)));
+        assert_eq!(only_text(&state).font, crate::document::Typeface::Plex);
         assert_eq!(only_text(&state).size, TextSize(24));
         assert_eq!(only_text(&state).color, TextColor(Color::BLUE));
         state.drawing.undo();

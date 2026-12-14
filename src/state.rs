@@ -58,6 +58,7 @@ pub struct State {
     pub foreground_color: ForegroundColor,
     pub mode: Mode,
     pub mouse_pos: Vector2,
+    pub font: crate::document::Typeface,
     pub text_size: TextSize,
     pub text_color: TextColor,
     pub is_recording_inputs: bool,

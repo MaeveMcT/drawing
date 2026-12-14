@@ -60,6 +60,8 @@ struct SnapshotText<'a> {
     position: Option<Vector2>,
     size: TextSize,
     color: TextColor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font: Option<crate::document::Typeface>,
 }
 
 impl<'a> From<&'a Text> for SnapshotText<'a> {
@@ -69,6 +71,7 @@ impl<'a> From<&'a Text> for SnapshotText<'a> {
             position: text.position,
             size: text.size,
             color: text.color,
+            font: (text.font != Default::default()).then_some(text.font),
         }
     }
 }

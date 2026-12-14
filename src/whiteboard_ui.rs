@@ -32,6 +32,7 @@ pub(crate) enum UiAction {
     JumpLocation(usize),
     OpenToolColor,
     AdjustToolSize(f32),
+    CycleFont,
     Zoom(f32),
     ResetZoom,
 }
@@ -588,9 +589,27 @@ impl WhiteboardUi {
         }
 
         if self.dock && self.details && has_details {
-            let b = rrect(PADDING, panel_y, 112.0, 124.0);
+            let text_tool = state.using_text_tool_or_typing();
+            let b = rrect(
+                PADDING,
+                panel_y,
+                112.0,
+                if text_tool { 168.0 } else { 124.0 },
+            );
             layout.add_surface(SurfaceId::Details, b, b.width, HEADER);
             layout.details = Some(b);
+            if text_tool {
+                layout.add(
+                    rrect(b.x + 4.0, b.y + 124.0, 104.0, HIT),
+                    CycleFont,
+                    match state.font {
+                        crate::document::Typeface::Pixel => "Font: Pixel",
+                        crate::document::Typeface::Plex => "Font: Plex",
+                    },
+                    Face::Label,
+                    false,
+                );
+            }
             layout.add(
                 area(b.x + 12.0, b.y + 80.0),
                 AdjustToolSize(-1.0),

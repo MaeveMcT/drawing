@@ -390,6 +390,7 @@ mod tests {
                 position: Some(rvec2(10, 20)),
                 size: TextSize(20),
                 color: TextColor::default(),
+                font: Default::default(),
             }),
         });
         let image = drawing.add_thing_with_undo(Thing {

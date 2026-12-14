@@ -224,5 +224,13 @@ pub(crate) struct Text {
     pub size: TextSize,
     #[serde(default)]
     pub color: TextColor,
-    // TODO: Add support for different fonts per text
+    #[serde(default)]
+    pub font: Typeface,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Typeface {
+    #[default]
+    Pixel,
+    Plex,
 }
