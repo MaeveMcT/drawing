@@ -2,6 +2,8 @@
 
 ## Inline media
 
+The first player runs local audio and video through AVFoundation on macOS. The Raylib canvas uploads the latest video frame while AVPlayer owns the audio and clock. Run `cargo run --locked --example media_smoke` for a silent, hidden-window decode and seek check. Media still uses linked source paths.
+
 A media card should play on the board, not just link out. Start with a local video file, a single active player, play/pause, and a seek bar with elapsed time and duration. Keep pressing on the player controls separate from moving or resizing the card: controls own their pointer gesture from press through release. Double-click should enter playback when the format is supported; keep “Open externally” as a fallback. Do not fetch remote URLs or start playback just because a drawing opens.
 
 Keep the saved source and card geometry separate from runtime player state. The decoder, audio output, playback position, and GPU texture belong to the session. Reuse the transport controls for audio cards. The player should compose into the canvas without invalidating its entire static render cache on every video frame. Verify pause, seek, end of file, deleting a playing card, opening another drawing, and replay without touching native audio or launching an external app.

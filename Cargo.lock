@@ -600,6 +600,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "base64",
+ "cc",
  "clap",
  "env_logger",
  "image",

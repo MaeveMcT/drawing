@@ -14,6 +14,7 @@ mod drawing;
 mod gui;
 mod icons;
 mod input;
+mod media;
 mod menus;
 mod navigation;
 mod persistence;

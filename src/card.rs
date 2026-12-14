@@ -17,6 +17,12 @@ pub(crate) enum CardTarget {
     File(PathBuf),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaKind {
+    Audio,
+    Video,
+}
+
 impl CardTarget {
     pub fn from_text(text: &str) -> Option<Self> {
         let text = text.trim();
@@ -56,22 +62,32 @@ impl CardTarget {
         }
     }
 
+    pub fn media_kind(&self) -> Option<MediaKind> {
+        let Self::File(path) = self else { return None };
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "aiff" | "aif" => {
+                Some(MediaKind::Audio)
+            }
+            "mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" | "mpeg" | "mpg" => {
+                Some(MediaKind::Video)
+            }
+            _ => None,
+        }
+    }
+
     pub fn kind_label(&self) -> &'static str {
-        match self {
-            Self::Web(_) => "WEB LINK",
-            Self::File(path) => match path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(str::to_ascii_lowercase)
-                .as_deref()
+        match (self, self.media_kind()) {
+            (_, Some(MediaKind::Audio)) => "AUDIO",
+            (_, Some(MediaKind::Video)) => "VIDEO",
+            (Self::Web(_), _) => "WEB LINK",
+            (Self::File(path), _)
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) =>
             {
-                Some("mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "aiff" | "aif") => {
-                    "AUDIO"
-                }
-                Some("mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" | "mpeg" | "mpg") => "VIDEO",
-                Some("pdf") => "PDF",
-                _ => "LINKED FILE",
-            },
+                "PDF"
+            }
+            _ => "LINKED FILE",
         }
     }
 }

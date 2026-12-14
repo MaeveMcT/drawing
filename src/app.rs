@@ -240,6 +240,7 @@ pub fn run(
     let mut navigation = Navigation::from_camera(&state.camera);
     let mut canvas = Canvas::default();
     let mut renderer = CanvasRenderer::default();
+    let mut media = crate::media::Media::default();
     let mut last_mouse_pos = if replay_debugger.is_some() || background {
         state.mouse_pos
     } else {
@@ -343,7 +344,22 @@ pub fn run(
             left_was_down = left_down;
             let pointer = ui.pointer(&layout, simulated_mouse_pos, left_down, picker_is_open);
             picker_owned = pointer.picker_owned;
-            let canvas_left_down = pointer.canvas_down;
+            let media_live = test_options.is_none() && !state.is_playing_inputs;
+            let (media_owned, media_result) = if media_live {
+                media.pointer(
+                    &state,
+                    mouse_drawing_pos,
+                    left_pressed && pointer.canvas_down,
+                    left_down,
+                    &measure_text,
+                )
+            } else {
+                (false, Ok(()))
+            };
+            if let Err(message) = media_result {
+                notice.show(message);
+            }
+            let canvas_left_down = pointer.canvas_down && !media_owned;
             pick_ink =
                 canvas_left_down && !over_ui && state.mode == Mode::UsingTool(Tool::ColorPicker);
             let right_pressed = right_gesture.start(
@@ -588,12 +604,12 @@ pub fn run(
                     }
                 },
             );
-            if let Some(key) = activated_card {
-                activate_card(
-                    state.card_target(key),
-                    test_options.is_some() || state.is_playing_inputs,
-                    &mut notice,
-                );
+            if let Some(key) = activated_card.filter(|_| media_live) {
+                match media.activate(&state, key) {
+                    Ok(true) => {}
+                    Ok(false) => activate_card(state.card_target(key), false, &mut notice),
+                    Err(message) => notice.show(message),
+                }
             }
             if state.mode == Mode::PickingBackgroundColor {
                 if picker_owned
@@ -701,6 +717,7 @@ pub fn run(
                                     state.open(drawing, path);
                                     navigation = Navigation::from_camera(&state.camera);
                                     renderer = CanvasRenderer::default();
+                                    media.clear();
                                     canvas = Canvas::default();
                                     ui.drawing_changed();
                                     color_picker_info = None;
@@ -725,6 +742,7 @@ pub fn run(
                         )
                         .is_some()
                         {
+                            media.clear();
                             play_replay(&mut state);
                             replay_input = RecordedInput::default();
                         }
@@ -915,6 +933,7 @@ pub fn run(
         // Camera input runs after the canvas update. Draw the cursor against
         // the final view, not the previous frame's world coordinates.
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
+        media.tick(&state, &mut rl, &rl_thread);
         renderer.prepare(&mut state, &canvas, &font, &mut rl, &rl_thread);
 
         {
@@ -926,6 +945,7 @@ pub fn run(
                 && !state.is_playing_inputs
                 && !state.is_recording_inputs
                 && !notice.active()
+                && !media.needs_frames()
                 && last_activity.elapsed() > Duration::from_millis(250)
             {
                 drawing.enable_event_waiting();
@@ -940,6 +960,7 @@ pub fn run(
                 &brush,
                 CanvasView {
                     position: mouse_drawing_pos,
+                    media: media.view(),
                     show_brush: (!over_ui || canvas.pointer_down()) && color_picker_info.is_none(),
                     show_text: !over_ui,
                     show_bounds: tools.bounds && !ui.is_clean(),

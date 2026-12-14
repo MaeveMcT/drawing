@@ -191,7 +191,12 @@ fn draw_card(
     let mut rect = card.rect;
     rect.x += offset.x;
     rect.y += offset.y;
-    let scale = rect.height / 64.;
+    let media = crate::media::AVAILABLE && card.target.media_kind().is_some();
+    let scale = if media {
+        crate::media::Controls::new(rect).scale
+    } else {
+        rect.height / 64.
+    };
     if !scale.is_finite() || scale <= 0. {
         return;
     }
@@ -214,6 +219,104 @@ fn draw_card(
         title.push_str(ellipsis);
     }
     title_font.draw(drawing, &title, padded + rvec2(0., 22. * scale), TEXT);
+    if media {
+        draw_transport(
+            drawing,
+            fonts,
+            rect,
+            None,
+            card.target.media_kind() == Some(crate::card::MediaKind::Video),
+        );
+    }
+}
+
+fn draw_transport(
+    d: &mut impl RaylibDraw,
+    fonts: &CanvasFonts,
+    rect: Rectangle,
+    media: Option<&crate::media::MediaView<'_>>,
+    video: bool,
+) {
+    use crate::gui::{BORDER, FOCUS, SURFACE, TEXT};
+    let controls = crate::media::Controls::new(rect);
+    let s = controls.scale;
+    if video && controls.picture.height >= 8. * s {
+        d.draw_rectangle_rec(controls.picture, Color::new(28, 30, 35, 255));
+        if let Some(texture) = media.and_then(|view| view.texture) {
+            let size = rvec2(texture.width, texture.height);
+            let ratio = (controls.picture.width / size.x).min(controls.picture.height / size.y);
+            let w = size.x * ratio;
+            let h = size.y * ratio;
+            d.draw_texture_pro(
+                texture,
+                rrect(0, 0, size.x, size.y),
+                rrect(
+                    controls.picture.x + (controls.picture.width - w) / 2.,
+                    controls.picture.y + (controls.picture.height - h) / 2.,
+                    w,
+                    h,
+                ),
+                Vector2::zero(),
+                0.,
+                Color::WHITE,
+            );
+        } else {
+            let message = media
+                .and_then(|view| view.message)
+                .unwrap_or("Video preview");
+            Label::new(fonts, Typeface::Plex, 14, s).draw(
+                d,
+                message,
+                rvec2(controls.picture.x + 10. * s, controls.picture.y + 9. * s),
+                SURFACE,
+            );
+        }
+    }
+    d.draw_rectangle_rec(controls.play, FOCUS);
+    let label = Label::new(fonts, Typeface::Plex, 12, s);
+    label.draw(
+        d,
+        if media.is_some_and(|view| view.playing) {
+            "Pause"
+        } else {
+            "Play"
+        },
+        rvec2(controls.play.x + 7. * s, controls.play.y + 5. * s),
+        SURFACE,
+    );
+    d.draw_rectangle_rec(controls.seek, SURFACE);
+    let width = controls.seek.width;
+    let y = controls.seek.y + 5. * s;
+    d.draw_rectangle_rec(rrect(controls.seek.x, y, width, 2. * s), BORDER);
+    let mut time = "--:-- / --:--".to_owned();
+    if let Some(view) = media {
+        if view.duration > 0. {
+            let progress = (view.position / view.duration).clamp(0., 1.) as f32;
+            d.draw_rectangle_rec(rrect(controls.seek.x, y, width * progress, 2. * s), FOCUS);
+            d.draw_circle_v(
+                rvec2(controls.seek.x + width * progress, y + s),
+                3. * s,
+                FOCUS,
+            );
+            let clock = |time: f64| {
+                let t = time.max(0.) as u64;
+                format!("{}:{:02}", t / 60, t % 60)
+            };
+            time = format!(
+                "{} / {}",
+                clock(view.position.min(view.duration)),
+                clock(view.duration)
+            );
+        } else if let Some(message) = view.message {
+            time = message.into();
+        }
+    }
+    label.draw(
+        d,
+        &time,
+        rvec2(controls.seek.x, controls.seek.y + 10. * s),
+        TEXT,
+    );
 }
 
 /// Full glyph width for picking and editing, including Raylib DrawText spacing.
@@ -232,8 +335,9 @@ use crate::document::RenderLayer;
 const RENDER_LAYERS: [RenderLayer; 3] =
     [RenderLayer::Image, RenderLayer::Text, RenderLayer::Stroke];
 
-pub(crate) struct CanvasView {
+pub(crate) struct CanvasView<'a> {
     pub position: Vector2,
+    pub media: Option<crate::media::MediaView<'a>>,
     pub show_brush: bool,
     pub show_text: bool,
     pub show_bounds: bool,
@@ -320,7 +424,7 @@ impl CanvasRenderer {
         state: &State,
         canvas: &Canvas,
         brush: &Brush,
-        cursor: CanvasView,
+        cursor: CanvasView<'_>,
     ) {
         let screen_width = drawing.get_screen_width();
         let screen_height = drawing.get_screen_height();
@@ -384,6 +488,28 @@ impl CanvasRenderer {
                         }
                     }
                 }
+            }
+        }
+
+        if let Some(media) = &cursor.media {
+            if let Some(Thing {
+                kind: Renderable::Card(card),
+            }) = state.drawing.thing(media.key)
+            {
+                let mut rect = card.rect;
+                if let Some(offset) =
+                    move_offset.filter(|_| state.selected_things.contains(&media.key))
+                {
+                    rect.x += offset.x;
+                    rect.y += offset.y;
+                }
+                draw_transport(
+                    &mut drawing_camera,
+                    font,
+                    rect,
+                    Some(media),
+                    card.target.media_kind() == Some(crate::card::MediaKind::Video),
+                );
             }
         }
 

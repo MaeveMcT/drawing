@@ -394,16 +394,7 @@ impl Canvas {
             return None;
         }
         // Match renderer layering, then the last inserted object in that layer.
-        let direct = state
-            .drawing
-            .things()
-            .filter(|(_, thing)| match &thing.kind {
-                Renderable::Stroke(s) => s.hits_path(position, 3. * state.units_per_pixel()),
-                _ => thing
-                    .bounding_box(measure_text)
-                    .is_some_and(|b| b.rect().check_collision_point_rec(position)),
-            })
-            .max_by_key(|(_, t)| t.kind.render_layer());
+        let direct = thing_at(state, position, measure_text);
         let card = direct
             .and_then(|(key, thing)| matches!(thing.kind, Renderable::Card(_)).then_some(key));
         let hit = direct
@@ -678,10 +669,33 @@ impl Canvas {
     }
 }
 
+pub(crate) fn thing_at<'a>(
+    state: &'a State,
+    position: Vector2,
+    measure_text: &impl Fn(&Text) -> Vector2,
+) -> Option<(ThingKey, &'a Thing)> {
+    state
+        .drawing
+        .things()
+        .filter(|(_, thing)| match &thing.kind {
+            Renderable::Stroke(s) => s.hits_path(position, 3. * state.units_per_pixel()),
+            _ => thing
+                .bounding_box(measure_text)
+                .is_some_and(|bounds| bounds.rect().check_collision_point_rec(position)),
+        })
+        .max_by_key(|(_, thing)| thing.kind.render_layer())
+}
+
 fn card_at(state: &State, position: Vector2, target: CardTarget) -> Card {
+    use crate::card::MediaKind;
     let pixel = state.units_per_pixel();
+    let (width, height) = match target.media_kind() {
+        Some(MediaKind::Audio) => (320., 93.),
+        Some(MediaKind::Video) => (320., 242.),
+        None => (260., 64.),
+    };
     Card {
-        rect: rrect(position.x, position.y, 260. * pixel, 64. * pixel),
+        rect: rrect(position.x, position.y, width * pixel, height * pixel),
         target,
     }
 }
