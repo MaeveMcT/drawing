@@ -31,6 +31,8 @@ pub(crate) enum TextInput {
     Insert(char),
     Left,
     Right,
+    Up,
+    Down,
     Home,
     End,
     Backspace,
@@ -287,12 +289,36 @@ impl Canvas {
         match input {
             Insert(ch) => draft.insert(ch.to_string()),
             SelectAll => draft.select_all = !draft.text.content.is_empty(),
-            Left | Right | Home | End => {
+            Left | Right | Up | Down | Home | End => {
                 draft.cursor = match input {
                     Left if draft.select_all => 0,
                     Right if draft.select_all => draft.text.content.len(),
                     Left => draft.previous(),
                     Right => draft.next(),
+                    Up | Down => {
+                        let content = &draft.text.content;
+                        let start = content[..draft.cursor].rfind('\n').map_or(0, |i| i + 1);
+                        let column = content[start..draft.cursor].chars().count();
+                        let adjacent = if matches!(input, Up) {
+                            start
+                                .checked_sub(1)
+                                .map(|end| (content[..end].rfind('\n').map_or(0, |i| i + 1), end))
+                        } else {
+                            content[draft.cursor..].find('\n').map(|gap| {
+                                let start = draft.cursor + gap + 1;
+                                let end = content[start..]
+                                    .find('\n')
+                                    .map_or(content.len(), |gap| start + gap);
+                                (start, end)
+                            })
+                        };
+                        adjacent.map_or(draft.cursor, |(start, end)| {
+                            content[start..end]
+                                .char_indices()
+                                .nth(column)
+                                .map_or(end, |(i, _)| start + i)
+                        })
+                    }
                     Home => draft.text.content[..draft.cursor]
                         .rfind('\n')
                         .map_or(0, |i| i + 1),

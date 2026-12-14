@@ -36,6 +36,7 @@ const PRESS: &[(KeyboardKey, u8, PressCommand)] = {
         (KEY_F2, 0, ToggleClean),
         (KEY_F3, 0, ToggleLocations),
         (KEY_F4, 0, ToggleDock),
+        (KEY_F10, 0, ResetChrome),
     ]
 };
 

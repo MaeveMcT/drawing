@@ -291,6 +291,20 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             let mut keys = shortcuts.resolve(|key| rl.is_key_down(key));
             let typing = state.mode == Mode::TypingText;
             let text_key = overlay_keys.text_input(&rl);
+            let alt = rl.is_key_down(KeyboardKey::KEY_LEFT_ALT)
+                || rl.is_key_down(KeyboardKey::KEY_RIGHT_ALT);
+            if alt && !typing && !picker_is_open && !canvas_left_down {
+                let delta = match text_key {
+                    Some(TextInput::Left) => rvec2(-16, 0),
+                    Some(TextInput::Right) => rvec2(16, 0),
+                    Some(TextInput::Up) => rvec2(0, -16),
+                    Some(TextInput::Down) => rvec2(0, 16),
+                    _ => Vector2::zero(),
+                };
+                if delta != Vector2::zero() {
+                    ui.move_focused(&layout, delta);
+                }
+            }
             let pasting_text = typing && keys.pressed.contains(&PressCommand::Paste);
             if pasting_text {
                 keys.pressed
@@ -310,8 +324,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     tool_color_open_or_closed: color_picker_info.is_some()
                         || color_picker_closed_this_frame,
                     sampled_color: pixel_color_at_mouse_pos,
-                    cycle_text: rl.is_key_down(KeyboardKey::KEY_LEFT_ALT)
-                        || rl.is_key_down(KeyboardKey::KEY_RIGHT_ALT),
+                    cycle_text: alt,
                 },
                 Duration::from_secs_f32(delta_time),
                 |text| {
@@ -420,6 +433,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         }
                     }
                     Some(Effect::ToggleDock) => ui.toggle_dock(),
+                    Some(Effect::ResetChrome) => ui.reset_positions(),
                     Some(Effect::ToggleLocations) => ui.toggle_locations(),
                     Some(Effect::ToggleClean) => {
                         ui.toggle_clean();
@@ -502,15 +516,16 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 _ => {}
             }
             if state.mode == Mode::PickingBackgroundColor {
-                background_picker
-                    .get_or_insert_with(|| {
-                        GuiColorPickerInfo::new(state.mouse_pos, screen_width, screen_height)
-                    })
-                    .fit(screen_width, screen_height);
+                background_picker.get_or_insert_with(|| {
+                    GuiColorPickerInfo::new(state.mouse_pos, screen_width, screen_height)
+                });
             } else {
                 background_picker = None;
             }
-            if let Some(picker) = &mut color_picker_info {
+            if let Some(picker) = background_picker.as_mut().or(color_picker_info.as_mut()) {
+                if picker_owned && picker.drag_header(state.mouse_pos, left_pressed, left_down) {
+                    picker_owned = false;
+                }
                 picker.fit(screen_width, screen_height);
             }
 
@@ -793,6 +808,8 @@ impl OverlayKeys {
         for (key, action) in [
             (KEY_LEFT, TextInput::Left),
             (KEY_RIGHT, TextInput::Right),
+            (KEY_UP, TextInput::Up),
+            (KEY_DOWN, TextInput::Down),
             (KEY_HOME, TextInput::Home),
             (KEY_END, TextInput::End),
             (KEY_DELETE, TextInput::Delete),

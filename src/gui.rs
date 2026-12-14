@@ -54,6 +54,19 @@ pub(crate) fn draw_color_picker(
 ) -> Color {
     let frame = picker.frame();
     surface(drawing, frame);
+    let grip_ink = if picker.grab.is_some() {
+        FOCUS
+    } else {
+        SECONDARY
+    };
+    for offset in [-5.0, 0.0, 5.0] {
+        drawing.draw_circle(
+            (frame.x + frame.width / 2.0 + offset) as i32,
+            (frame.y + 6.0) as i32,
+            1.2,
+            grip_ink,
+        );
+    }
     drawing.draw_text_ex(
         font,
         label,
@@ -174,15 +187,35 @@ pub fn draw_color_dropper_icon(
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub(crate) struct GuiColorPickerInfo {
     pub bounds: Rectangle,
+    grab: Option<Vector2>,
 }
 
 impl GuiColorPickerInfo {
     pub(crate) fn new(position: Vector2, width: i32, height: i32) -> Self {
         let mut picker = Self {
             bounds: rrect(position.x - 50.0, position.y - 50.0, 100.0, 100.0),
+            grab: None,
         };
         picker.fit(width, height);
         picker
+    }
+
+    /// Returns whether the header owns this press or release, so the Raygui
+    /// palette doesn't change color as the pointer crosses it while dragging.
+    pub(crate) fn drag_header(&mut self, mouse: Vector2, pressed: bool, down: bool) -> bool {
+        let frame = self.frame();
+        if pressed && rrect(frame.x, frame.y, frame.width, 32.0).check_collision_point_rec(mouse) {
+            self.grab = Some(mouse - rvec2(self.bounds.x, self.bounds.y));
+        }
+        let Some(offset) = self.grab else {
+            return false;
+        };
+        self.bounds.x = mouse.x - offset.x;
+        self.bounds.y = mouse.y - offset.y;
+        if !down {
+            self.grab = None;
+        }
+        true
     }
 
     pub(crate) fn fit(&mut self, width: i32, height: i32) {

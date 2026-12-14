@@ -21,6 +21,7 @@ pub(crate) enum PressCommand {
     ToggleClean,
     ToggleLocations,
     ToggleDock,
+    ResetChrome,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -43,6 +44,7 @@ pub(crate) enum Effect {
     ToggleClean,
     ToggleLocations,
     ToggleDock,
+    ResetChrome,
 }
 
 impl PressCommand {
@@ -50,7 +52,12 @@ impl PressCommand {
         use PressCommand::*;
         matches!(
             self,
-            ToggleClean | ToggleLocations | ToggleDock | ToggleKeymapWindow | ToggleDebugging
+            ToggleClean
+                | ToggleLocations
+                | ToggleDock
+                | ToggleKeymapWindow
+                | ToggleDebugging
+                | ResetChrome
         )
     }
 
@@ -82,6 +89,7 @@ impl PressCommand {
             ToggleClean => return Some(Effect::ToggleClean),
             ToggleLocations => return Some(Effect::ToggleLocations),
             ToggleDock => return Some(Effect::ToggleDock),
+            ResetChrome => return Some(Effect::ResetChrome),
         }
         None
     }

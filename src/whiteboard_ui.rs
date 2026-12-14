@@ -93,6 +93,7 @@ enum Face {
 
 #[derive(Clone, Copy)]
 struct Control {
+    surface: SurfaceId,
     bounds: Rectangle,
     target: Target,
     label: &'static str,
@@ -115,10 +116,29 @@ impl LocationsPanel {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceId {
+    Dock,
+    Details,
+    Menu,
+    View,
+    Zoom,
+    Recording,
+    Locations,
+    Help,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Surface {
+    id: SurfaceId,
+    bounds: Rectangle,
+    grip: Rectangle,
+}
+
 pub(crate) struct Layout {
     width: f32,
     height: f32,
-    surfaces: Vec<Rectangle>,
+    surfaces: Vec<Surface>,
     controls: Vec<Control>,
     dividers: Vec<Rectangle>,
     locations: Option<LocationsPanel>,
@@ -130,7 +150,73 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn contains(&self, mouse: Vector2) -> bool {
-        self.surfaces.iter().any(|&bounds| hit(bounds, mouse))
+        self.surfaces
+            .iter()
+            .any(|surface| hit(surface.bounds, mouse))
+    }
+
+    fn add_surface(&mut self, id: SurfaceId, bounds: Rectangle, grip_width: f32, grip_height: f32) {
+        self.surfaces.push(Surface {
+            id,
+            bounds,
+            grip: rrect(bounds.x, bounds.y, grip_width, grip_height),
+        });
+    }
+
+    fn surface(&self, id: SurfaceId) -> Option<Surface> {
+        self.surfaces
+            .iter()
+            .find(|surface| surface.id == id)
+            .copied()
+    }
+
+    fn move_destination(&self, id: SurfaceId, at: Vector2) -> Option<Vector2> {
+        let surface = self.surface(id)?;
+        let b = surface.bounds;
+        let x =
+            at.x.round()
+                .clamp(PADDING, (self.width - PADDING - b.width).max(PADDING));
+        let y =
+            at.y.round()
+                .clamp(PADDING, (self.height - PADDING - b.height).max(PADDING));
+        let target = rrect(x, y, b.width, b.height);
+        self.surfaces
+            .iter()
+            .all(|other| other.id == id || !target.check_collision_recs(&other.bounds))
+            .then_some(rvec2(x, y))
+    }
+
+    fn move_surface(&mut self, id: SurfaceId, at: Vector2) {
+        let Some(at) = self.move_destination(id, at) else {
+            return;
+        };
+        let surface = self
+            .surfaces
+            .iter_mut()
+            .find(|surface| surface.id == id)
+            .unwrap();
+        let delta = at - rvec2(surface.bounds.x, surface.bounds.y);
+        let shift = |b: &mut Rectangle| {
+            b.x += delta.x;
+            b.y += delta.y;
+        };
+        shift(&mut surface.bounds);
+        shift(&mut surface.grip);
+        for control in self
+            .controls
+            .iter_mut()
+            .filter(|control| control.surface == id)
+        {
+            shift(&mut control.bounds);
+        }
+        match id {
+            SurfaceId::Dock => self.dividers.iter_mut().for_each(shift),
+            SurfaceId::Locations => shift(&mut self.locations.as_mut().unwrap().bounds),
+            SurfaceId::Help => shift(self.help.as_mut().unwrap()),
+            SurfaceId::Details => shift(self.details.as_mut().unwrap()),
+            SurfaceId::Recording => shift(self.recording.as_mut().unwrap()),
+            _ => {}
+        }
     }
 
     fn control_at(&self, mouse: Vector2) -> Option<&Control> {
@@ -158,6 +244,7 @@ impl Layout {
             _ => true,
         };
         self.controls.push(Control {
+            surface: self.surfaces.last().unwrap().id,
             bounds,
             target,
             label,
@@ -172,6 +259,10 @@ impl Layout {
 enum Gesture {
     Canvas,
     Overlay(Option<Target>),
+    Drag {
+        surface: SurfaceId,
+        grab_offset: Vector2,
+    },
     Picker,
 }
 
@@ -191,6 +282,7 @@ pub(crate) struct WhiteboardUi {
     location_scroll: f32,
     focus: Option<Target>,
     gesture: Option<Gesture>,
+    positions: Vec<(SurfaceId, Vector2)>,
 }
 
 impl Default for WhiteboardUi {
@@ -205,6 +297,7 @@ impl Default for WhiteboardUi {
             location_scroll: 0.0,
             focus: None,
             gesture: None,
+            positions: Vec::new(),
         }
     }
 }
@@ -235,7 +328,10 @@ impl WhiteboardUi {
         self.focus = None;
         self.menu = false;
         self.details = false;
-        if matches!(self.gesture, Some(Gesture::Overlay(_))) {
+        if matches!(
+            self.gesture,
+            Some(Gesture::Overlay(_) | Gesture::Drag { .. })
+        ) {
             self.gesture = Some(Gesture::Overlay(None));
         }
     }
@@ -267,6 +363,43 @@ impl WhiteboardUi {
         self.menu = false;
         self.details = false;
         self.clear_focus_if(|_| true);
+    }
+
+    fn move_surface(&mut self, layout: &Layout, id: SurfaceId, at: Vector2) {
+        if let Some(at) = layout.move_destination(id, at) {
+            if let Some((_, position)) = self
+                .positions
+                .iter_mut()
+                .find(|(surface, _)| *surface == id)
+            {
+                *position = at;
+            } else {
+                self.positions.push((id, at));
+            }
+        }
+    }
+
+    pub(crate) fn move_focused(&mut self, layout: &Layout, delta: Vector2) {
+        if let Some(control) = layout
+            .controls
+            .iter()
+            .find(|c| c.enabled && self.focus == Some(c.target))
+        {
+            if let Some(surface) = layout.surface(control.surface) {
+                self.move_surface(
+                    layout,
+                    surface.id,
+                    rvec2(surface.bounds.x, surface.bounds.y) + delta,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn reset_positions(&mut self) {
+        self.positions.clear();
+        if matches!(self.gesture, Some(Gesture::Drag { .. })) {
+            self.gesture = Some(Gesture::Overlay(None));
+        }
     }
 
     pub(crate) fn is_clean(&self) -> bool {
@@ -330,11 +463,11 @@ impl WhiteboardUi {
             PADDING,
             PADDING,
             if has_details { 448.0 } else { 376.0 },
-            48.0,
+            56.0,
         );
 
         if self.dock {
-            layout.surfaces.push(dock);
+            layout.add_surface(SurfaceId::Dock, dock, dock.width, 12.0);
             let tool = match state.mode {
                 Mode::UsingTool(tool) => Some(tool),
                 Mode::TypingText => Some(Tool::Text),
@@ -369,7 +502,7 @@ impl WhiteboardUi {
             ];
             for (i, (command, name, icon, active)) in tools.into_iter().enumerate() {
                 layout.add(
-                    area(20.0 + i as f32 * HIT, 20.0),
+                    area(20.0 + i as f32 * HIT, 28.0),
                     Command(command),
                     name,
                     Face::Icon(icon),
@@ -377,19 +510,19 @@ impl WhiteboardUi {
                 );
             }
             layout.add(
-                area(220.0, 20.0),
+                area(220.0, 28.0),
                 OpenToolColor,
                 "Tool color",
                 Face::Swatch,
                 false,
             );
-            layout.dividers.push(rrect(263.0, 28.0, 1.0, 24.0));
+            layout.dividers.push(rrect(263.0, 36.0, 1.0, 24.0));
             for (i, (command, name, icon)) in [(Undo, "Undo", ICON_UNDO), (Redo, "Redo", ICON_REDO)]
                 .into_iter()
                 .enumerate()
             {
                 layout.add(
-                    area(268.0 + i as f32 * HIT, 20.0),
+                    area(268.0 + i as f32 * HIT, 28.0),
                     Command(command),
                     name,
                     Face::Icon(icon),
@@ -397,16 +530,16 @@ impl WhiteboardUi {
                 );
             }
             layout.add(
-                area(348.0, 20.0),
+                area(348.0, 28.0),
                 Target::More,
                 "File and canvas options",
                 Face::Ellipsis,
                 self.menu,
             );
             if has_details {
-                layout.dividers.push(rrect(391.0, 28.0, 1.0, 24.0));
+                layout.dividers.push(rrect(391.0, 36.0, 1.0, 24.0));
                 layout.add(
-                    rrect(396.0, 20.0, 64.0, HIT),
+                    rrect(396.0, 28.0, 64.0, HIT),
                     Target::Details,
                     "Tool details and size",
                     Face::Size,
@@ -417,7 +550,7 @@ impl WhiteboardUi {
 
         if self.dock && self.details && has_details {
             let b = rrect(PADDING, panel_y, 112.0, 124.0);
-            layout.surfaces.push(b);
+            layout.add_surface(SurfaceId::Details, b, b.width, HEADER);
             layout.details = Some(b);
             layout.add(
                 area(b.x + 12.0, b.y + 80.0),
@@ -440,9 +573,9 @@ impl WhiteboardUi {
                 PADDING,
                 panel_y,
                 if compact { 112.0 } else { 184.0 },
-                ROW * 4.0 + 8.0,
+                ROW * 4.0 + 20.0,
             );
-            layout.surfaces.push(menu);
+            layout.add_surface(SurfaceId::Menu, menu, menu.width, 12.0);
             for (i, (command, label)) in [
                 (Save, "Save"),
                 (SaveAs, "Save as..."),
@@ -455,7 +588,7 @@ impl WhiteboardUi {
                 layout.add(
                     rrect(
                         menu.x + 4.0,
-                        menu.y + 4.0 + ROW * i as f32,
+                        menu.y + 16.0 + ROW * i as f32,
                         menu.width - 8.0,
                         ROW,
                     ),
@@ -467,7 +600,12 @@ impl WhiteboardUi {
             }
         }
 
-        layout.surfaces.push(rrect(rail_x, rail_y, 168.0, 48.0));
+        layout.add_surface(
+            SurfaceId::View,
+            rrect(rail_x, rail_y, 168.0, 56.0),
+            168.0,
+            12.0,
+        );
         for (i, (action, name, icon, active)) in [
             (
                 ToggleDock,
@@ -492,7 +630,7 @@ impl WhiteboardUi {
         .enumerate()
         {
             layout.add(
-                area(rail_x + 4.0 + i as f32 * HIT, rail_y + 4.0),
+                area(rail_x + 4.0 + i as f32 * HIT, rail_y + 12.0),
                 action,
                 name,
                 Face::Icon(icon),
@@ -502,8 +640,13 @@ impl WhiteboardUi {
 
         let mut tail = rail_x + 176.0;
         if self.dock {
-            layout.surfaces.push(rrect(tail, rail_y, 144.0, 48.0));
-            let y = rail_y + 4.0;
+            layout.add_surface(
+                SurfaceId::Zoom,
+                rrect(tail, rail_y, 144.0, 56.0),
+                144.0,
+                12.0,
+            );
+            let y = rail_y + 12.0;
             layout.add(
                 area(tail + 4.0, y),
                 Zoom(-1.0),
@@ -530,7 +673,7 @@ impl WhiteboardUi {
         if state.is_recording_inputs {
             let bounds = rrect(tail, rail_y, 56.0, 48.0);
             layout.recording = Some(bounds);
-            layout.surfaces.push(bounds);
+            layout.add_surface(SurfaceId::Recording, bounds, bounds.width, 12.0);
         }
 
         let mut right = width - PADDING;
@@ -553,7 +696,7 @@ impl WhiteboardUi {
                 first,
                 count,
             };
-            layout.surfaces.push(bounds);
+            layout.add_surface(SurfaceId::Locations, bounds, panel_width - 80.0, HEADER);
             layout.locations = Some(panel);
             let end = bounds.x + bounds.width;
             layout.add(
@@ -590,7 +733,7 @@ impl WhiteboardUi {
                 panel_width,
                 HEADER + SHORTCUTS.len() as f32 * help_line_height(height, panel_y) + 8.0,
             );
-            layout.surfaces.push(bounds);
+            layout.add_surface(SurfaceId::Help, bounds, panel_width - HIT, HEADER);
             layout.help = Some(bounds);
             layout.add(
                 area(right - HIT, bounds.y),
@@ -599,6 +742,9 @@ impl WhiteboardUi {
                 Face::Icon(ICON_CROSS_SMALL),
                 false,
             );
+        }
+        for &(id, at) in &self.positions {
+            layout.move_surface(id, at);
         }
         layout
     }
@@ -694,7 +840,14 @@ impl WhiteboardUi {
         if down && self.gesture.is_none() {
             self.focus = None;
             let target = hovered.map(|control| control.target);
-            if !blocked && !target.is_some_and(|t| t == Target::More || Self::is_menu_item(t)) {
+            let grip = layout
+                .surfaces
+                .iter()
+                .find(|surface| hit(surface.grip, mouse));
+            if !blocked
+                && !target.is_some_and(|t| t == Target::More || Self::is_menu_item(t))
+                && !grip.is_some_and(|g| g.id == SurfaceId::Menu)
+            {
                 self.menu = false;
             }
             if !blocked
@@ -705,6 +858,11 @@ impl WhiteboardUi {
             }
             self.gesture = Some(if blocked {
                 Gesture::Picker
+            } else if let Some(grip) = grip {
+                Gesture::Drag {
+                    surface: grip.id,
+                    grab_offset: mouse - rvec2(grip.bounds.x, grip.bounds.y),
+                }
             } else if layout.contains(mouse) {
                 Gesture::Overlay(target)
             } else {
@@ -716,6 +874,13 @@ impl WhiteboardUi {
             picker_owned: matches!(self.gesture, Some(Gesture::Picker)),
             action: None,
         };
+        if let Some(Gesture::Drag {
+            surface,
+            grab_offset,
+        }) = self.gesture
+        {
+            self.move_surface(layout, surface, mouse - grab_offset);
+        }
         if !down {
             if let Some(Gesture::Overlay(Some(pressed))) = self.gesture.take() {
                 if let Some(control) = hovered.filter(|control| control.target == pressed) {
@@ -735,8 +900,16 @@ impl WhiteboardUi {
         brush: &Brush,
         mouse: Vector2,
     ) {
-        for bounds in &layout.surfaces {
-            surface(drawing, *bounds);
+        for panel in &layout.surfaces {
+            surface(drawing, panel.bounds);
+            let hot = hit(panel.grip, mouse)
+                || matches!(self.gesture, Some(Gesture::Drag { surface, .. }) if surface == panel.id);
+            let grip = panel.grip;
+            let x = grip.x + grip.width / 2.0;
+            let ink = if hot { BLUE } else { MUTED };
+            for offset in [-5.0, 0.0, 5.0] {
+                drawing.draw_circle((x + offset) as i32, (grip.y + 6.0) as i32, 1.2, ink);
+            }
         }
         for &divider in &layout.dividers {
             drawing.draw_rectangle_rec(divider, BORDER);
@@ -773,7 +946,7 @@ impl WhiteboardUi {
                 let y = bounds.y
                     + HEADER
                     + 5.0
-                    + index as f32 * help_line_height(layout.height, bounds.y);
+                    + index as f32 * ((bounds.height - HEADER - 8.0) / SHORTCUTS.len() as f32);
                 let key_x = bounds.x + bounds.width - 12.0 - font.measure_text(&keys, 12.0, 0.0).x;
                 text(drawing, font, name, x, y, 12.0, INK);
                 text(drawing, font, &keys, key_x, y, 12.0, MUTED);
@@ -1092,6 +1265,39 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_panel_moves_its_hit_targets_without_drawing_or_activating_on_release() {
+        let mut ui = WhiteboardUi::default();
+        let original = layout(&ui);
+        let grab = rvec2(220, 22);
+        assert!(!ui.pointer(&original, grab, true, false).canvas_down);
+        assert!(
+            !ui.pointer(&original, grab + rvec2(80, 300), true, false)
+                .canvas_down
+        );
+        let moved = layout(&ui);
+        let draw = rvec2(40, 46) + rvec2(80, 300);
+        assert!(moved.control_at(rvec2(40, 46)).is_none());
+        assert_eq!(
+            moved.control_at(draw).unwrap().target,
+            Command(ChangeBrushType(BrushType::Drawing)).into()
+        );
+        assert_eq!(
+            ui.pointer(&moved, grab + rvec2(80, 300), false, false)
+                .action,
+            None
+        );
+        assert!(!ui.pointer(&moved, draw, true, false).canvas_down);
+        assert_eq!(
+            ui.pointer(&moved, draw, false, false).action,
+            Some(Command(ChangeBrushType(BrushType::Drawing)))
+        );
+
+        let small = ui.layout(480, 360, &State::default(), &brush());
+        let b = small.surface(SurfaceId::Dock).unwrap().bounds;
+        assert!(b.x + b.width <= 480.0 - PADDING && b.y + b.height <= 360.0 - PADDING);
+    }
+
+    #[test]
     fn picker_owns_its_release_even_when_no_longer_blocking() {
         let mut ui = WhiteboardUi::default();
         let layout = layout(&ui);
@@ -1182,11 +1388,13 @@ mod tests {
             (1280, 720),
         ] {
             let layout = ui.layout(width, height, &state, &brush());
-            for (index, b) in layout.surfaces.iter().enumerate() {
+            for (index, panel) in layout.surfaces.iter().enumerate() {
+                let b = panel.bounds;
                 assert!(b.x >= PADDING && b.y >= PADDING);
                 assert!(b.x + b.width <= width as f32 - PADDING);
                 assert!(b.y + b.height <= height as f32 - PADDING);
                 assert!(layout.surfaces[index + 1..].iter().all(|other| {
+                    let other = other.bounds;
                     b.x + b.width <= other.x
                         || other.x + other.width <= b.x
                         || b.y + b.height <= other.y
