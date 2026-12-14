@@ -77,6 +77,46 @@ fn spacing(face: Typeface, size: f32) -> f32 {
     }
 }
 
+struct Label<'a> {
+    font: &'a dyn CanvasFace,
+    size: f32,
+    spacing: f32,
+    scale: f32,
+}
+
+impl<'a> Label<'a> {
+    fn new(fonts: &'a CanvasFonts, face: Typeface, size: u32, scale: f32) -> Self {
+        let size = size.max(10) as f32;
+        Self {
+            font: fonts.get(face),
+            size,
+            spacing: spacing(face, size),
+            scale,
+        }
+    }
+    fn measure(&self, content: &str) -> Vector2 {
+        self.font.measure_text(content, self.size, self.spacing) * self.scale
+    }
+    fn line_height(&self) -> f32 {
+        (self.size + 2.) * self.scale
+    }
+    fn draw(&self, drawing: &mut impl RaylibDraw, content: &str, mut pos: Vector2, color: Color) {
+        // Raylib's built-in newline gap is fixed in world units. Advance lines
+        // ourselves so the gap scales with the glyphs, including in drafts.
+        for line in content.split('\n') {
+            drawing.draw_text_ex(
+                self.font,
+                line,
+                pos,
+                self.size * self.scale,
+                self.spacing * self.scale,
+                color,
+            );
+            pos.y += self.line_height();
+        }
+    }
+}
+
 fn draw_thing_at_offset(
     fonts: &CanvasFonts,
     drawing: &mut impl RaylibDraw,
@@ -90,17 +130,10 @@ fn draw_thing_at_offset(
         }
         Renderable::Text(text) => {
             if let Some(pos) = text.position {
-                let offset_pos = Vector2 {
-                    x: pos.x + offset.x,
-                    y: pos.y + offset.y,
-                };
-                let size = text.size.0.max(10) as f32;
-                drawing.draw_text_ex(
-                    fonts.get(text.font),
+                Label::new(fonts, text.font, text.size.0, text.scale).draw(
+                    drawing,
                     &text.content,
-                    offset_pos,
-                    size,
-                    spacing(text.font, size),
+                    pos + offset,
                     text.color.0,
                 );
             }
@@ -123,43 +156,29 @@ fn draw_thing_at_offset(
     }
 }
 
-fn draw_brush_marker(
-    drawing: &mut RaylibMode2D<RaylibDrawHandle>,
-    drawing_pos: Vector2,
-    brush: &Brush,
-) {
-    drawing.draw_circle_lines(
-        drawing_pos.x as i32,
-        drawing_pos.y as i32,
-        // Draw circle wants radius
-        brush.brush_size / 2.0,
-        Color::BLACK,
-    );
-}
-
 fn draw_bounding_boxes(
     drawing: &Drawing,
     drawing_camera: &mut RaylibMode2D<'_, RaylibDrawHandle<'_>>,
     font: &CanvasFonts,
+    pixel: f32,
 ) {
     for (_, thing) in drawing.things() {
         let bounding_box = thing
             .bounding_box(&|text| measure_canvas_text(font, text))
             .unwrap();
-        drawing_camera.draw_rectangle_lines_ex(bounding_box.rect(), 1.0, Color::PURPLE);
+        drawing_camera.draw_rectangle_lines_ex(bounding_box.rect(), pixel, Color::PURPLE);
     }
 }
 
 /// Full glyph width for picking and editing, including Raylib DrawText spacing.
 pub(crate) fn measure_drawn_text(font: &CanvasFonts, text: &Text) -> Vector2 {
-    let size = text.size.0.max(10) as f32;
-    font.get(text.font)
-        .measure_text(&text.content, size, spacing(text.font, size))
+    Label::new(font, text.font, text.size.0, text.scale).measure(&text.content)
 }
 
 pub(crate) fn measure_canvas_text(font: &CanvasFonts, text: &Text) -> Vector2 {
     font.get(text.font)
         .measure_text(&text.content, text.size.0 as f32, 0.0)
+        * text.scale
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -275,21 +294,26 @@ impl CanvasRenderer {
         }
 
         // Debug and selection decoration are overlays and should not be covered by content.
+        let pixel = state.units_per_pixel();
         if cursor.debugging {
-            draw_bounding_boxes(&state.drawing, &mut drawing_camera, font);
+            draw_bounding_boxes(&state.drawing, &mut drawing_camera, font, pixel);
         }
         if move_offset.is_none() {
             for selected_key in &state.selected_things {
                 if let Some(thing) = state.drawing.thing(*selected_key) {
                     if let Some(bounds) = thing.bounding_box(&measure_text) {
-                        drawing_camera.draw_rectangle_lines_ex(bounds.rect(), 1.0, Color::DARKRED);
+                        drawing_camera.draw_rectangle_lines_ex(
+                            bounds.rect(),
+                            pixel,
+                            Color::DARKRED,
+                        );
                     }
                 }
             }
         }
 
         if let Some(drag_box) = state.mouse_drag_box {
-            drawing_camera.draw_rectangle_lines_ex(drag_box.rect(), 1.0, Color::TEAL);
+            drawing_camera.draw_rectangle_lines_ex(drag_box.rect(), pixel, Color::TEAL);
         }
 
         // Draw move preview when dragging selected items
@@ -321,7 +345,7 @@ impl CanvasRenderer {
                             bbox.min.y += move_diff.y;
                             bbox.max.x += move_diff.x;
                             bbox.max.y += move_diff.y;
-                            drawing_camera.draw_rectangle_lines_ex(bbox.rect(), 1.0, Color::LIME);
+                            drawing_camera.draw_rectangle_lines_ex(bbox.rect(), pixel, Color::LIME);
                         }
                     }
                 }
@@ -340,17 +364,18 @@ impl CanvasRenderer {
 
         // Draw "world space" GUI elements for the current mode
         if state.mode == Mode::UsingTool(Tool::Brush) && cursor.show_brush {
-            draw_brush_marker(&mut drawing_camera, cursor.position, brush);
+            drawing_camera.draw_circle_lines_v(
+                cursor.position,
+                brush.brush_size * pixel / 2.,
+                Color::BLACK,
+            );
         }
 
         if state.mode == Mode::UsingTool(Tool::Text) && cursor.show_text {
-            let size = state.text_size.0.max(10) as f32;
-            drawing_camera.draw_text_ex(
-                font.get(state.font),
+            Label::new(font, state.font, state.text_size.0, pixel).draw(
+                &mut drawing_camera,
                 "Your text here",
                 cursor.position,
-                size,
-                spacing(state.font, size),
                 state.text_color.0,
             );
         }
@@ -503,11 +528,11 @@ fn draw_text_draft(
     let Some(pos) = draft.text.position else {
         return;
     };
-    let size = state.text_size.0.max(10) as f32;
-    let font = fonts.get(state.font);
-    let spacing = spacing(state.font, size);
+    let label = Label::new(fonts, state.font, state.text_size.0, draft.text.scale);
+    let size = label.size * label.scale;
+    let spacing = label.spacing * label.scale;
     let content = &draft.text.content;
-    let extent = font.measure_text(content, size, spacing);
+    let extent = label.measure(content);
     let line_width = (extent.x + spacing).max(size / 2.0);
     let ink = Color::new(0, 67, 206, 255);
     let pad = (4.0 / state.camera.zoom).min(size / 2.0);
@@ -526,12 +551,10 @@ fn draw_text_draft(
         drawing.draw_rectangle_rec(frame, background);
         drawing.draw_rectangle_lines_ex(frame, 2.0 / state.camera.zoom, ink);
     }
-    drawing.draw_text_ex(
-        font,
+    label.draw(
+        drawing,
         content,
         pos,
-        size,
-        spacing,
         if draft.select_all {
             Color::WHITE
         } else {
@@ -545,10 +568,9 @@ fn draw_text_draft(
         let offset_x = if prefix.is_empty() {
             0.0
         } else {
-            font.measure_text(prefix, size, spacing).x + spacing
+            label.measure(prefix).x + spacing
         };
-        // Raylib's default line gap is two world pixels.
-        let y = pos.y + line as f32 * (size + 2.0);
+        let y = pos.y + line as f32 * label.line_height();
         let x = pos.x + offset_x;
         drawing.draw_line_ex(
             rvec2(x, y),

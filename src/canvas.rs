@@ -99,7 +99,7 @@ struct Resize {
     changes: Vec<ResizeChange>,
 }
 
-fn shape(stroke: &mut Stroke, kind: BrushType, start: Vector2, end: Vector2) {
+fn shape(stroke: &mut Stroke, kind: BrushType, start: Vector2, end: Vector2, units_per_pixel: f32) {
     stroke.straight = true;
     stroke.points.clear();
     let mut push = |p: Vector2| stroke.points.push(Point { x: p.x, y: p.y });
@@ -128,7 +128,9 @@ fn shape(stroke: &mut Stroke, kind: BrushType, start: Vector2, end: Vector2) {
             push(end);
             if kind == BrushType::Arrow && delta.length() > 0. {
                 let head = delta.normalized()
-                    * (stroke.brush_size * 3.).max(16.).min(delta.length() * 0.5);
+                    * (stroke.brush_size * 3.)
+                        .max(16. * units_per_pixel)
+                        .min(delta.length() * 0.5);
                 let side = rvec2(-head.y, head.x) * 0.55;
                 push(end - head + side);
                 push(end);
@@ -157,16 +159,16 @@ impl Canvas {
         let position = pointer.position;
         match tool {
             Tool::Brush => {
+                let scale = state.units_per_pixel();
+                let width = brush.brush_size * scale;
                 if pointer.down && !pointer.tool_color_open_or_closed {
                     if brush.brush_type == BrushType::Deleting {
-                        let strokes = state
-                            .drawing
-                            .strokes_within_point(position, brush.brush_size);
+                        let strokes = state.drawing.strokes_within_point(position, width);
                         state.drawing.delete_strokes(strokes);
                     } else {
-                        let stroke = self.stroke.get_or_insert_with(|| {
-                            Stroke::new(state.foreground_color.0, brush.brush_size)
-                        });
+                        let stroke = self
+                            .stroke
+                            .get_or_insert_with(|| Stroke::new(state.foreground_color.0, width));
                         if brush.brush_type == BrushType::Drawing {
                             stroke.points.push(Point {
                                 x: position.x,
@@ -174,7 +176,7 @@ impl Canvas {
                             });
                         } else {
                             let origin = *self.shape_start.get_or_insert(position);
-                            shape(stroke, brush.brush_type, origin, position);
+                            shape(stroke, brush.brush_type, origin, position, scale);
                         }
                     }
                 }
@@ -184,7 +186,7 @@ impl Canvas {
                             if origin == position {
                                 return;
                             }
-                            shape(&mut stroke, brush.brush_type, origin, position);
+                            shape(&mut stroke, brush.brush_type, origin, position, scale);
                         }
                         state.drawing.add_thing_with_undo(Thing {
                             kind: Renderable::Stroke(stroke),
@@ -446,7 +448,12 @@ impl Canvas {
                 height,
                 png_data,
             } => Renderable::Image(CanvasImage {
-                rect: rrect(position.x, position.y, width as i32, height as i32),
+                rect: rrect(
+                    position.x,
+                    position.y,
+                    width as f32 * state.units_per_pixel(),
+                    height as f32 * state.units_per_pixel(),
+                ),
                 png_data,
             }),
         };
@@ -476,6 +483,7 @@ fn text_at(state: &State, position: Vector2, content: String) -> Text {
         position: Some(position),
         size: state.text_size,
         font: state.font,
+        scale: state.units_per_pixel(),
         color: state.text_color,
     }
 }
@@ -531,7 +539,7 @@ mod tests {
     use crate::document::{TextColor, TextSize};
 
     fn measure_text(text: &Text) -> Vector2 {
-        rvec2(text.size.0 as f32, text.size.0 as f32)
+        rvec2(text.size.0 as f32, text.size.0 as f32) * text.scale
     }
 
     fn pointer(canvas: &mut Canvas, state: &mut State, position: Vector2, down: bool) {
@@ -566,7 +574,13 @@ mod tests {
     #[test]
     fn box_is_one_erasable_outline_even_when_dragged_backwards() {
         let mut stroke = Stroke::new(Color::BLACK, 4.);
-        shape(&mut stroke, BrushType::Box, rvec2(100, 100), rvec2(0, 0));
+        shape(
+            &mut stroke,
+            BrushType::Box,
+            rvec2(100, 100),
+            rvec2(0, 0),
+            1.,
+        );
         let mut state = State::default();
         let key = state.drawing.add_thing_with_undo(Thing {
             kind: Renderable::Stroke(stroke),
@@ -747,8 +761,8 @@ mod tests {
             text_size: TextSize(20),
             ..State::default()
         };
-        state.camera.zoom = 2.0;
         canvas.paste(&mut state, rvec2(20, 30), Paste::Text("text".into()));
+        state.camera.zoom = 2.0;
         pointer(&mut canvas, &mut state, rvec2(50, 60), true);
         pointer(&mut canvas, &mut state, rvec2(10, 20), true);
         pointer(&mut canvas, &mut state, rvec2(10, 20), false);

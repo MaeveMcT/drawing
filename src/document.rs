@@ -231,6 +231,13 @@ pub(crate) struct Text {
     pub color: TextColor,
     #[serde(default)]
     pub font: Typeface,
+    /// World units per logical font pixel when the label was placed.
+    #[serde(default = "unit_scale")]
+    pub scale: f32,
+}
+
+fn unit_scale() -> f32 {
+    1.
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

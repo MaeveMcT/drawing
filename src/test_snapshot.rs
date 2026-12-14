@@ -65,6 +65,8 @@ struct SnapshotText<'a> {
     color: TextColor,
     #[serde(skip_serializing_if = "Option::is_none")]
     font: Option<crate::document::Typeface>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scale: Option<f32>,
 }
 
 impl<'a> From<&'a Text> for SnapshotText<'a> {
@@ -75,6 +77,7 @@ impl<'a> From<&'a Text> for SnapshotText<'a> {
             size: text.size,
             color: text.color,
             font: (text.font != Default::default()).then_some(text.font),
+            scale: (text.scale != 1.).then_some(text.scale),
         }
     }
 }

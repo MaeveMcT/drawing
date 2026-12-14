@@ -415,6 +415,7 @@ mod tests {
                 size: TextSize(20),
                 color: TextColor::default(),
                 font: Default::default(),
+                scale: 1.,
             }),
         });
         let image = drawing.add_thing_with_undo(Thing {

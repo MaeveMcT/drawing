@@ -1,0 +1,22 @@
+# Zoom into the center and place a 200 x 100 screen-pixel outline and label.
+move 640 360
+wheel 60
+key F
+key F
+key F
+drag 540 310 740 410
+key T
+click 600 340
+type "Detail"
+key Enter
+# Edit from a different scale. The existing label must not resize.
+move 640 360
+wheel -5
+key T
+click 625 355
+type "!"
+key Enter
+# Recover the entire diagram from a distant overview.
+move 640 360
+wheel -115
+key 0

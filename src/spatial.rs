@@ -23,7 +23,7 @@ pub(crate) fn bounds(thing: &Thing, measure: &impl Fn(&Text) -> Vector2) -> Opti
         if s.points.is_empty() {
             return None;
         }
-        let pad = s.brush_size.max(1.) * 0.5;
+        let pad = s.brush_size * 0.5;
         rect = rrect(
             rect.x - pad,
             rect.y - pad,

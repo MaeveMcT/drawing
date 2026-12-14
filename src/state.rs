@@ -107,6 +107,16 @@ pub struct OpenedDrawing {
 }
 
 impl State {
+    /// Convert creation-time pixel sizes to world units. Existing objects keep
+    /// their geometry as the camera changes.
+    pub fn units_per_pixel(&self) -> f32 {
+        if self.camera.zoom > 0. {
+            self.camera.zoom.recip()
+        } else {
+            1.
+        }
+    }
+
     /// Install the loaded drawing and its view/style defaults. Input and replay
     /// belong to the running session; selection and previews do not survive Open.
     pub(crate) fn open(&mut self, loaded: OpenedDrawing, path: PathBuf) {
