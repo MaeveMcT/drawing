@@ -5,6 +5,8 @@ use clap::{Parser, Subcommand};
 
 mod app;
 mod canvas;
+mod clipboard;
+mod commands;
 mod document;
 mod gui;
 mod input;
@@ -68,7 +70,7 @@ fn main() {
             } => {
                 let _clipboard_guard = match (clipboard_image_path, clipboard_text_path) {
                     (Some(path), None) => Some(
-                        input::set_clipboard_image_for_test(&path).unwrap_or_else(|error| {
+                        clipboard::set_clipboard_image_for_test(&path).unwrap_or_else(|error| {
                             panic!(
                                 "Could not set test clipboard image {}: {error}",
                                 path.display()
@@ -76,7 +78,7 @@ fn main() {
                         }),
                     ),
                     (None, Some(path)) => Some(
-                        input::set_clipboard_text_for_test(&path).unwrap_or_else(|error| {
+                        clipboard::set_clipboard_text_for_test(&path).unwrap_or_else(|error| {
                             panic!(
                                 "Could not set test clipboard text {}: {error}",
                                 path.display()

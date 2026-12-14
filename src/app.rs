@@ -1,4 +1,6 @@
 use crate::canvas::{Canvas, CanvasPointer};
+use crate::clipboard::read_clipboard;
+use crate::commands::{CommandQueue, Effect, PressCommand};
 use crate::gui::{
     draw_color_dropper_icon, draw_color_dropper_preview, draw_color_picker, style_widgets, surface,
     GuiColorPickerInfo, SECONDARY, TEXT,
@@ -7,6 +9,10 @@ use crate::replay::{
     debug_replay_after_frame, load_replay, play_replay, replay_inputs, ReplayDebugger,
 };
 use crate::whiteboard_ui::{Layout, UiAction, WhiteboardUi};
+use crate::{
+    input::{get_char_pressed, Shortcuts},
+    persistence,
+};
 use log::error;
 use raylib::{
     automation::AutomationEvent,
@@ -15,19 +21,17 @@ use raylib::{
 use std::{
     cmp,
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{self, Duration, Instant},
 };
 
-use crate::document::{Text, TextSize};
+use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
 use crate::gui::debug_draw_info;
-use crate::input::{
-    default_keymap, execute_press_command, get_char_pressed, process_key_down_events,
-    process_key_pressed_events, read_clipboard, PressCommand,
-};
 use crate::render::{measure_canvas_text, CanvasRenderer, CanvasView};
 use crate::state::{Brush, BrushType, Mode, State, Tool};
+
+const RECORDING_OUTPUT_PATH: &str = "recording.rae";
 
 #[derive(Debug)]
 pub struct TestSettings {
@@ -39,8 +43,9 @@ pub struct TestSettings {
 }
 
 pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
-    let keymap = default_keymap();
     let mut debugging = false;
+    let mut shortcuts = Shortcuts::default();
+    let mut commands = CommandQueue::default();
 
     let mut screen_width = 1280;
     let mut screen_height = 720;
@@ -141,13 +146,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let font = rl.get_font_default();
 
     let measure_text = |text: &Text| measure_canvas_text(&font, text);
-
-    let mut processed_press_commands: HashMap<PressCommand, bool> = keymap
-        .on_press
-        .iter()
-        .map(|entry| (entry.1, false))
-        .collect();
-    let mut paste_was_processed = false;
 
     let mut left_was_down = false;
     let mut middle_gesture = CanvasGesture::default();
@@ -288,16 +286,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
 
-            let paste_is_down = rl.is_key_down(KeyboardKey::KEY_V)
-                && (rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
-                    || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL)
-                    || rl.is_key_down(KeyboardKey::KEY_LEFT_SUPER)
-                    || rl.is_key_down(KeyboardKey::KEY_RIGHT_SUPER));
-            let paste_pressed = paste_is_down && !paste_was_processed;
-            paste_was_processed = paste_is_down;
+            let mut keys = shortcuts.resolve(|key| rl.is_key_down(key));
             let typing = state.mode == Mode::TypingText;
-            if paste_pressed {
-                if let Some(paste) = read_clipboard(typing) {
+            let pasting_text = typing && keys.pressed.contains(&PressCommand::Paste);
+            if pasting_text {
+                keys.pressed
+                    .retain(|command| *command != PressCommand::Paste);
+                if let Some(paste) = read_clipboard(true) {
                     canvas.paste(&mut state, mouse_drawing_pos, paste);
                 }
             }
@@ -326,7 +321,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             } else if typing {
                 let commit = rl.is_key_down(KeyboardKey::KEY_ENTER);
-                let codepoint = if paste_pressed {
+                let codepoint = if pasting_text {
                     None
                 } else if state.is_playing_inputs && !state.replay_text_input.is_empty() {
                     Some(state.replay_text_input.remove(0))
@@ -344,35 +339,82 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
 
+            let ui_command = match ui_action {
+                Some(UiAction::Command(command)) => Some(command),
+                Some(UiAction::ToggleDock) => Some(PressCommand::ToggleDock),
+                Some(UiAction::ToggleLocations) => Some(PressCommand::ToggleLocations),
+                Some(UiAction::ToggleClean) => Some(PressCommand::ToggleClean),
+                _ => None,
+            };
+            if let Some(command) = ui_command.filter(|command| !keys.pressed.contains(command)) {
+                keys.pressed.push(command);
+            }
+            for command in commands.ready(
+                keys.pressed,
+                canvas_left_down,
+                typing || state.mode == Mode::TypingText,
+            ) {
+                if matches!(
+                    command,
+                    PressCommand::ChangeBrushType(_)
+                        | PressCommand::UseTextTool
+                        | PressCommand::UseSelectionPicker
+                        | PressCommand::UseColorPicker
+                        | PressCommand::PickBackgroundColor
+                ) {
+                    color_picker_info = None;
+                }
+                match command.apply(&mut state, &mut brush) {
+                    Some(Effect::ToggleDebugging) => debugging = !debugging,
+                    Some(Effect::Save { choose_path }) => {
+                        if let Some(path) = state.output_path.as_deref().filter(|_| !choose_path) {
+                            if let Err(err) = persistence::save(&state, path) {
+                                error!("Could not save {}: {err}", path.display());
+                            }
+                        } else {
+                            persistence::save_with_file_picker(&mut state);
+                        }
+                    }
+                    Some(Effect::Open) => persistence::load_with_file_picker(&mut state),
+                    Some(Effect::ToggleKeymapWindow) => ui.toggle_help(),
+                    Some(Effect::ToggleRecording) => {
+                        toggle_recording(&mut rl, &mut state, &automation_events_list)
+                    }
+                    Some(Effect::PlayRecording) if !state.is_recording_inputs => {
+                        if load_replay(
+                            Path::new(RECORDING_OUTPUT_PATH),
+                            &rl,
+                            &mut automation_events_list,
+                            &mut automation_events,
+                        )
+                        .is_some()
+                        {
+                            play_replay(&mut state);
+                        }
+                    }
+                    Some(Effect::Paste) => {
+                        if let Some(paste) = read_clipboard(state.mode == Mode::TypingText) {
+                            canvas.paste(&mut state, mouse_drawing_pos, paste);
+                        }
+                    }
+                    Some(Effect::ToggleDock) => ui.toggle_dock(),
+                    Some(Effect::ToggleLocations) => ui.toggle_locations(),
+                    Some(Effect::ToggleClean) => {
+                        ui.toggle_clean();
+                        color_picker_info = None;
+                        if state.mode == Mode::PickingBackgroundColor {
+                            state.mode = Mode::default();
+                        }
+                    }
+                    None | Some(Effect::PlayRecording) => {}
+                }
+            }
             if state.mode != Mode::TypingText {
-                // TODO: FIXME: If these keymaps share keys (like S to move the camera, and ctrl + S to
-                // save), then both will actions be triggered. Haven't thought about how to handle
-                // that yet
-                // Ctrl/Cmd+V must not also trigger the plain-V recording shortcut.
-                if !paste_pressed {
-                    let toggle_help = process_key_pressed_events(
-                        &keymap,
-                        &mut debugging,
-                        &mut rl,
-                        &mut brush,
-                        &mut state,
-                        &mut processed_press_commands,
-                        &mut automation_events_list,
-                        &mut automation_events,
-                    );
-                    if toggle_help {
-                        ui.toggle_help();
+                for command in keys.held {
+                    if command.apply(&mut state, &mut brush, delta_time) && !canvas_left_down {
+                        spawn_benchmark_strokes(&mut state, &rl, screen_width, screen_height);
                     }
                 }
-                process_key_down_events(
-                    &keymap,
-                    screen_width,
-                    screen_height,
-                    &mut rl,
-                    &mut brush,
-                    &mut state,
-                    delta_time,
-                );
             }
 
             if middle_gesture.canvas_owned {
@@ -388,11 +430,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             } else {
                 wheel
             };
-            if rl.is_key_up(KeyboardKey::KEY_LEFT_CONTROL) {
+            if !keys.control {
                 apply_mouse_wheel_zoom(mouse_wheel_diff, &mut state.camera);
-            }
-
-            if rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL) {
+            } else {
                 if state.mode == Mode::UsingTool(Tool::Brush) {
                     apply_mouse_wheel_brush_size(mouse_wheel_diff, &mut brush);
                 }
@@ -403,28 +443,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
 
             match ui_action {
-                Some(UiAction::Command(PressCommand::ToggleKeymapWindow)) => ui.toggle_help(),
-                Some(UiAction::Command(command)) if state.mode != Mode::TypingText => {
-                    color_picker_info = None;
-                    execute_press_command(
-                        command,
-                        &mut debugging,
-                        &mut rl,
-                        &mut brush,
-                        &mut state,
-                        &mut automation_events_list,
-                        &mut automation_events,
-                    );
-                }
-                Some(UiAction::ToggleDock) => ui.toggle_dock(),
-                Some(UiAction::ToggleLocations) => ui.toggle_locations(),
-                Some(UiAction::ToggleClean) => {
-                    ui.toggle_clean();
-                    color_picker_info = None;
-                    if state.mode == Mode::PickingBackgroundColor {
-                        state.mode = Mode::default();
-                    }
-                }
                 Some(UiAction::JumpLocation(index)) => {
                     if let Some(location) = state.locations.get(index) {
                         state.camera.target = *location;
@@ -612,6 +630,40 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     }
 }
 
+fn toggle_recording(rl: &mut RaylibHandle, state: &mut State, events: &AutomationEventList) {
+    if state.is_playing_inputs {
+        return;
+    }
+    if state.is_recording_inputs {
+        rl.stop_automation_event_recording();
+        state.is_recording_inputs = false;
+        if events.export(RECORDING_OUTPUT_PATH) {
+            println!("Recording saved to {RECORDING_OUTPUT_PATH}");
+        } else {
+            error!("Could not save recording to {RECORDING_OUTPUT_PATH}");
+        }
+    } else {
+        state.is_recording_inputs = true;
+        rl.set_automation_event_base_frame(0);
+        rl.start_automation_event_recording();
+    }
+}
+
+fn spawn_benchmark_strokes(state: &mut State, rl: &RaylibHandle, width: i32, height: i32) {
+    for _ in 0..50 {
+        let x: i32 = rl.get_random_value(0..width);
+        let y: i32 = rl.get_random_value(0..height);
+        let mut stroke = Stroke::new(Color::SKYBLUE, 10.0);
+        stroke.points.extend((1..10).map(|i| Point {
+            x: (x + i) as f32,
+            y: (y + i) as f32,
+        }));
+        state.add_thing_with_undo(Thing {
+            kind: Renderable::Stroke(stroke),
+        });
+    }
+}
+
 fn apply_mouse_drag_to_camera(mouse_pos: Vector2, last_mouse_pos: Vector2, camera: &mut Camera2D) {
     // TODO(reece): Dragging and drawing can be done together at the moment, but it's very jaggy
     let mouse_diff = mouse_pos - last_mouse_pos;
@@ -701,18 +753,6 @@ impl OverlayKeys {
     ) -> Option<UiAction> {
         let tab = self.pressed(rl, KeyboardKey::KEY_TAB);
         let enter = self.pressed(rl, KeyboardKey::KEY_ENTER);
-        let clean = self.pressed(rl, KeyboardKey::KEY_F2);
-        let locations = self.pressed(rl, KeyboardKey::KEY_F3);
-        let dock = self.pressed(rl, KeyboardKey::KEY_F4);
-        if clean {
-            return Some(UiAction::ToggleClean);
-        }
-        if locations {
-            return Some(UiAction::ToggleLocations);
-        }
-        if dock {
-            return Some(UiAction::ToggleDock);
-        }
         let navigation = mode != Mode::TypingText && !picker_open;
         let backwards = rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT)
             || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);

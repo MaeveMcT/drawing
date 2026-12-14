@@ -345,6 +345,35 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_switch_waits_for_the_active_stroke_to_commit() {
+        use crate::commands::{CommandQueue, PressCommand};
+
+        let mut canvas = Canvas::default();
+        let mut state = State::default();
+        let mut commands = CommandQueue::default();
+        let mut brush = Brush {
+            brush_type: BrushType::Drawing,
+            brush_size: 10.0,
+        };
+        pointer(&mut canvas, &mut state, rvec2(10, 20), true);
+        assert!(commands
+            .ready([PressCommand::UseTextTool], canvas.pointer_down(), false)
+            .is_empty());
+        assert!(canvas.stroke().is_some());
+
+        pointer(&mut canvas, &mut state, rvec2(20, 30), false);
+        for command in commands.ready([], canvas.pointer_down(), false) {
+            assert!(command.apply(&mut state, &mut brush).is_none());
+        }
+        assert!(canvas.stroke().is_none());
+        assert_eq!(state.mode, Mode::UsingTool(Tool::Text));
+        assert_eq!(state.things.len(), 1);
+        assert!(commands.ready([], false, false).is_empty());
+        state.undo();
+        assert!(state.things.is_empty());
+    }
+
+    #[test]
     fn typed_and_pasted_text_commit_together_with_current_style() {
         let mut canvas = Canvas::default();
         let mut state = State {

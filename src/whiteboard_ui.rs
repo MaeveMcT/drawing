@@ -8,8 +8,9 @@ use raylib::{
 };
 
 use crate::{
+    commands::{HoldCommand, PressCommand},
     gui::{surface, BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK},
-    input::PressCommand,
+    input::{hold_labels, press_label},
     state::{Brush, BrushType, Mode, State, Tool},
 };
 const LAYER: Color = Color::new(244, 244, 244, 255);
@@ -35,7 +36,10 @@ pub(crate) enum UiAction {
     ResetZoom,
 }
 
-use PressCommand::*;
+use PressCommand::{
+    ChangeBrushType, Load, PickBackgroundColor, RecordLocation, Redo, Save, SaveAs,
+    ToggleKeymapWindow, Undo, UseColorPicker, UseSelectionPicker, UseTextTool,
+};
 use UiAction::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +49,28 @@ enum Target {
     Details,
     CloseLocations,
     CloseHelp,
+}
+
+impl Target {
+    fn shortcut(self) -> String {
+        match self {
+            Self::Action(Command(command)) => press_label(command),
+            Self::Action(ToggleDock) => press_label(PressCommand::ToggleDock),
+            Self::Action(ToggleLocations) | Self::CloseLocations => {
+                press_label(PressCommand::ToggleLocations)
+            }
+            Self::Action(ToggleClean) => press_label(PressCommand::ToggleClean),
+            Self::CloseHelp => press_label(ToggleKeymapWindow),
+            Self::Details => {
+                hold_labels(|cmd| matches!(cmd, HoldCommand::ChangeToolSize(_)), " / ")
+            }
+            Self::Action(Zoom(delta)) => hold_labels(
+                |cmd| matches!(cmd, HoldCommand::CameraZoom(step) if step.signum() as f32 == delta.signum()),
+                " / ",
+            ),
+            _ => String::new(),
+        }
+    }
 }
 
 impl From<UiAction> for Target {
@@ -310,31 +336,26 @@ impl WhiteboardUi {
             let tools = [
                 (
                     ChangeBrushType(BrushType::Drawing),
-                    "Draw  Q",
+                    "Draw",
                     ICON_PENCIL,
                     tool == Some(Tool::Brush) && brush.brush_type == BrushType::Drawing,
                 ),
                 (
                     ChangeBrushType(BrushType::Deleting),
-                    "Erase  E",
+                    "Erase",
                     ICON_RUBBER,
                     tool == Some(Tool::Brush) && brush.brush_type == BrushType::Deleting,
                 ),
-                (
-                    UseTextTool,
-                    "Text  T",
-                    ICON_TEXT_T,
-                    tool == Some(Tool::Text),
-                ),
+                (UseTextTool, "Text", ICON_TEXT_T, tool == Some(Tool::Text)),
                 (
                     UseSelectionPicker,
-                    "Select  G",
+                    "Select",
                     ICON_CURSOR_CLASSIC,
                     matches!(tool, Some(Tool::Selection | Tool::Move)),
                 ),
                 (
                     UseColorPicker,
-                    "Eyedropper  C",
+                    "Eyedropper",
                     ICON_COLOR_PICKER,
                     tool == Some(Tool::ColorPicker),
                 ),
@@ -356,10 +377,9 @@ impl WhiteboardUi {
                 false,
             );
             layout.dividers.push(rrect(263.0, 28.0, 1.0, 24.0));
-            for (i, (command, name, icon)) in
-                [(Undo, "Undo  Z", ICON_UNDO), (Redo, "Redo  R", ICON_REDO)]
-                    .into_iter()
-                    .enumerate()
+            for (i, (command, name, icon)) in [(Undo, "Undo", ICON_UNDO), (Redo, "Redo", ICON_REDO)]
+                .into_iter()
+                .enumerate()
             {
                 layout.add(
                     area(268.0 + i as f32 * HIT, 20.0),
@@ -381,7 +401,7 @@ impl WhiteboardUi {
                 layout.add(
                     rrect(396.0, 20.0, 64.0, HIT),
                     Target::Details,
-                    "Tool details and size  [ / ]",
+                    "Tool details and size",
                     Face::Size,
                     self.details,
                 );
@@ -445,26 +465,21 @@ impl WhiteboardUi {
             (
                 ToggleDock,
                 if self.dock {
-                    "Hide tools  F4"
+                    "Hide tools"
                 } else {
-                    "Show tools  F4"
+                    "Show tools"
                 },
                 ICON_TOOLS,
                 self.dock,
             ),
-            (
-                ToggleLocations,
-                "Locations  F3",
-                ICON_TARGET,
-                self.locations,
-            ),
+            (ToggleLocations, "Locations", ICON_TARGET, self.locations),
             (
                 Command(ToggleKeymapWindow),
-                "Keyboard shortcuts  /",
+                "Keyboard shortcuts",
                 ICON_HELP,
                 self.help,
             ),
-            (ToggleClean, "Clean mode  F2", ICON_BOX_CORNERS_SMALL, false),
+            (ToggleClean, "Clean mode", ICON_BOX_CORNERS_SMALL, false),
         ]
         .into_iter()
         .enumerate()
@@ -485,7 +500,7 @@ impl WhiteboardUi {
             layout.add(
                 area(tail + 4.0, y),
                 Zoom(-1.0),
-                "Zoom out  L",
+                "Zoom out",
                 Face::Icon(ICON_ZOOM_SMALL),
                 false,
             );
@@ -499,7 +514,7 @@ impl WhiteboardUi {
             layout.add(
                 area(tail + 100.0, y),
                 Zoom(1.0),
-                "Zoom in  K",
+                "Zoom in",
                 Face::Icon(ICON_ZOOM_BIG),
                 false,
             );
@@ -537,14 +552,14 @@ impl WhiteboardUi {
             layout.add(
                 area(end - 80.0, bounds.y),
                 Command(RecordLocation),
-                "Save current location  U",
+                "Save current location",
                 Face::Icon(ICON_FILE_ADD),
                 false,
             );
             layout.add(
                 area(end - 40.0, bounds.y),
                 Target::CloseLocations,
-                "Close Locations  F3",
+                "Close Locations",
                 Face::Icon(ICON_CROSS_SMALL),
                 false,
             );
@@ -573,7 +588,7 @@ impl WhiteboardUi {
             layout.add(
                 area(right - HIT, bounds.y),
                 Target::CloseHelp,
-                "Close shortcuts  /",
+                "Close shortcuts",
                 Face::Icon(ICON_CROSS_SMALL),
                 false,
             );
@@ -745,15 +760,16 @@ impl WhiteboardUi {
         }
         if let Some(bounds) = layout.help {
             panel_heading(drawing, font, bounds, "Shortcuts");
-            for (index, &(name, keys)) in SHORTCUTS.iter().enumerate() {
+            for (index, &(name, shortcut)) in SHORTCUTS.iter().enumerate() {
+                let keys = shortcut();
                 let x = bounds.x + 12.0;
                 let y = bounds.y
                     + HEADER
                     + 5.0
                     + index as f32 * help_line_height(layout.height, bounds.y);
-                let key_x = bounds.x + bounds.width - 12.0 - font.measure_text(keys, 12.0, 0.0).x;
+                let key_x = bounds.x + bounds.width - 12.0 - font.measure_text(&keys, 12.0, 0.0).x;
                 text(drawing, font, name, x, y, 12.0, INK);
-                text(drawing, font, keys, key_x, y, 12.0, MUTED);
+                text(drawing, font, &keys, key_x, y, 12.0, MUTED);
             }
         }
         if let Some(b) = layout.details {
@@ -913,7 +929,13 @@ impl WhiteboardUi {
             tooltip.filter(|c| !c.label.is_empty() && !matches!(c.face, Face::Label))
         {
             let b = control.bounds;
-            let width = font.measure_text(control.label, 12.0, 0.0).x.ceil() + 16.0;
+            let shortcut = control.target.shortcut();
+            let label = if shortcut.is_empty() {
+                std::borrow::Cow::Borrowed(control.label)
+            } else {
+                std::borrow::Cow::Owned(format!("{}  {shortcut}", control.label))
+            };
+            let width = font.measure_text(&label, 12.0, 0.0).x.ceil() + 16.0;
             let x =
                 (b.x + (b.width - width) / 2.0).clamp(4.0, (layout.width - width - 4.0).max(4.0));
             let y = if b.y + b.height + 32.0 > layout.height {
@@ -922,33 +944,57 @@ impl WhiteboardUi {
                 b.y + b.height + 4.0
             };
             drawing.draw_rectangle_rec(rrect(x, y, width, 28.0), INK);
-            text(
-                drawing,
-                font,
-                control.label,
-                x + 8.0,
-                y + 7.0,
-                12.0,
-                SURFACE,
-            );
+            text(drawing, font, &label, x + 8.0, y + 7.0, 12.0, SURFACE);
         }
     }
 }
 
-const SHORTCUTS: &[(&str, &str)] = &[
-    ("Clean mode", "F2"),
-    ("Locations / save", "F3 / U"),
-    ("Tool dock", "F4"),
-    ("Shortcuts", "/"),
-    ("Move focus", "Tab / Shift+Tab"),
-    ("Activate focus", "Enter"),
-    ("Clear focus", "Esc"),
-    ("Draw / erase / text", "Q / E / T"),
-    ("Select / eyedropper", "G / C"),
-    ("Undo / redo", "Z / R"),
-    ("Pan / zoom", "WASD / K, L"),
-    ("Brush / text size", "[ / ]"),
+type ShortcutRow = (&'static str, fn() -> String);
+const SHORTCUTS: &[ShortcutRow] = &[
+    ("Clean mode", || press_label(PressCommand::ToggleClean)),
+    ("Locations / save", || {
+        press_group(&[PressCommand::ToggleLocations, RecordLocation])
+    }),
+    ("Tool dock", || press_label(PressCommand::ToggleDock)),
+    ("Shortcuts", || press_label(ToggleKeymapWindow)),
+    ("Move focus", || "Tab / Shift+Tab".into()),
+    ("Activate focus", || "Enter".into()),
+    ("Clear focus", || "Esc".into()),
+    ("Draw / erase / text", || {
+        press_group(&[
+            ChangeBrushType(BrushType::Drawing),
+            ChangeBrushType(BrushType::Deleting),
+            UseTextTool,
+        ])
+    }),
+    ("Select / eyedropper", || {
+        press_group(&[UseSelectionPicker, UseColorPicker])
+    }),
+    ("Undo / redo", || press_group(&[Undo, Redo])),
+    ("Pan / zoom", || {
+        format!(
+            "{} / {}",
+            hold_labels(
+                |cmd| matches!(
+                    cmd,
+                    HoldCommand::PanCameraHorizontal(_) | HoldCommand::PanCameraVertical(_)
+                ),
+                ""
+            ),
+            hold_labels(|cmd| matches!(cmd, HoldCommand::CameraZoom(_)), ", ")
+        )
+    }),
+    ("Brush / text size", || Target::Details.shortcut()),
 ];
+
+fn press_group(commands: &[PressCommand]) -> String {
+    commands
+        .iter()
+        .copied()
+        .map(press_label)
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
 
 fn help_line_height(height: f32, panel_y: f32) -> f32 {
     ((height - PADDING - panel_y - HEADER - 8.0) / SHORTCUTS.len() as f32)

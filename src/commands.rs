@@ -1,0 +1,148 @@
+use crate::state::{Brush, BrushType, Mode, State, Tool};
+
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+pub(crate) enum PressCommand {
+    Undo,
+    Redo,
+    UseTextTool,
+    ToggleDebugging,
+    Save,
+    SaveAs,
+    Load,
+    ChangeBrushType(BrushType),
+    PickBackgroundColor,
+    ToggleKeymapWindow,
+    UseColorPicker,
+    ToggleRecording,
+    LoadAndPlayRecordedInputs,
+    UseSelectionPicker,
+    RecordLocation,
+    Paste,
+    ToggleClean,
+    ToggleLocations,
+    ToggleDock,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum HoldCommand {
+    CameraZoom(i32),
+    PanCameraHorizontal(i32),
+    PanCameraVertical(i32),
+    ChangeToolSize(i32),
+    SpawnBrushStrokes,
+}
+
+pub(crate) enum Effect {
+    ToggleDebugging,
+    Save { choose_path: bool },
+    Open,
+    ToggleKeymapWindow,
+    ToggleRecording,
+    PlayRecording,
+    Paste,
+    ToggleClean,
+    ToggleLocations,
+    ToggleDock,
+}
+
+impl PressCommand {
+    fn view_only(self) -> bool {
+        use PressCommand::*;
+        matches!(
+            self,
+            ToggleClean | ToggleLocations | ToggleDock | ToggleKeymapWindow | ToggleDebugging
+        )
+    }
+
+    pub(crate) fn apply(self, state: &mut State, brush: &mut Brush) -> Option<Effect> {
+        use PressCommand::*;
+        match self {
+            Undo => state.undo(),
+            Redo => state.redo(),
+            ChangeBrushType(kind) => {
+                brush.brush_type = kind;
+                state.mode = Mode::UsingTool(Tool::Brush);
+            }
+            UseTextTool => state.mode = Mode::UsingTool(Tool::Text),
+            PickBackgroundColor => state.mode = Mode::PickingBackgroundColor,
+            UseColorPicker => state.mode = Mode::UsingTool(Tool::ColorPicker),
+            UseSelectionPicker => state.mode = Mode::UsingTool(Tool::Selection),
+            RecordLocation => state.locations.push(state.camera.target),
+            Save | SaveAs => {
+                return Some(Effect::Save {
+                    choose_path: self == SaveAs,
+                })
+            }
+            Load => return Some(Effect::Open),
+            ToggleDebugging => return Some(Effect::ToggleDebugging),
+            ToggleKeymapWindow => return Some(Effect::ToggleKeymapWindow),
+            ToggleRecording => return Some(Effect::ToggleRecording),
+            LoadAndPlayRecordedInputs => return Some(Effect::PlayRecording),
+            Paste => return Some(Effect::Paste),
+            ToggleClean => return Some(Effect::ToggleClean),
+            ToggleLocations => return Some(Effect::ToggleLocations),
+            ToggleDock => return Some(Effect::ToggleDock),
+        }
+        None
+    }
+}
+
+/// A canvas gesture commits under the tool that started it. Commands that can
+/// change the drawing or tool wait for release; view controls stay responsive.
+#[derive(Default)]
+pub(crate) struct CommandQueue {
+    pending: Vec<PressCommand>,
+}
+
+impl CommandQueue {
+    pub(crate) fn ready(
+        &mut self,
+        commands: impl IntoIterator<Item = PressCommand>,
+        canvas_down: bool,
+        typing: bool,
+    ) -> Vec<PressCommand> {
+        let mut ready = Vec::new();
+        if !canvas_down {
+            ready = std::mem::take(&mut self.pending);
+        }
+        for command in commands {
+            if canvas_down && !command.view_only() && !(typing && command == PressCommand::Paste) {
+                if !typing {
+                    self.pending.push(command);
+                }
+            } else {
+                ready.push(command);
+            }
+        }
+        if typing {
+            ready.retain(|command| command.view_only() || *command == PressCommand::Paste);
+        }
+        ready
+    }
+}
+
+impl HoldCommand {
+    /// Returns true when the desktop adapter needs to generate benchmark strokes.
+    pub(crate) fn apply(self, state: &mut State, brush: &mut Brush, elapsed: f32) -> bool {
+        match self {
+            Self::CameraZoom(delta) => state.camera.zoom += delta as f32 / 100.0,
+            Self::PanCameraHorizontal(rate) => state.camera.target.x += rate as f32 * elapsed,
+            Self::PanCameraVertical(rate) => state.camera.target.y += rate as f32 * elapsed,
+            Self::ChangeToolSize(rate) => match state.mode {
+                Mode::UsingTool(Tool::Brush) => brush.brush_size += rate as f32 * elapsed,
+                Mode::UsingTool(Tool::Text) => {
+                    let amount = (rate.unsigned_abs() as f32 * elapsed) as u32;
+                    let amount = amount.max(1);
+                    if rate > 0 {
+                        state.text_size.0 = state.text_size.0.saturating_add(amount);
+                    } else {
+                        state.text_size.0 = state.text_size.0.saturating_sub(amount).max(1);
+                    }
+                }
+                _ => {}
+            },
+            Self::SpawnBrushStrokes => return true,
+        }
+        false
+    }
+}
