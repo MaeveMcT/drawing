@@ -57,7 +57,8 @@ Two types of key inputs:
 #### Press keys
 | Key | Action |
 |-----|--------|
-| KEY_M | ToggleDebugging |
+| M | Performance and document statistics |
+| Shift+M | Viewport bounds and center axes |
 | KEY_S + Left Control | Save |
 | KEY_S + Left Control + Left Alt | Save As |
 | KEY_O + Left Control | Load |
@@ -86,7 +87,7 @@ Two types of key inputs:
 | KEY_RIGHT_BRACKET | ChangeBrushSize larger in brush mode |
 | KEY_LEFT_BRACKET | ChangeTextSize smaller in text mode |
 | KEY_RIGHT_BRACKET | ChangeTextSize larger in text mode |
-| KEY_H | SpawnBrushStrokes |
+| H / Shift+H | Add benchmark strokes in view / offscreen (use a disposable drawing) |
 
 #### Mouse inputs
 | Input | Action |
@@ -111,9 +112,17 @@ cargo build --locked
 cargo run --locked
 ```
 
+### Debugging a live canvas
+
+- **M** toggles statistics independently of **Shift+M**, which outlines the visible objects' indexed bounds and draws center axes. Clean mode hides both. Both bindings are editable in **/**.
+- **View** shows visible vs. indexed objects. The inventory breaks the drawing down by type. **Textures** counts uploaded image textures. **Scene** shows whether the renderer drew directly, rebuilt its dense-scene texture or reused it.
+- The chart shows up to 90 simulation updates. **Work** and **Peak** are the mean and maximum elapsed milliseconds from frame processing through drawing commands, before the overlay, buffer swap, native event wait and frame cap. Red bars exceed the 16.7 ms budget. This is not GPU execution time. Paused replay redraws don't advance the chart.
+- Camera center and pointer coordinates are in world units, with more precision as you zoom in. **Screen** is the pointer in window pixels, useful for authoring scenarios.
+- **Use a disposable drawing for stress tests.** Holding **H** adds 50 undoable strokes per update inside the current viewport. **Shift+H** puts the same load two viewport widths to the right. These are real edits. For a reproducible comparison run `python3 -B tests/check_debug.py`; it compares normal and debugger traces and snapshots using `tests/debug_tools.steps`.
+
 ### Testing
 
-Prefer Rust unit tests for tool rules. For end-to-end cases, write `tests/NAME/NAME.steps` instead of hand-editing numeric events. `./run-test.sh` compiles these with Python 3 and uses the same player and golden snapshots as raw recordings. See `tests/text_edit/text_edit.steps`. Commands: `key Ctrl+V`, `click 500 350`, `move 600 300`, `wheel -5` (halve zoom), `drag 100 200 150 220 200 250` (one or more destinations), `type "Hello"`, `wait 3` (frames). Coordinates are screen pixels; `#` starts a comment. To debug, redirect `python3 tests/replay.py tests/text_edit/text_edit.steps` to a temporary `.rae`. Keep raw recordings for exact timing and unusual input.
+Prefer Rust unit tests for tool rules. For end-to-end cases, write `tests/NAME/NAME.steps` instead of hand-editing numeric events. `./run-test.sh` compiles these with Python 3 and uses the same player and golden snapshots as raw recordings. See `tests/text_edit/text_edit.steps`. Commands: `key Ctrl+V`, `hold K 15` (frames), `click 500 350`, `move 600 300`, `wheel -5` (halve zoom), `drag 100 200 150 220 200 250` (one or more destinations), `type "Hello"`, `wait 3` (frames). Coordinates are screen pixels; `#` starts a comment. To debug, redirect `python3 tests/replay.py tests/text_edit/text_edit.steps` to a temporary `.rae`. Keep raw recordings for exact timing and unusual input.
 
 Run all unit tests and the input replay regression test with:
 
@@ -138,6 +147,17 @@ To inspect a replay interactively, run it in debug mode:
 ```sh
 cargo run -- test --replay-path tests/draw_with_color_change/draw_with_color_change.rae --debug-replay
 ```
+
+The panel shows the last and next decoded events, held inputs, recorded pointer, and frame progress. **Stats** and **Bounds** can be toggled while paused or finished without advancing the replay. To run through a particular zero-based frame and pause after its update:
+
+```sh
+work=$(mktemp -d)
+python3 tests/replay.py tests/text_edit/text_edit.steps > "$work/edit.rae"
+cargo run --locked -- test --replay-path "$work/edit.rae" --debug-replay \
+  --pause-at-frame 9 --trace-path "$work/trace.jsonl"
+```
+
+`--trace-path` also works without `--debug-replay`. It requires a new file and writes one JSON line per simulated update, including empty input frames but excluding paused redraws and startup. Each row includes the frame, cumulative event count, newly consumed events, gesture and draft state, active tool, camera, pointer, history, selection count and renderer statistics. Timing is omitted so you can compare runs with `diff`. Event stepping can produce multiple updates with the same frame number. **Traces include typed characters**; check them before sharing.
 
 The drawing window remains responsive and provides buttons for stepping one recorded frame, one
 event, or one complete left-mouse stroke, and for continuing playback. The same controls are

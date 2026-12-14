@@ -56,6 +56,13 @@ for expected in tests/*/expected-state.json; do
         continue
     fi
 
+    if [ ! -s "$actual" ]; then
+        echo "FAIL - no snapshot produced: $test_name (replay may have closed early)"
+        tail -n 20 "$log"
+        record_failure "$test_name: missing snapshot"
+        continue
+    fi
+
     # diff writes the complete unified diff as the test runs.
     if diff -u "$expected" "$actual"; then
         echo "PASS - $test_name"

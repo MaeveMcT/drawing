@@ -46,9 +46,19 @@ pub struct TestSettings {
     pub quit_after_replay: bool,
 }
 
+#[derive(Default)]
+struct DebugTools {
+    monitor: Option<Monitor>,
+    bounds: bool,
+}
+impl DebugTools {
+    fn toggle_monitor(&mut self) {
+        self.monitor = self.monitor.is_none().then(Monitor::default);
+    }
+}
+
 pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
-    let mut monitor: Option<Monitor> = None;
-    let mut show_bounds = false;
+    let mut tools = DebugTools::default();
     let custom_keys = replay_path.is_none() && test_options.is_none();
     let mut commands = CommandQueue::default();
 
@@ -510,10 +520,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     color_picker_info = None;
                 }
                 match command.apply(&mut state, &mut brush) {
-                    Some(Effect::ToggleDebugging) => {
-                        monitor = monitor.is_none().then(Monitor::default)
-                    }
-                    Some(Effect::ToggleBounds) => show_bounds = !show_bounds,
+                    Some(Effect::ToggleDebugging) => tools.toggle_monitor(),
+                    Some(Effect::ToggleBounds) => tools.bounds = !tools.bounds,
                     Some(Effect::FitAll) => {
                         navigation.fit(
                             state.drawing.things().filter_map(|(_, thing)| {
@@ -760,7 +768,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     position: mouse_drawing_pos,
                     show_brush: (!over_ui || canvas.pointer_down()) && color_picker_info.is_none(),
                     show_text: !over_ui,
-                    show_bounds: show_bounds && !ui.is_clean(),
+                    show_bounds: tools.bounds && !ui.is_clean(),
                 },
             );
 
@@ -847,9 +855,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         .expect("Could not write replay trace");
                 }
             }
-            if let Some(hud) = monitor.as_mut().filter(|_| !ui.is_clean()) {
-                // Measure work before the buffer swap, native event wait and FPS cap.
-                hud.sample(start_time.elapsed().as_secs_f32() * 1000.);
+            if let Some(hud) = tools.monitor.as_mut().filter(|_| !ui.is_clean()) {
+                // Paused redraws shouldn't bury the spike that prompted a stop.
+                if did_simulate {
+                    hud.sample(start_time.elapsed().as_secs_f32() * 1000.);
+                }
                 let info = FrameInfo::capture(&state, &brush, mouse_drawing_pos, renderer.stats());
                 hud.draw(
                     &mut drawing,
@@ -871,6 +881,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     &state,
                     &automation_events,
                     live_mouse_pos,
+                    &mut tools,
                 );
                 drawing.gui_unlock();
             }
@@ -1227,6 +1238,7 @@ fn draw_replay_debugger(
     state: &State,
     events: &[AutomationEvent],
     mouse: Vector2,
+    tools: &mut DebugTools,
 ) {
     type ReplayControl = fn(&mut ReplayDebugger, (f32, f32));
     let panel = rrect(
@@ -1236,9 +1248,29 @@ fn draw_replay_debugger(
         116,
     );
     surface(drawing, panel);
+    let inspect = debugger.is_paused() || debugger.is_finished();
+    if inspect {
+        let right = panel.x + panel.width - 12.;
+        if drawing.gui_button(
+            rrect(right - 152., panel.y + 5., 70., 23.),
+            if tools.monitor.is_some() {
+                "- Stats"
+            } else {
+                "+ Stats"
+            },
+        ) {
+            tools.toggle_monitor();
+        }
+        if drawing.gui_button(
+            rrect(right - 76., panel.y + 5., 76., 23.),
+            if tools.bounds { "- Bounds" } else { "+ Bounds" },
+        ) {
+            tools.bounds = !tools.bounds;
+        }
+    }
     for (i, line) in debugger.status(state, events).into_iter().enumerate() {
-        let size =
-            14. * ((panel.width - 24.) / font.measure_text(&line, 14., 0.).x.max(1.)).min(1.);
+        let width = panel.width - 24. - if inspect && i == 0 { 160. } else { 0. };
+        let size = 14. * (width / font.measure_text(&line, 14., 0.).x.max(1.)).min(1.);
         drawing.draw_text_ex(
             font,
             &line,
