@@ -590,15 +590,18 @@ impl WhiteboardUi {
 
         if self.dock && self.details && has_details {
             let text_tool = state.using_text_tool_or_typing();
-            let b = rrect(
-                PADDING,
-                panel_y,
-                112.0,
-                if text_tool { 168.0 } else { 124.0 },
-            );
+            let b = rrect(PADDING, panel_y, 112.0, 168.0);
             layout.add_surface(SurfaceId::Details, b, b.width, HEADER);
             layout.details = Some(b);
-            if text_tool {
+            if !text_tool {
+                layout.add(
+                    rrect(b.x + 4., b.y + 124., 104., HIT),
+                    Command(PressCommand::CycleShape),
+                    "Shape: next",
+                    Face::Label,
+                    false,
+                );
+            } else {
                 layout.add(
                     rrect(b.x + 4.0, b.y + 124.0, 104.0, HIT),
                     CycleFont,
@@ -1043,7 +1046,16 @@ impl WhiteboardUi {
         }
         if let Some(b) = layout.details {
             let text_tool = state.using_text_tool_or_typing();
-            panel_heading(drawing, font, b, if text_tool { "Text" } else { "Brush" });
+            panel_heading(
+                drawing,
+                font,
+                b,
+                if text_tool {
+                    "Text"
+                } else {
+                    brush.brush_type.label()
+                },
+            );
             let color = if text_tool {
                 state.text_color.0
             } else {
@@ -1138,6 +1150,14 @@ impl WhiteboardUi {
                     let label = match control.face {
                         Face::Size if state.using_text_tool_or_typing() => {
                             format!("{} px", state.text_size.0)
+                        }
+                        Face::Size
+                            if !matches!(
+                                brush.brush_type,
+                                BrushType::Drawing | BrushType::Deleting
+                            ) =>
+                        {
+                            brush.brush_type.label().into()
                         }
                         Face::Size => format!("{:.0} px", brush.brush_size),
                         _ => format!("{:.0}%", state.camera.zoom * 100.0),

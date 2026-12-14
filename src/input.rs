@@ -23,6 +23,7 @@ const PRESS: &[(KeyboardKey, u8, PressCommand)] = {
         (KEY_R, 0, Redo),
         (KEY_E, 0, ChangeBrushType(BrushType::Deleting)),
         (KEY_Q, 0, ChangeBrushType(BrushType::Drawing)),
+        (KEY_F, 0, CycleShape),
         (KEY_T, 0, UseTextTool),
         (KEY_B, 0, PickBackgroundColor),
         (KEY_SLASH, 0, ToggleKeymapWindow),

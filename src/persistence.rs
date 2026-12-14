@@ -226,6 +226,7 @@ mod tests {
                 points: vec![Point { x: pos.x, y: pos.y }],
                 color: Color::RED,
                 brush_size: 12.0,
+                straight: false,
             }),
         }
     }

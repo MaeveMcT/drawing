@@ -17,6 +17,32 @@ pub(crate) struct Brush {
 pub(crate) enum BrushType {
     Drawing,
     Deleting,
+    Line,
+    Arrow,
+    Box,
+    Oval,
+}
+
+impl BrushType {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Drawing | Self::Deleting => Self::Line,
+            Self::Line => Self::Arrow,
+            Self::Arrow => Self::Box,
+            Self::Box => Self::Oval,
+            Self::Oval => Self::Drawing,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Drawing => "Freehand",
+            Self::Deleting => "Erase",
+            Self::Line => "Line",
+            Self::Arrow => "Arrow",
+            Self::Box => "Box",
+            Self::Oval => "Oval",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]

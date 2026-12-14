@@ -14,12 +14,7 @@ use raylib::texture::{Image, Texture2D};
 use raylib::{RaylibHandle, RaylibThread};
 
 fn draw_stroke(drawing: &mut RaylibMode2D<RaylibDrawHandle>, stroke: &Stroke, brush_size: f32) {
-    if stroke.points.is_empty() {
-        return;
-    }
-
-    let points: &Vec<Vector2> = &stroke.points.iter().map(|p| rvec2(p.x, p.y)).collect();
-    drawing.draw_spline_basis(points, brush_size, stroke.color);
+    draw_stroke_at_offset(drawing, stroke, brush_size, Vector2::zero());
 }
 
 fn draw_stroke_at_offset(
@@ -32,6 +27,15 @@ fn draw_stroke_at_offset(
         return;
     }
 
+    if stroke.straight {
+        for pair in stroke.points.windows(2) {
+            let a = rvec2(pair[0].x, pair[0].y) + offset;
+            let b = rvec2(pair[1].x, pair[1].y) + offset;
+            drawing.draw_line_ex(a, b, brush_size, stroke.color);
+            drawing.draw_circle_v(a, brush_size / 2., stroke.color);
+        }
+        return;
+    }
     let points: Vec<Vector2> = stroke
         .points
         .iter()

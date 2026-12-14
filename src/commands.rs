@@ -10,6 +10,7 @@ pub(crate) enum PressCommand {
     SaveAs,
     Load,
     ChangeBrushType(BrushType),
+    CycleShape,
     PickBackgroundColor,
     ToggleKeymapWindow,
     UseColorPicker,
@@ -69,6 +70,10 @@ impl PressCommand {
         match self {
             Undo => state.drawing.undo(),
             Redo => state.drawing.redo(),
+            CycleShape => {
+                brush.brush_type = brush.brush_type.next();
+                state.mode = Mode::UsingTool(Tool::Brush);
+            }
             ChangeBrushType(kind) => {
                 brush.brush_type = kind;
                 state.mode = Mode::UsingTool(Tool::Brush);

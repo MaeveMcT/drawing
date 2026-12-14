@@ -42,6 +42,8 @@ struct SnapshotStroke<'a> {
     points: &'a [Point],
     color: Color,
     brush_size: f32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    straight: bool,
 }
 
 impl<'a> From<&'a Stroke> for SnapshotStroke<'a> {
@@ -50,6 +52,7 @@ impl<'a> From<&'a Stroke> for SnapshotStroke<'a> {
             points: &stroke.points,
             color: stroke.color,
             brush_size: stroke.brush_size,
+            straight: stroke.straight,
         }
     }
 }

@@ -12,6 +12,7 @@ use crate::state::{Brush, BrushType, Mode, State, Tool};
 pub(crate) struct Canvas {
     pointer_down: bool,
     stroke: Option<Stroke>,
+    shape_start: Option<Vector2>,
     text: Option<TextDraft>,
     last_text_hit: Option<ThingKey>,
     moving: Option<(Vector2, Vector2)>,
@@ -98,6 +99,45 @@ struct Resize {
     changes: Vec<ResizeChange>,
 }
 
+fn shape(stroke: &mut Stroke, kind: BrushType, start: Vector2, end: Vector2) {
+    stroke.straight = true;
+    stroke.points.clear();
+    let mut push = |p: Vector2| stroke.points.push(Point { x: p.x, y: p.y });
+    let delta = end - start;
+    match kind {
+        BrushType::Box => {
+            for p in [
+                start,
+                rvec2(end.x, start.y),
+                end,
+                rvec2(start.x, end.y),
+                start,
+            ] {
+                push(p);
+            }
+        }
+        BrushType::Oval => {
+            let center = (start + end) * 0.5;
+            for i in 0..=64 {
+                let (s, c) = (std::f32::consts::TAU * i as f32 / 64.).sin_cos();
+                push(center + rvec2(delta.x * c, delta.y * s) * 0.5);
+            }
+        }
+        _ => {
+            push(start);
+            push(end);
+            if kind == BrushType::Arrow && delta.length() > 0. {
+                let head = delta.normalized()
+                    * (stroke.brush_size * 3.).max(16.).min(delta.length() * 0.5);
+                let side = rvec2(-head.y, head.x) * 0.55;
+                push(end - head + side);
+                push(end);
+                push(end - head - side);
+            }
+        }
+    }
+}
+
 impl Canvas {
     pub(crate) fn update_pointer(
         &mut self,
@@ -127,14 +167,25 @@ impl Canvas {
                         let stroke = self.stroke.get_or_insert_with(|| {
                             Stroke::new(state.foreground_color.0, brush.brush_size)
                         });
-                        stroke.points.push(Point {
-                            x: position.x,
-                            y: position.y,
-                        });
+                        if brush.brush_type == BrushType::Drawing {
+                            stroke.points.push(Point {
+                                x: position.x,
+                                y: position.y,
+                            });
+                        } else {
+                            let origin = *self.shape_start.get_or_insert(position);
+                            shape(stroke, brush.brush_type, origin, position);
+                        }
                     }
                 }
                 if released {
-                    if let Some(stroke) = self.stroke.take() {
+                    if let Some(mut stroke) = self.stroke.take() {
+                        if let Some(origin) = self.shape_start.take() {
+                            if origin == position {
+                                return;
+                            }
+                            shape(&mut stroke, brush.brush_type, origin, position);
+                        }
                         state.drawing.add_thing_with_undo(Thing {
                             kind: Renderable::Stroke(stroke),
                         });
@@ -510,6 +561,23 @@ mod tests {
             Duration::from_millis(100),
             measure_text,
         );
+    }
+
+    #[test]
+    fn box_is_one_erasable_outline_even_when_dragged_backwards() {
+        let mut stroke = Stroke::new(Color::BLACK, 4.);
+        shape(&mut stroke, BrushType::Box, rvec2(100, 100), rvec2(0, 0));
+        let mut state = State::default();
+        let key = state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Stroke(stroke),
+        });
+        assert_eq!(state.drawing.strokes_within_point(rvec2(50, 0), 2.), [key]);
+        assert!(state
+            .drawing
+            .strokes_within_point(rvec2(50, 50), 2.)
+            .is_empty());
+        state.drawing.undo();
+        assert!(state.drawing.thing(key).is_none());
     }
 
     #[test]

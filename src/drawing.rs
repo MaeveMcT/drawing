@@ -299,6 +299,18 @@ impl Drawing {
                 let Renderable::Stroke(stroke) = &thing.kind else {
                     return None;
                 };
+                if stroke.straight {
+                    return stroke
+                        .points
+                        .windows(2)
+                        .any(|pair| {
+                            let a = Vector2::new(pair[0].x, pair[0].y);
+                            let v = Vector2::new(pair[1].x, pair[1].y) - a;
+                            let t = ((point - a).dot(v) / v.dot(v).max(f32::EPSILON)).clamp(0., 1.);
+                            point.distance_to(a + v * t) <= (stroke.brush_size + brush_size) * 0.5
+                        })
+                        .then_some(key);
+                }
                 stroke
                     .points
                     .iter()

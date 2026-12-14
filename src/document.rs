@@ -50,8 +50,8 @@ pub(crate) struct Stroke {
     pub points: Vec<Point>,
     pub color: Color,
     pub brush_size: f32,
-    // TODO(reece): Could store the brush used in the stroke so we know the parameters of each
-    // stroke
+    #[serde(default)]
+    pub straight: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -182,6 +182,7 @@ impl Stroke {
         let default_num_of_points = 30;
         Stroke {
             points: Vec::with_capacity(default_num_of_points),
+            straight: false,
             color,
             brush_size,
         }
