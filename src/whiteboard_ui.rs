@@ -1,8 +1,7 @@
 use raylib::{
+    camera::Camera2D,
     color::Color,
-    consts::GuiIconName::{self, *},
-    drawing::{RaylibDraw, RaylibDrawHandle},
-    ffi,
+    drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2DExt},
     math::{rrect, rvec2, Rectangle, Vector2},
     text::RaylibFont,
 };
@@ -10,12 +9,13 @@ use raylib::{
 use crate::{
     commands::{HoldCommand, PressCommand},
     gui::{surface, BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK},
+    icons::Icon,
     input::{hold_labels, press_label},
     state::{Brush, BrushType, Mode, State, Tool},
 };
 const LAYER: Color = Color::new(244, 244, 244, 255);
 const HOVER: Color = Color::new(232, 232, 232, 255);
-const DISABLED: Color = Color::new(141, 141, 141, 255);
+const DISABLED: Color = Color::new(111, 111, 111, 255);
 const SELECTED: Color = Color::new(237, 245, 255, 255);
 const RED: Color = Color::new(218, 30, 40, 255);
 const PADDING: f32 = 16.0;
@@ -81,7 +81,8 @@ impl From<UiAction> for Target {
 
 #[derive(Clone, Copy)]
 enum Face {
-    Icon(GuiIconName),
+    Icon(Icon),
+    Scale,
     Ellipsis,
     Swatch,
     Size,
@@ -138,6 +139,7 @@ struct Surface {
 pub(crate) struct Layout {
     width: f32,
     height: f32,
+    scale: f32,
     surfaces: Vec<Surface>,
     controls: Vec<Control>,
     dividers: Vec<Rectangle>,
@@ -150,6 +152,14 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn contains(&self, mouse: Vector2) -> bool {
+        self.contains_local(self.local(mouse))
+    }
+
+    fn local(&self, mouse: Vector2) -> Vector2 {
+        mouse / self.scale
+    }
+
+    fn contains_local(&self, mouse: Vector2) -> bool {
         self.surfaces
             .iter()
             .any(|surface| hit(surface.bounds, mouse))
@@ -283,6 +293,7 @@ pub(crate) struct WhiteboardUi {
     focus: Option<Target>,
     gesture: Option<Gesture>,
     positions: Vec<(SurfaceId, Vector2)>,
+    scale_step: usize,
 }
 
 impl Default for WhiteboardUi {
@@ -298,6 +309,7 @@ impl Default for WhiteboardUi {
             focus: None,
             gesture: None,
             positions: Vec::new(),
+            scale_step: 0,
         }
     }
 }
@@ -402,6 +414,29 @@ impl WhiteboardUi {
         }
     }
 
+    pub(crate) fn cycle_scale(&mut self) {
+        self.scale_step = (self.scale_step + 1) % 3;
+        if matches!(
+            self.gesture,
+            Some(Gesture::Drag { .. } | Gesture::Overlay(Some(_)))
+        ) {
+            self.gesture = Some(Gesture::Overlay(None));
+        }
+    }
+
+    fn preferred_scale(&self) -> f32 {
+        [1.0, 1.25, 1.5][self.scale_step]
+    }
+
+    pub(crate) fn scale(&self, width: i32, height: i32) -> f32 {
+        // Maintain the existing minimum logical layout at small window sizes.
+        // Larger chrome automatically returns as soon as there is room again.
+        self.preferred_scale()
+            .min(width as f32 / 480.0)
+            .min(height as f32 / 360.0)
+            .max(1.0)
+    }
+
     pub(crate) fn is_clean(&self) -> bool {
         self.clean
     }
@@ -420,7 +455,8 @@ impl WhiteboardUi {
     }
 
     pub(crate) fn scroll(&mut self, layout: &Layout, mouse: Vector2, delta: f32) -> bool {
-        if !layout.contains(mouse) {
+        let mouse = layout.local(mouse);
+        if !layout.contains_local(mouse) {
             return false;
         }
         if let Some(panel) = layout.locations.filter(|p| hit(p.bounds, mouse)) {
@@ -433,10 +469,12 @@ impl WhiteboardUi {
     }
 
     pub(crate) fn layout(&self, width: i32, height: i32, state: &State, brush: &Brush) -> Layout {
-        let (width, height) = (width as f32, height as f32);
+        let scale = self.scale(width, height);
+        let (width, height) = (width as f32 / scale, height as f32 / scale);
         let mut layout = Layout {
             width,
             height,
+            scale,
             surfaces: Vec::new(),
             controls: Vec::new(),
             dividers: Vec::new(),
@@ -477,26 +515,26 @@ impl WhiteboardUi {
                 (
                     ChangeBrushType(BrushType::Drawing),
                     "Draw",
-                    ICON_PENCIL,
+                    Icon::Pencil,
                     tool == Some(Tool::Brush) && brush.brush_type == BrushType::Drawing,
                 ),
                 (
                     ChangeBrushType(BrushType::Deleting),
                     "Erase",
-                    ICON_RUBBER,
+                    Icon::Eraser,
                     tool == Some(Tool::Brush) && brush.brush_type == BrushType::Deleting,
                 ),
-                (UseTextTool, "Text", ICON_TEXT_T, tool == Some(Tool::Text)),
+                (UseTextTool, "Text", Icon::Text, tool == Some(Tool::Text)),
                 (
                     UseSelectionPicker,
                     "Select",
-                    ICON_CURSOR_CLASSIC,
+                    Icon::Cursor,
                     matches!(tool, Some(Tool::Selection | Tool::Move)),
                 ),
                 (
                     UseColorPicker,
                     "Eyedropper",
-                    ICON_COLOR_PICKER,
+                    Icon::Eyedropper,
                     tool == Some(Tool::ColorPicker),
                 ),
             ];
@@ -517,9 +555,10 @@ impl WhiteboardUi {
                 false,
             );
             layout.dividers.push(rrect(263.0, 36.0, 1.0, 24.0));
-            for (i, (command, name, icon)) in [(Undo, "Undo", ICON_UNDO), (Redo, "Redo", ICON_REDO)]
-                .into_iter()
-                .enumerate()
+            for (i, (command, name, icon)) in
+                [(Undo, "Undo", Icon::Undo), (Redo, "Redo", Icon::Redo)]
+                    .into_iter()
+                    .enumerate()
             {
                 layout.add(
                     area(268.0 + i as f32 * HIT, 28.0),
@@ -573,7 +612,7 @@ impl WhiteboardUi {
                 PADDING,
                 panel_y,
                 if compact { 112.0 } else { 184.0 },
-                ROW * 4.0 + 20.0,
+                ROW * 5.0 + 20.0,
             );
             layout.add_surface(SurfaceId::Menu, menu, menu.width, 12.0);
             for (i, (command, label)) in [
@@ -581,6 +620,7 @@ impl WhiteboardUi {
                 (SaveAs, "Save as..."),
                 (Load, "Open..."),
                 (PickBackgroundColor, "Background..."),
+                (PressCommand::CycleUiScale, "Interface size"),
             ]
             .into_iter()
             .enumerate()
@@ -594,7 +634,11 @@ impl WhiteboardUi {
                     ),
                     Command(command),
                     label,
-                    Face::Label,
+                    if command == PressCommand::CycleUiScale {
+                        Face::Scale
+                    } else {
+                        Face::Label
+                    },
                     false,
                 );
             }
@@ -614,17 +658,17 @@ impl WhiteboardUi {
                 } else {
                     "Show tools"
                 },
-                ICON_TOOLS,
+                Icon::Tools,
                 self.dock,
             ),
-            (ToggleLocations, "Locations", ICON_TARGET, self.locations),
+            (ToggleLocations, "Locations", Icon::Target, self.locations),
             (
                 Command(ToggleKeymapWindow),
                 "Keyboard shortcuts",
-                ICON_HELP,
+                Icon::Help,
                 self.help,
             ),
-            (ToggleClean, "Clean mode", ICON_BOX_CORNERS_SMALL, false),
+            (ToggleClean, "Clean mode", Icon::Clean, false),
         ]
         .into_iter()
         .enumerate()
@@ -651,7 +695,7 @@ impl WhiteboardUi {
                 area(tail + 4.0, y),
                 Zoom(-1.0),
                 "Zoom out",
-                Face::Icon(ICON_ZOOM_SMALL),
+                Face::Icon(Icon::ZoomOut),
                 false,
             );
             layout.add(
@@ -665,7 +709,7 @@ impl WhiteboardUi {
                 area(tail + 100.0, y),
                 Zoom(1.0),
                 "Zoom in",
-                Face::Icon(ICON_ZOOM_BIG),
+                Face::Icon(Icon::ZoomIn),
                 false,
             );
             tail += 152.0;
@@ -703,14 +747,14 @@ impl WhiteboardUi {
                 area(end - 80.0, bounds.y),
                 Command(RecordLocation),
                 "Save current location",
-                Face::Icon(ICON_FILE_ADD),
+                Face::Icon(Icon::AddLocation),
                 false,
             );
             layout.add(
                 area(end - 40.0, bounds.y),
                 Target::CloseLocations,
                 "Close Locations",
-                Face::Icon(ICON_CROSS_SMALL),
+                Face::Icon(Icon::Close),
                 false,
             );
             for index in first..(first + rows).min(count) {
@@ -739,7 +783,7 @@ impl WhiteboardUi {
                 area(right - HIT, bounds.y),
                 Target::CloseHelp,
                 "Close shortcuts",
-                Face::Icon(ICON_CROSS_SMALL),
+                Face::Icon(Icon::Close),
                 false,
             );
         }
@@ -752,7 +796,9 @@ impl WhiteboardUi {
     fn is_menu_item(target: Target) -> bool {
         matches!(
             target,
-            Target::Action(Command(Save | SaveAs | Load | PickBackgroundColor))
+            Target::Action(Command(
+                Save | SaveAs | Load | PickBackgroundColor | PressCommand::CycleUiScale
+            ))
         )
     }
 
@@ -771,7 +817,7 @@ impl WhiteboardUi {
             Target::CloseLocations => Some(ToggleLocations),
             Target::CloseHelp => Some(Command(ToggleKeymapWindow)),
             Target::Action(action) => {
-                if Self::is_menu_item(target) {
+                if Self::is_menu_item(target) && action != Command(PressCommand::CycleUiScale) {
                     self.menu = false;
                     if self.focus == Some(target) {
                         self.focus = Some(Target::More);
@@ -836,6 +882,7 @@ impl WhiteboardUi {
         down: bool,
         blocked: bool,
     ) -> PointerFrame {
+        let mouse = layout.local(mouse);
         let hovered = layout.control_at(mouse).filter(|control| control.enabled);
         if down && self.gesture.is_none() {
             self.focus = None;
@@ -863,7 +910,7 @@ impl WhiteboardUi {
                     surface: grip.id,
                     grab_offset: mouse - rvec2(grip.bounds.x, grip.bounds.y),
                 }
-            } else if layout.contains(mouse) {
+            } else if layout.contains_local(mouse) {
                 Gesture::Overlay(target)
             } else {
                 Gesture::Canvas
@@ -900,6 +947,27 @@ impl WhiteboardUi {
         brush: &Brush,
         mouse: Vector2,
     ) {
+        let mouse = layout.local(mouse);
+        if layout.scale == 1.0 {
+            self.draw_controls(drawing, font, layout, state, brush, mouse);
+        } else {
+            let mut drawing = drawing.begin_mode2D(Camera2D {
+                zoom: layout.scale,
+                ..Camera2D::default()
+            });
+            self.draw_controls(&mut drawing, font, layout, state, brush, mouse);
+        }
+    }
+
+    fn draw_controls(
+        &self,
+        drawing: &mut impl RaylibDraw,
+        font: &impl RaylibFont,
+        layout: &Layout,
+        state: &State,
+        brush: &Brush,
+        mouse: Vector2,
+    ) {
         for panel in &layout.surfaces {
             surface(drawing, panel.bounds);
             let hot = hit(panel.grip, mouse)
@@ -924,7 +992,7 @@ impl WhiteboardUi {
                     "No locations yet",
                     b.x + 12.0,
                     b.y + HEADER + 11.0,
-                    12.0,
+                    14.0,
                     MUTED,
                 );
             }
@@ -943,13 +1011,15 @@ impl WhiteboardUi {
             for (index, &(name, shortcut)) in SHORTCUTS.iter().enumerate() {
                 let keys = shortcut();
                 let x = bounds.x + 12.0;
-                let y = bounds.y
-                    + HEADER
-                    + 5.0
-                    + index as f32 * ((bounds.height - HEADER - 8.0) / SHORTCUTS.len() as f32);
-                let key_x = bounds.x + bounds.width - 12.0 - font.measure_text(&keys, 12.0, 0.0).x;
-                text(drawing, font, name, x, y, 12.0, INK);
-                text(drawing, font, &keys, key_x, y, 12.0, MUTED);
+                let row = (bounds.height - HEADER - 8.0) / SHORTCUTS.len() as f32;
+                let size = row.min(15.0);
+                let combined_width =
+                    font.measure_text(name, size, 0.0).x + font.measure_text(&keys, size, 0.0).x;
+                let size = size * ((bounds.width - 30.0) / combined_width.max(1.0)).min(1.0);
+                let y = bounds.y + HEADER + 4.0 + index as f32 * row + (row - size) / 2.0;
+                let key_x = bounds.x + bounds.width - 12.0 - font.measure_text(&keys, size, 0.0).x;
+                text(drawing, font, name, x, y, size, INK);
+                text(drawing, font, &keys, key_x, y, size, MUTED);
             }
         }
         if let Some(b) = layout.details {
@@ -965,13 +1035,13 @@ impl WhiteboardUi {
             let swatch = rrect(b.x + 12.0, y + 1.0, 12.0, 12.0);
             drawing.draw_rectangle_rec(swatch, color);
             drawing.draw_rectangle_lines_ex(swatch, 1.0, MUTED);
-            text(drawing, font, &hex, b.x + 30.0, y, 12.0, INK);
+            text(drawing, font, &hex, b.x + 30.0, y, 14.0, INK);
             let metadata = if text_tool {
                 "Raylib default"
             } else {
                 "Brush size (px)"
             };
-            text(drawing, font, metadata, b.x + 12.0, y + 17.0, 12.0, MUTED);
+            text(drawing, font, metadata, b.x + 12.0, y + 17.0, 13.0, MUTED);
         }
         if let Some(bounds) = layout.recording {
             drawing.draw_circle(bounds.x as i32 + 13, bounds.y as i32 + 24, 3.5, RED);
@@ -1010,7 +1080,7 @@ impl WhiteboardUi {
                 drawing.draw_rectangle_rec(inset, LAYER);
             }
             if focused {
-                drawing.draw_rectangle_lines_ex(inset, 2.0, BLUE);
+                drawing.draw_rectangle_lines_ex(inset, 3.0, BLUE);
             }
             let color = if !control.enabled {
                 DISABLED
@@ -1022,9 +1092,7 @@ impl WhiteboardUi {
             let cx = bounds.x + bounds.width / 2.0;
             let cy = bounds.y + bounds.height / 2.0;
             match control.face {
-                Face::Icon(icon) => unsafe {
-                    ffi::GuiDrawIcon(icon as i32, cx as i32 - 8, cy as i32 - 8, 1, color.into());
-                },
+                Face::Icon(icon) => icon.draw(drawing, rvec2(cx, cy), color),
                 Face::Ellipsis => {
                     for offset in [-5, 0, 5] {
                         drawing.draw_circle(cx as i32 + offset, cy as i32, 1.5, color);
@@ -1043,7 +1111,7 @@ impl WhiteboardUi {
                         } else {
                             state.foreground_color.0
                         };
-                    let well = rrect(cx - 8.0, cy - 8.0, 16.0, 16.0);
+                    let well = rrect(cx - 10.0, cy - 10.0, 20.0, 20.0);
                     drawing.draw_rectangle_rec(well, swatch);
                     drawing.draw_rectangle_lines_ex(well, 1.0, MUTED);
                 }
@@ -1055,16 +1123,20 @@ impl WhiteboardUi {
                         Face::Size => format!("{:.0} px", brush.brush_size),
                         _ => format!("{:.0}%", state.camera.zoom * 100.0),
                     };
-                    let x = cx - font.measure_text(&label, 13.0, 0.0).x / 2.0;
-                    text(drawing, font, &label, x, cy - 7.0, 13.0, color);
+                    let x = cx - font.measure_text(&label, 15.0, 0.0).x / 2.0;
+                    text(drawing, font, &label, x, cy - 8.0, 15.0, color);
+                }
+                Face::Scale => {
+                    let label = format!("UI size {:.0}%", self.preferred_scale() * 100.0);
+                    text(drawing, font, &label, bounds.x + 8.0, cy - 7.0, 14.0, color);
                 }
                 Face::Label => text(
                     drawing,
                     font,
                     control.label,
                     bounds.x + 8.0,
-                    cy - 7.0,
-                    13.0,
+                    cy - 8.0,
+                    15.0,
                     color,
                 ),
                 Face::Location(index) => {
@@ -1083,28 +1155,28 @@ impl WhiteboardUi {
                         format!("Location {:02}", index + 1)
                     };
                     let right = bounds.x + bounds.width - 8.0;
-                    text(drawing, font, &label, bounds.x + 8.0, cy - 7.0, 13.0, color);
+                    text(drawing, font, &label, bounds.x + 8.0, cy - 8.0, 15.0, color);
                     text(
                         drawing,
                         font,
                         &coords,
-                        right - font.measure_text(&coords, 12.0, 0.0).x,
-                        cy - 6.0,
-                        12.0,
+                        right - font.measure_text(&coords, 14.0, 0.0).x,
+                        cy - 7.0,
+                        14.0,
                         MUTED,
                     );
                 }
             }
         }
-        let tooltip = hovered.or_else(|| {
-            if state.mode == Mode::UsingTool(Tool::ColorPicker) {
-                return None;
-            }
+        let focused = if state.mode == Mode::UsingTool(Tool::ColorPicker) {
+            None
+        } else {
             layout
                 .controls
                 .iter()
                 .find(|c| c.enabled && self.focus == Some(c.target))
-        });
+        };
+        let tooltip = focused.or(hovered);
         if let Some(control) =
             tooltip.filter(|c| !c.label.is_empty() && !matches!(c.face, Face::Label))
         {
@@ -1115,16 +1187,16 @@ impl WhiteboardUi {
             } else {
                 std::borrow::Cow::Owned(format!("{}  {shortcut}", control.label))
             };
-            let width = font.measure_text(&label, 12.0, 0.0).x.ceil() + 16.0;
+            let width = font.measure_text(&label, 15.0, 0.0).x.ceil() + 16.0;
             let x =
                 (b.x + (b.width - width) / 2.0).clamp(4.0, (layout.width - width - 4.0).max(4.0));
-            let y = if b.y + b.height + 32.0 > layout.height {
-                b.y - 32.0
+            let y = if b.y + b.height + 36.0 > layout.height {
+                b.y - 36.0
             } else {
                 b.y + b.height + 4.0
             };
-            drawing.draw_rectangle_rec(rrect(x, y, width, 28.0), INK);
-            text(drawing, font, &label, x + 8.0, y + 7.0, 12.0, SURFACE);
+            drawing.draw_rectangle_rec(rrect(x, y, width, 32.0), INK);
+            text(drawing, font, &label, x + 8.0, y + 8.0, 15.0, SURFACE);
         }
     }
 }
@@ -1138,8 +1210,10 @@ const SHORTCUTS: &[ShortcutRow] = &[
     ("Tool dock", || press_label(PressCommand::ToggleDock)),
     ("Shortcuts", || press_label(ToggleKeymapWindow)),
     ("Move focus", || "Tab / Shift+Tab".into()),
-    ("Activate focus", || "Enter".into()),
-    ("Clear focus", || "Esc".into()),
+    ("Activate / clear", || "Enter / Esc".into()),
+    ("UI size / reset", || {
+        press_group(&[PressCommand::CycleUiScale, PressCommand::ResetChrome])
+    }),
     ("Draw / erase / text", || {
         press_group(&[
             ChangeBrushType(BrushType::Drawing),
@@ -1190,7 +1264,7 @@ fn hit(bounds: Rectangle, mouse: Vector2) -> bool {
 }
 
 fn text(
-    drawing: &mut RaylibDrawHandle,
+    drawing: &mut impl RaylibDraw,
     font: &impl RaylibFont,
     value: &str,
     x: f32,
@@ -1202,7 +1276,7 @@ fn text(
 }
 
 fn panel_heading(
-    drawing: &mut RaylibDrawHandle,
+    drawing: &mut impl RaylibDraw,
     font: &impl RaylibFont,
     bounds: Rectangle,
     label: &str,
@@ -1213,7 +1287,7 @@ fn panel_heading(
         label,
         bounds.x + 12.0,
         bounds.y + 12.0,
-        14.0,
+        16.0,
         INK,
     );
     drawing.draw_rectangle_rec(
@@ -1295,6 +1369,41 @@ mod tests {
         let small = ui.layout(480, 360, &State::default(), &brush());
         let b = small.surface(SurfaceId::Dock).unwrap().bounds;
         assert!(b.x + b.width <= 480.0 - PADDING && b.y + b.height <= 360.0 - PADDING);
+    }
+
+    #[test]
+    fn larger_chrome_keeps_hit_targets_in_sync_with_what_is_drawn() {
+        let mut ui = WhiteboardUi::default();
+        ui.cycle_scale();
+        ui.cycle_scale();
+        ui.toggle_locations();
+        ui.toggle_help();
+        let mut state = State::default();
+        state.drawing.locations.push(rvec2(100, 200));
+        let layout = ui.layout(1280, 720, &state, &brush());
+        assert_eq!(layout.scale, 1.5);
+        let row = layout
+            .controls
+            .iter()
+            .find(|c| c.target == JumpLocation(0).into())
+            .unwrap();
+        let press = rvec2(row.bounds.x + 12.0, row.bounds.y + 12.0) * layout.scale;
+        assert!(layout.contains(press));
+        assert!(!ui.pointer(&layout, press, true, false).canvas_down);
+        assert_eq!(
+            ui.pointer(&layout, press, false, false).action,
+            Some(JumpLocation(0))
+        );
+        let compact = ui.layout(480, 360, &state, &brush());
+        assert_eq!(compact.scale, 1.0);
+        assert!(
+            compact
+                .surfaces
+                .iter()
+                .all(|s| s.bounds.x + s.bounds.width <= 480.0
+                    && s.bounds.y + s.bounds.height <= 360.0)
+        );
+        assert_eq!(ui.scale(1280, 720), 1.5);
     }
 
     #[test]

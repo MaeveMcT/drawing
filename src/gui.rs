@@ -1,6 +1,6 @@
 use raylib::{
     color::Color,
-    consts::{GuiControl, GuiControlProperty, GuiDefaultProperty},
+    consts::{GuiColorPickerProperty, GuiControl, GuiControlProperty, GuiDefaultProperty},
     drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2D},
     math::{rrect, rvec2, Rectangle, Vector2},
     rgui::RaylibDrawGui,
@@ -14,7 +14,7 @@ use crate::{document::Renderable, state::State};
 pub(crate) const SURFACE: Color = Color::WHITE;
 pub(crate) const TEXT: Color = Color::new(22, 22, 22, 255);
 pub(crate) const SECONDARY: Color = Color::new(82, 82, 82, 255);
-pub(crate) const BORDER: Color = Color::new(198, 198, 198, 255);
+pub(crate) const BORDER: Color = Color::new(141, 141, 141, 255);
 pub(crate) const FOCUS: Color = Color::new(15, 98, 254, 255);
 
 pub(crate) fn style_widgets(rl: &mut RaylibHandle, font: &Font) {
@@ -52,6 +52,21 @@ pub(crate) fn draw_color_picker(
     label: &str,
     color: Color,
 ) -> Color {
+    use GuiColorPickerProperty::*;
+    let s = picker.scale;
+    for (property, value) in [
+        (COLOR_SELECTOR_SIZE, 8.0),
+        (HUEBAR_WIDTH, 16.0),
+        (HUEBAR_PADDING, 8.0),
+        (HUEBAR_SELECTOR_HEIGHT, 8.0),
+        (HUEBAR_SELECTOR_OVERFLOW, 2.0),
+    ] {
+        drawing.gui_set_style(
+            GuiControl::COLORPICKER,
+            property,
+            (value * s).round() as i32,
+        );
+    }
     let frame = picker.frame();
     surface(drawing, frame);
     let grip_ink = if picker.grab.is_some() {
@@ -61,30 +76,38 @@ pub(crate) fn draw_color_picker(
     };
     for offset in [-5.0, 0.0, 5.0] {
         drawing.draw_circle(
-            (frame.x + frame.width / 2.0 + offset) as i32,
-            (frame.y + 6.0) as i32,
-            1.2,
+            (frame.x + frame.width / 2.0 + offset * s) as i32,
+            (frame.y + 6.0 * s) as i32,
+            1.2 * s,
             grip_ink,
         );
     }
     drawing.draw_text_ex(
         font,
         label,
-        rvec2(frame.x + 12.0, frame.y + 11.0),
-        14.0,
+        rvec2(frame.x + 12.0 * s, frame.y + 11.0 * s),
+        16.0 * s,
         0.0,
         TEXT,
     );
-    drawing.draw_rectangle_rec(
-        rrect(frame.x + frame.width - 26.0, frame.y + 10.0, 14, 14),
-        color,
+    let swatch = rrect(
+        frame.x + frame.width - 29.0 * s,
+        frame.y + 10.0 * s,
+        17.0 * s,
+        17.0 * s,
     );
-    drawing.draw_rectangle_lines_ex(
-        rrect(frame.x + frame.width - 26.0, frame.y + 10.0, 14, 14),
-        1.0,
-        BORDER,
+    drawing.draw_rectangle_rec(swatch, color);
+    drawing.draw_rectangle_lines_ex(swatch, 1.0, BORDER);
+    let color = drawing.gui_color_picker(picker.bounds, "", color);
+    drawing.draw_text_ex(
+        font,
+        &format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b),
+        rvec2(frame.x + 12.0 * s, frame.y + 143.0 * s),
+        14.0 * s,
+        0.0,
+        TEXT,
     );
-    drawing.gui_color_picker(picker.bounds, "", color)
+    color
 }
 
 pub fn debug_draw_info(
@@ -188,6 +211,7 @@ pub fn draw_color_dropper_icon(
 pub(crate) struct GuiColorPickerInfo {
     pub bounds: Rectangle,
     grab: Option<Vector2>,
+    scale: f32,
 }
 
 impl GuiColorPickerInfo {
@@ -195,8 +219,9 @@ impl GuiColorPickerInfo {
         let mut picker = Self {
             bounds: rrect(position.x - 50.0, position.y - 50.0, 100.0, 100.0),
             grab: None,
+            scale: 1.0,
         };
-        picker.fit(width, height);
+        picker.fit(width, height, 1.0);
         picker
     }
 
@@ -204,7 +229,10 @@ impl GuiColorPickerInfo {
     /// palette doesn't change color as the pointer crosses it while dragging.
     pub(crate) fn drag_header(&mut self, mouse: Vector2, pressed: bool, down: bool) -> bool {
         let frame = self.frame();
-        if pressed && rrect(frame.x, frame.y, frame.width, 32.0).check_collision_point_rec(mouse) {
+        if pressed
+            && rrect(frame.x, frame.y, frame.width, 32.0 * self.scale)
+                .check_collision_point_rec(mouse)
+        {
             self.grab = Some(mouse - rvec2(self.bounds.x, self.bounds.y));
         }
         let Some(offset) = self.grab else {
@@ -218,7 +246,17 @@ impl GuiColorPickerInfo {
         true
     }
 
-    pub(crate) fn fit(&mut self, width: i32, height: i32) {
+    pub(crate) fn fit(&mut self, width: i32, height: i32, scale: f32) {
+        let frame = self.frame();
+        if self.scale != scale && self.grab.is_none() {
+            self.bounds = rrect(
+                frame.x + 12.0 * scale,
+                frame.y + 36.0 * scale,
+                100.0 * scale,
+                100.0 * scale,
+            );
+            self.scale = scale;
+        }
         let frame = self.frame();
         self.bounds.x += frame
             .x
@@ -231,6 +269,12 @@ impl GuiColorPickerInfo {
     }
 
     pub(crate) fn frame(&self) -> Rectangle {
-        rrect(self.bounds.x - 12.0, self.bounds.y - 36.0, 156.0, 148.0)
+        let s = self.scale;
+        rrect(
+            self.bounds.x - 12.0 * s,
+            self.bounds.y - 36.0 * s,
+            156.0 * s,
+            168.0 * s,
+        )
     }
 }

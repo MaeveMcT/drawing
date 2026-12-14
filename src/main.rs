@@ -10,6 +10,7 @@ mod commands;
 mod document;
 mod drawing;
 mod gui;
+mod icons;
 mod input;
 mod persistence;
 mod render;

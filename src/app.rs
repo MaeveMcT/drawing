@@ -53,6 +53,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let (mut rl, rl_thread) = raylib::init()
         .size(screen_width, screen_height)
         .resizable()
+        .msaa_4x()
         .title("Draw app")
         .build();
     rl.set_window_min_size(480, 360);
@@ -62,10 +63,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             &rl_thread,
             ".ttf",
             include_bytes!("../assets/ibm-plex-sans-regular.ttf"),
-            28,
+            48,
             None,
         )
         .expect("Could not load IBM Plex Sans");
+    ui_font
+        .texture()
+        .set_texture_filter(&rl_thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
     style_widgets(&mut rl, &ui_font);
 
     let mut replay_debugger = test_options
@@ -290,7 +294,28 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
 
             let mut keys = shortcuts.resolve(|key| rl.is_key_down(key));
             let typing = state.mode == Mode::TypingText;
-            let text_key = overlay_keys.text_input(&rl);
+            let mut text_key = overlay_keys.text_input(&rl);
+            let picker_color = if state.mode == Mode::PickingBackgroundColor {
+                Some(&mut state.drawing.background_color.0)
+            } else if color_picker_info.is_some() {
+                Some(if typing || state.mode == Mode::UsingTool(Tool::Text) {
+                    &mut state.text_color.0
+                } else {
+                    &mut state.foreground_color.0
+                })
+            } else {
+                None
+            };
+            if let Some(color) = picker_color {
+                let shift = rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT)
+                    || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+                if text_key
+                    .as_ref()
+                    .is_some_and(|input| adjust_picker_color(color, input, shift))
+                {
+                    text_key = None;
+                }
+            }
             let alt = rl.is_key_down(KeyboardKey::KEY_LEFT_ALT)
                 || rl.is_key_down(KeyboardKey::KEY_RIGHT_ALT);
             if alt && !typing && !picker_is_open && !canvas_left_down {
@@ -434,6 +459,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     }
                     Some(Effect::ToggleDock) => ui.toggle_dock(),
                     Some(Effect::ResetChrome) => ui.reset_positions(),
+                    Some(Effect::CycleUiScale) => ui.cycle_scale(),
                     Some(Effect::ToggleLocations) => ui.toggle_locations(),
                     Some(Effect::ToggleClean) => {
                         ui.toggle_clean();
@@ -526,7 +552,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 if picker_owned && picker.drag_header(state.mouse_pos, left_pressed, left_down) {
                     picker_owned = false;
                 }
-                picker.fit(screen_width, screen_height);
+                picker.fit(
+                    screen_width,
+                    screen_height,
+                    ui.scale(screen_width, screen_height),
+                );
             }
 
             clamp_brush_size(&mut brush);
@@ -669,6 +699,27 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             return;
         }
     }
+}
+
+fn adjust_picker_color(color: &mut Color, input: &TextInput, shift: bool) -> bool {
+    let mut hsv = color.color_to_hsv();
+    match input {
+        TextInput::Left => hsv.x -= 5.0,
+        TextInput::Right => hsv.x += 5.0,
+        TextInput::Up if shift => hsv.y += 0.05,
+        TextInput::Down if shift => hsv.y -= 0.05,
+        TextInput::Up => hsv.z += 0.05,
+        TextInput::Down => hsv.z -= 0.05,
+        _ => return false,
+    }
+    let alpha = color.a;
+    *color = Color::color_from_hsv(
+        hsv.x.rem_euclid(360.0),
+        hsv.y.clamp(0.0, 1.0),
+        hsv.z.clamp(0.0, 1.0),
+    );
+    color.a = alpha;
+    true
 }
 
 fn save_drawing(state: &mut State, choose_path: bool) {

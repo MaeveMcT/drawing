@@ -13,6 +13,8 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 
 - **F2** hides or restores the interface without moving the canvas. **F3** toggles scrollable Locations, **F4** toggles the tool dock, and **/** opens shortcut help.
 - Drag a floating toolbar or panel by its dotted grip. With a control focused, **Alt/Option+Arrow** moves its panel; **F10** restores the default positions.
+- **F9** or **… → UI size** cycles the interface through 100%, 125%, and 150% without zooming the canvas. A small window can limit the scale; make it larger to use the full setting.
+- In the color picker, **←/→** changes hue, **↑/↓** changes brightness, and **Shift+↑/↓** changes saturation. The current hex color appears below the palette.
 - **Tab** and **Shift+Tab** move focus between controls. **Enter** activates the focused control; during text entry it still finishes typing. **Esc** dismisses the color popover or clears control focus before it can close the window.
 - The interface uses IBM Plex Sans under the [SIL Open Font License](assets/ibm-plex-license.txt). Canvas text still uses the Raylib default font.
 
@@ -87,7 +89,7 @@ Two types of key inputs:
 | Ctrl + Mouse wheel | Change text size in text or typing mode|
 
 ### Text Tool
-Select the Text tool (**T**). Click empty space to create text, or click an existing text object to edit it in place. A click selects the topmost text; **Alt/Option-click** cycles through text objects that overlap at that point. Use **←/→**, **Home/End**, **Backspace/Delete**, or **Ctrl/Cmd+A** to edit the draft. The dock’s swatch and size controls still apply while typing. **Enter** commits one undoable edit; **Esc** cancels. Committing an empty edit removes the object.
+Select the Text tool (**T**). Click empty space to create text, or click an existing text object to edit it in place. A click selects the topmost text; **Alt/Option-click** cycles through text objects that overlap at that point. Use the **arrow keys**, **Home/End**, **Backspace/Delete**, or **Ctrl/Cmd+A** to edit the draft. The dock’s swatch and size controls still apply while typing. **Enter** commits one undoable edit; **Esc** cancels. Committing an empty edit removes the object.
 
 ### Build and run
 
