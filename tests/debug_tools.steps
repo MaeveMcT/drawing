@@ -1,6 +1,7 @@
 # Exercise the overlays and compare dense vs. culled scenes at deep zoom.
 key M
 key Shift+M
+key F5 # Recorded debugger keystrokes must not pause the live replay.
 move 640 360
 wheel 40
 hold H 3

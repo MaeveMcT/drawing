@@ -258,6 +258,32 @@ mod tests {
     }
 
     #[test]
+    fn text_face_and_default_face_round_trip_independently() {
+        use crate::document::{Text, Typeface};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fonts.draw");
+        let mut state = State {
+            font: Typeface::PlexMono,
+            ..State::default()
+        };
+        let key = state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Text(Text {
+                content: "Serif label".into(),
+                position: Some(rvec2(10, 20)),
+                size: TextSize(48),
+                color: TextColor::default(),
+                font: Typeface::PlexSerif,
+                scale: 1.,
+            }),
+        });
+        save(&state, &path).unwrap();
+        let opened = load(&path).unwrap();
+        assert_eq!(opened.font, Typeface::PlexMono);
+        assert_eq!(opened.drawing.thing(key), state.drawing.thing(key));
+    }
+
+    #[test]
     fn group_add_and_remove_remain_atomic_after_load() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("group.draw");

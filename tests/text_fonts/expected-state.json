@@ -1,0 +1,73 @@
+{
+  "things": [
+    {
+      "Text": {
+        "content": "Serif",
+        "position": {
+          "x": -170.0,
+          "y": -60.0
+        },
+        "size": 54,
+        "color": {
+          "r": 0,
+          "g": 0,
+          "b": 0,
+          "a": 255
+        },
+        "font": "PlexSerif"
+      }
+    },
+    {
+      "Text": {
+        "content": "Mono",
+        "position": {
+          "x": -10.0,
+          "y": 20.0
+        },
+        "size": 52,
+        "color": {
+          "r": 0,
+          "g": 0,
+          "b": 0,
+          "a": 255
+        },
+        "font": "PlexMono"
+      }
+    }
+  ],
+  "undo_depth": 2,
+  "redo_depth": 0,
+  "graveyard_size": 0,
+  "camera": {
+    "offset": {
+      "x": 640.0,
+      "y": 360.0
+    },
+    "target": {
+      "x": 0.0,
+      "y": 0.0
+    },
+    "rotation": 0.0,
+    "zoom": 1.0
+  },
+  "background_color": {
+    "r": 255,
+    "g": 255,
+    "b": 255,
+    "a": 255
+  },
+  "foreground_color": {
+    "r": 0,
+    "g": 0,
+    "b": 0,
+    "a": 255
+  },
+  "text_size": 52,
+  "text_color": {
+    "r": 0,
+    "g": 0,
+    "b": 0,
+    "a": 255
+  },
+  "locations": []
+}

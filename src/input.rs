@@ -1,5 +1,6 @@
 use crate::{
     commands::{HoldCommand, PressCommand},
+    replay::ReplayCommand,
     state::BrushType,
 };
 use raylib::{
@@ -17,6 +18,7 @@ const SHIFT: u8 = 8;
 enum Action {
     Press(PressCommand),
     Hold(HoldCommand),
+    Replay(ReplayCommand),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Chord(KeyboardKey, u8);
@@ -186,6 +188,38 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
         Chord(KEY_H, SHIFT),
         Hold(SpawnBrushStrokes(crate::commands::StressArea::Offscreen)),
     ),
+    (
+        "Quit",
+        Chord(
+            KEY_Q,
+            if cfg!(target_os = "macos") {
+                SUPER
+            } else {
+                CTRL
+            },
+        ),
+        Press(Quit),
+    ),
+    (
+        "Replay pause/continue",
+        Chord(KEY_F5, 0),
+        Replay(ReplayCommand::ToggleContinue),
+    ),
+    (
+        "Replay step frame",
+        Chord(KEY_F6, 0),
+        Replay(ReplayCommand::StepFrame),
+    ),
+    (
+        "Replay step event",
+        Chord(KEY_F7, 0),
+        Replay(ReplayCommand::StepEvent),
+    ),
+    (
+        "Replay step stroke",
+        Chord(KEY_F8, 0),
+        Replay(ReplayCommand::StepStroke),
+    ),
 ];
 pub const COUNT: usize = DEFAULTS.len();
 type Config = HashMap<String, (i32, u8)>;
@@ -217,7 +251,7 @@ pub(crate) struct ShortcutFrame {
 
 fn primary(code: i32) -> Option<KeyboardKey> {
     match code {
-        39..=96 | 259 | 261 | 290..=293 | 298..=301 => key_from_i32(code),
+        39..=96 | 259 | 261 | 290..=301 => key_from_i32(code),
         _ => None,
     }
 }
@@ -307,6 +341,27 @@ impl Shortcuts {
     }
     pub fn hold_labels(&self, filter: impl Fn(HoldCommand) -> bool) -> String {
         self.labels(|a| matches!(a,Hold(cmd) if filter(cmd)))
+    }
+
+    pub fn replay_label(&self, cmd: ReplayCommand) -> String {
+        self.labels(|action| action == Replay(cmd))
+    }
+
+    pub fn replay_command(
+        &self,
+        pressed: impl Fn(KeyboardKey) -> bool,
+        down: impl Fn(KeyboardKey) -> bool,
+    ) -> Option<ReplayCommand> {
+        let held = modifiers(&down);
+        DEFAULTS
+            .iter()
+            .zip(&self.bindings)
+            .find_map(|((_, _, action), &Chord(key, required))| match action {
+                Replay(command) if key != KEY_NULL && held == required && pressed(key) => {
+                    Some(*command)
+                }
+                _ => None,
+            })
     }
 
     pub fn capture_key(&mut self, key: KeyboardKey, down: impl Fn(KeyboardKey) -> bool) {
@@ -404,6 +459,30 @@ mod tests {
         keys.resolve(|_| false);
         assert_eq!(keys.resolve(|k| k == KEY_V).pressed, [ToggleRecording]);
     }
+    #[test]
+    fn replay_commands_are_configurable_and_are_not_editor_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Some(dir.path().join("keys.json"));
+        let mut keys = Shortcuts::from_path(path.clone());
+        keys.capture = DEFAULTS
+            .iter()
+            .position(|row| row.2 == Replay(ReplayCommand::StepFrame));
+        keys.capture_key(KEY_F5, |_| false);
+        assert_eq!(keys.message.as_deref(), Some("Used: Replay pause/continue"));
+        keys.capture_key(KEY_J, |k| k == KEY_LEFT_CONTROL);
+        let mut keys = Shortcuts::from_path(path);
+        assert_eq!(keys.replay_label(ReplayCommand::StepFrame), "Ctrl+J");
+        assert_eq!(
+            keys.replay_command(|key| key == KEY_J, |key| key == KEY_LEFT_CONTROL),
+            Some(ReplayCommand::StepFrame)
+        );
+        assert_eq!(keys.replay_command(|key| key == KEY_F6, |_| false), None);
+        assert!(keys
+            .resolve(|key| [KEY_J, KEY_LEFT_CONTROL].contains(&key))
+            .pressed
+            .is_empty());
+    }
+
     #[test]
     fn group_and_ungroup_bindings_can_be_changed_and_reloaded() {
         let dir = tempfile::tempdir().unwrap();

@@ -9,14 +9,14 @@ https://github.com/RMcTn/drawing/assets/18317099/b1c4285c-d16c-4665-9e13-d72e929
 
 ## Whiteboard controls
 
-The native Raylib canvas fills the window. The floating tool dock shows the active tool, current color and size; click the swatch to pick a color, or the size to open details and adjust it. Text details show the current canvas font. The `…` menu holds file and background options.
+The native Raylib canvas fills the window. The floating tool dock shows the active tool, current color and size; click the swatch to pick a color, or the size to open details and adjust it. In Text mode, the dock has a font dropdown and a separate size readout. The `…` menu holds file and background options.
 
 - **F2** hides or restores the interface without moving the canvas. **F3** toggles scrollable Locations, **F4** toggles the tool dock, and **/** opens shortcut help.
 - Drag a floating toolbar or panel by its dotted grip. With a control focused, **Alt/Option+Arrow** moves its panel; **F10** restores the default positions.
 - **F9** or **… → UI size** cycles the interface through 100%, 125%, and 150% without zooming the canvas. A small window can limit the scale; make it larger to use the full setting.
 - In the color picker, **←/→** changes hue, **↑/↓** changes brightness, and **Shift+↑/↓** changes saturation. The current hex color appears below the palette.
 - **Tab** and **Shift+Tab** move focus between controls. **Enter** activates the focused control; during text entry it still finishes typing. **Esc** dismisses the color popover or clears control focus before it can close the window.
-- **T** selects Text. Click the dock’s size readout and then **Font** to switch between Pixel (Raylib default) and IBM Plex Sans, including while editing. Each label saves its own face. IBM Plex Sans is bundled under the [SIL Open Font License](assets/ibm-plex-license.txt).
+- **T** selects Text. Use the dock’s font dropdown to choose Pixel (Raylib default), IBM Plex Sans, IBM Plex Serif, or IBM Plex Mono. Scroll to change text size, including while editing a label; **Ctrl+scroll** zooms in Text mode. Each label saves its own font. The bundled IBM Plex fonts are covered by the [SIL Open Font License](assets/ibm-plex-license.txt); Serif and Mono come from [IBM Plex v6.4.0](https://github.com/IBM/plex/tree/v6.4.0).
 - **F** cycles line → arrow → box → oval → freehand. Or open brush details and click the next shape. Drag from start to end; an outline is one object, including for moves, erasing and undo. **Q** returns to freehand.
 - Drop PNG or JPEG files onto the canvas, or paste clipboard images or text with **Ctrl+V** or **Cmd+V**. Images are embedded, so the drawing does not depend on the original files.
 - **N** or **… → Next area** bookmarks the current center and moves to empty space beyond the rightmost drawing or bookmark. **U** marks a location without moving. Open **F3** to jump back. Wheel zoom keeps the point under the cursor fixed.
@@ -34,7 +34,7 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 
 **File**, **Edit**, and **View** appear in the macOS menu bar and the Windows window menu. The dock’s **…** button opens the same menus in the canvas window on all platforms, including Linux.
 
-Click **?** or press **/**, scroll to an action, click its row and press the new combination, e.g. **Ctrl+Shift+D**. Use letters, digits, punctuation, F1–F4 or F9–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. F5–F8 are reserved for the replay debugger. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Settings are stored in `~/.draw-app-keys.json`, not the drawing. Command-line replays start with defaults and never overwrite personal shortcuts.
+Click **?** or press **/**, scroll to an action, click its row and press the new combination, e.g. **Ctrl+Shift+D**. Use letters, digits, punctuation, or F1–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. Grouping, debug overlays, and the replay debugger’s pause and step controls are configurable here too. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Settings are stored in `~/.draw-app-keys.json`, not the drawing. Command-line replays simulate with defaults and never overwrite personal shortcuts. The interactive replay debugger uses your saved bindings for its live controls only.
 
 ## Limitations
 #### Selection Tool
@@ -43,7 +43,7 @@ Click **?** or press **/**, scroll to an action, click its row and press the new
 
 ### Exploring the canvas
 
-- Wheel zoom follows the pointer. Five wheel steps double or halve the view; fractional trackpad deltas work too. **K / L** and the dock’s **+ / −** zoom around the center. Click the zoom readout to return to **100%** without moving the center.
+- Outside Text mode, wheel zoom follows the pointer. Five wheel steps double or halve the view; fractional trackpad deltas work too. **K / L** and the dock’s **+ / −** zoom around the center. Click the zoom readout to return to **100%** without moving the center.
 - **0** or **… → Fit all content** frames the drawing. On an empty canvas it returns to the origin at 100%. **U** and **Next area** remember both the center and zoom, so **F3** can take you back to a detail.
 - New strokes, labels and images start at their usual screen size wherever you place them. Zoom into a box, draw a smaller diagram inside it, then zoom out to see both scales. Existing objects keep their world dimensions, including when you edit a label.
 - The range is **1/4096× to 4096×**, not literally infinite. Navigation uses double precision, but Raylib and saved geometry still use single precision. At high magnification far from the origin, nearby points may round to the same coordinate.
@@ -105,9 +105,8 @@ Two types of key inputs:
 | Right click | Brush tool Color palette |
 | Right click | Text tool Color palette |
 | Middle click | Pan |
-| Mouse wheel | Zoom in/Zoom out |
-| Ctrl + Mouse wheel | Change brush size in brush mode|
-| Ctrl + Mouse wheel | Change text size in text or typing mode|
+| Mouse wheel | Zoom, or change text size in Text mode |
+| Ctrl + Mouse wheel | Change brush size in Brush mode, or zoom in Text mode |
 
 ### Text Tool
 Select the Text tool (**T**). Click empty space to create text, or click an existing text object to edit it in place. A click selects the topmost text; **Alt/Option-click** cycles through text objects that overlap at that point. Use the **arrow keys**, **Home/End**, **Backspace/Delete**, or **Ctrl/Cmd+A** to edit the draft. The dock’s swatch and size controls still apply while typing. **Enter** commits one undoable edit; **Esc** cancels. Committing an empty edit removes the object.
@@ -170,7 +169,7 @@ cargo run --locked -- test --replay-path "$work/edit.rae" --debug-replay \
 
 The drawing window remains responsive and provides buttons for stepping one recorded frame, one
 event, or one complete left-mouse stroke, and for continuing playback. The same controls are
-available as `F6`, `F7`, `F8`, and `F5`; press `F5` again to pause continuous playback. A stroke
+bound by default to `F6`, `F7`, `F8`, and `F5`; press the pause/continue shortcut again to pause continuous playback. A stroke
 step also completes a stroke that was partially advanced with frame or event steps. While paused,
 rendering continues but application input simulation and regular app controls do not mutate state.
 

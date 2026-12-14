@@ -8,6 +8,7 @@ use raylib::{
 
 use crate::{
     commands::{HoldCommand, PressCommand},
+    document::Typeface,
     gui::{surface, BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK},
     icons::Icon,
     input::{Shortcuts, COUNT},
@@ -33,7 +34,7 @@ pub(crate) enum UiAction {
     JumpLocation(usize),
     OpenToolColor,
     AdjustToolSize(f32),
-    CycleFont,
+    SetFont(Typeface),
     Zoom(f32),
     ResetZoom,
 }
@@ -51,6 +52,8 @@ enum Target {
     MenuTab(MenuSection),
     MenuCommand(PressCommand),
     Details,
+    FontMenu,
+    FontChoice(Typeface),
     CloseLocations,
     CloseHelp,
     Bind(usize),
@@ -90,6 +93,7 @@ enum Face {
     Icon(Icon),
     Scale,
     Ellipsis,
+    FontDropdown,
     Swatch,
     Size,
     Step(bool),
@@ -128,6 +132,7 @@ impl LocationsPanel {
 enum SurfaceId {
     Dock,
     Details,
+    Fonts,
     Menu,
     View,
     Zoom,
@@ -160,6 +165,13 @@ pub(crate) struct Layout {
 impl Layout {
     pub(crate) fn contains(&self, mouse: Vector2) -> bool {
         self.contains_local(self.local(mouse))
+    }
+
+    pub(crate) fn over_size_control(&self, mouse: Vector2) -> bool {
+        let at = self.local(mouse);
+        self.control_at(at)
+            .is_some_and(|control| control.target == Target::Details)
+            || self.details.is_some_and(|bounds| hit(bounds, at))
     }
 
     fn local(&self, mouse: Vector2) -> Vector2 {
@@ -297,6 +309,7 @@ pub(crate) struct WhiteboardUi {
     menu: bool,
     menu_section: MenuSection,
     details: bool,
+    font_menu: bool,
     location_scroll: f32,
     help_scroll: f32,
     pub keys: Shortcuts,
@@ -316,6 +329,7 @@ impl Default for WhiteboardUi {
             menu: false,
             menu_section: MenuSection::File,
             details: false,
+            font_menu: false,
             location_scroll: 0.0,
             help_scroll: 0.,
             keys: Shortcuts::default(),
@@ -359,6 +373,7 @@ impl WhiteboardUi {
         self.focus = None;
         self.menu = false;
         self.details = false;
+        self.font_menu = false;
         if matches!(
             self.gesture,
             Some(Gesture::Overlay(_) | Gesture::Drag { .. })
@@ -371,6 +386,7 @@ impl WhiteboardUi {
         self.dock = !self.dock;
         self.menu = false;
         self.details = false;
+        self.font_menu = false;
         if !self.dock {
             self.clear_focus_if(|target| {
                 !matches!(
@@ -393,6 +409,7 @@ impl WhiteboardUi {
         self.location_scroll = 0.0;
         self.menu = false;
         self.details = false;
+        self.font_menu = false;
         self.clear_focus_if(|_| true);
     }
 
@@ -456,6 +473,12 @@ impl WhiteboardUi {
             .max(1.0)
     }
 
+    pub(crate) fn dismiss_font_menu(&mut self) -> bool {
+        let was_open = std::mem::take(&mut self.font_menu);
+        self.clear_focus_if(|target| matches!(target, Target::FontChoice(_)));
+        was_open
+    }
+
     pub(crate) fn is_clean(&self) -> bool {
         self.clean
     }
@@ -512,14 +535,14 @@ impl WhiteboardUi {
         }
         let narrow = width < 880.0;
         let compact = width < 768.0;
+        let locations_width = if compact { 152. } else { 240. };
+        let help_width = if compact { 170. } else { 240. };
         let rail_x = if narrow { PADDING } else { 480.0 };
         let rail_y = if narrow { 72.0 } else { PADDING };
         let panel_y = rail_y + if narrow { 56.0 } else { 60.0 };
         let area = |x: f32, y: f32| rrect(x, y, HIT, HIT);
-        let has_details = matches!(
-            state.mode,
-            Mode::UsingTool(Tool::Brush | Tool::Text) | Mode::TypingText
-        );
+        let text_tool = state.using_text_tool_or_typing();
+        let has_details = state.mode == Mode::UsingTool(Tool::Brush) || text_tool;
         let dock = rrect(
             PADDING,
             PADDING,
@@ -578,18 +601,28 @@ impl WhiteboardUi {
                 false,
             );
             layout.dividers.push(rrect(263.0, 36.0, 1.0, 24.0));
-            for (i, (command, name, icon)) in
-                [(Undo, "Undo", Icon::Undo), (Redo, "Redo", Icon::Redo)]
-                    .into_iter()
-                    .enumerate()
-            {
+            if text_tool {
                 layout.add(
-                    area(268.0 + i as f32 * HIT, 28.0),
-                    Command(command),
-                    name,
-                    Face::Icon(icon),
-                    false,
+                    rrect(268., 28., 80., HIT),
+                    Target::FontMenu,
+                    "Text font",
+                    Face::FontDropdown,
+                    self.font_menu,
                 );
+            } else {
+                for (i, (command, name, icon)) in
+                    [(Undo, "Undo", Icon::Undo), (Redo, "Redo", Icon::Redo)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    layout.add(
+                        area(268. + i as f32 * HIT, 28.),
+                        Command(command),
+                        name,
+                        Face::Icon(icon),
+                        false,
+                    );
+                }
             }
             layout.add(
                 area(348.0, 28.0),
@@ -604,7 +637,7 @@ impl WhiteboardUi {
                     rrect(396.0, 28.0, 64.0, HIT),
                     Target::Details,
                     if state.using_text_tool_or_typing() {
-                        "Font and text size"
+                        "Text size"
                     } else {
                         "Shapes and brush size"
                     },
@@ -615,8 +648,7 @@ impl WhiteboardUi {
         }
 
         if self.dock && self.details && has_details {
-            let text_tool = state.using_text_tool_or_typing();
-            let b = rrect(PADDING, panel_y, 112.0, 168.0);
+            let b = rrect(PADDING, panel_y, 112.0, if text_tool { 124. } else { 168. });
             layout.add_surface(SurfaceId::Details, b, b.width, HEADER);
             layout.details = Some(b);
             if !text_tool {
@@ -629,17 +661,6 @@ impl WhiteboardUi {
                         BrushType::Box => "Next: Box",
                         BrushType::Oval => "Next: Oval",
                         _ => "Freehand",
-                    },
-                    Face::Label,
-                    false,
-                );
-            } else {
-                layout.add(
-                    rrect(b.x + 4.0, b.y + 124.0, 104.0, HIT),
-                    CycleFont,
-                    match state.font {
-                        crate::document::Typeface::Pixel => "Font: Pixel",
-                        crate::document::Typeface::Plex => "Font: Plex",
                     },
                     Face::Label,
                     false,
@@ -659,6 +680,34 @@ impl WhiteboardUi {
                 Face::Step(true),
                 false,
             );
+        }
+
+        if self.dock && self.font_menu && text_tool {
+            let right = width
+                - PADDING
+                - if self.locations {
+                    locations_width + 12.
+                } else {
+                    0.
+                }
+                - if self.help { help_width } else { 0. };
+            let x = (right - 112.).clamp(PADDING, 268.);
+            let bounds = rrect(x, panel_y, 112., 16. + ROW * Typeface::ALL.len() as f32);
+            layout.add_surface(SurfaceId::Fonts, bounds, bounds.width, 12.);
+            for (index, face) in Typeface::ALL.into_iter().enumerate() {
+                layout.add(
+                    rrect(
+                        bounds.x + 4.,
+                        bounds.y + 16. + ROW * index as f32,
+                        bounds.width - 8.,
+                        ROW,
+                    ),
+                    Target::FontChoice(face),
+                    face.label(),
+                    Face::Label,
+                    face == state.font,
+                );
+            }
         }
 
         if self.dock && self.menu && state.mode != Mode::TypingText {
@@ -786,7 +835,7 @@ impl WhiteboardUi {
 
         let mut right = width - PADDING;
         if self.locations {
-            let panel_width = if compact { 152.0 } else { 240.0 };
+            let panel_width = locations_width;
             let count = state.drawing.locations.len();
             let rows = (count.max(1))
                 .min(((height - PADDING - panel_y - HEADER) / ROW).max(0.0) as usize)
@@ -834,7 +883,7 @@ impl WhiteboardUi {
             right = bounds.x - 12.0;
         }
         if self.help {
-            let panel_width = if compact { 170.0 } else { 240.0 };
+            let panel_width = help_width;
             let rows = (((height - panel_y - PADDING - HEADER) / ROW) as usize).clamp(1, 12);
             let first = (self.help_scroll as usize).min(COUNT + 1 - rows);
             let bounds = rrect(
@@ -890,6 +939,7 @@ impl WhiteboardUi {
             Target::More => {
                 self.menu = !self.menu;
                 self.details = false;
+                self.font_menu = false;
                 None
             }
             Target::MenuTab(section) => {
@@ -908,7 +958,21 @@ impl WhiteboardUi {
             Target::Details => {
                 self.details = !self.details;
                 self.menu = false;
+                self.font_menu = false;
                 None
+            }
+            Target::FontMenu => {
+                self.font_menu = !self.font_menu;
+                self.menu = false;
+                self.details = false;
+                None
+            }
+            Target::FontChoice(font) => {
+                self.font_menu = false;
+                if self.focus == Some(target) {
+                    self.focus = Some(Target::FontMenu);
+                }
+                Some(SetFont(font))
             }
             Target::CloseLocations => Some(ToggleLocations),
             Target::CloseHelp => Some(Command(ToggleKeymapWindow)),
@@ -1004,6 +1068,14 @@ impl WhiteboardUi {
                 && target != Some(Target::Details)
             {
                 self.details = false;
+            }
+            if !blocked
+                && !target.is_some_and(|target| {
+                    matches!(target, Target::FontMenu | Target::FontChoice(_))
+                })
+                && !grip.is_some_and(|surface| surface.id == SurfaceId::Fonts)
+            {
+                self.font_menu = false;
             }
             self.gesture = Some(if blocked {
                 Gesture::Picker
@@ -1254,6 +1326,20 @@ impl WhiteboardUi {
                 Face::Scale => {
                     let label = format!("UI size {:.0}%", self.preferred_scale() * 100.0);
                     text(drawing, font, &label, bounds.x + 8.0, cy - 7.0, 14.0, color);
+                }
+                Face::FontDropdown => {
+                    text(
+                        drawing,
+                        font,
+                        state.font.label(),
+                        bounds.x + 5.,
+                        cy - 7.,
+                        13.,
+                        color,
+                    );
+                    let x = bounds.x + bounds.width - 9.;
+                    drawing.draw_line_v(rvec2(x - 3., cy - 1.), rvec2(x, cy + 2.), color);
+                    drawing.draw_line_v(rvec2(x, cy + 2.), rvec2(x + 3., cy - 1.), color);
                 }
                 Face::Label => {
                     let width = font.measure_text(control.label, 15., 0.).x;

@@ -329,4 +329,19 @@ pub enum Typeface {
     #[default]
     Pixel,
     Plex,
+    PlexSerif,
+    PlexMono,
+}
+
+impl Typeface {
+    pub(crate) const ALL: [Self; 4] = [Self::Pixel, Self::Plex, Self::PlexSerif, Self::PlexMono];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Pixel => "Pixel",
+            Self::Plex => "Plex Sans",
+            Self::PlexSerif => "Plex Serif",
+            Self::PlexMono => "Plex Mono",
+        }
+    }
 }

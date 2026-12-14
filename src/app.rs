@@ -7,7 +7,7 @@ use crate::gui::{
 };
 use crate::replay::{
     debug_replay_after_frame, load_replay, play_replay, replay_inputs, RecordedInput,
-    ReplayDebugger,
+    ReplayCommand, ReplayDebugger,
 };
 use crate::whiteboard_ui::{Layout, UiAction, WhiteboardUi};
 use crate::{
@@ -20,7 +20,6 @@ use raylib::{
     prelude::{Vector2, *},
 };
 use std::{
-    cmp,
     collections::HashMap,
     path::{Path, PathBuf},
     thread,
@@ -84,18 +83,26 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     } else {
         None
     };
-    let ui_font = rl
-        .load_font_from_memory(
-            &rl_thread,
-            ".ttf",
-            include_bytes!("../assets/ibm-plex-sans-regular.ttf"),
-            48,
-            None,
-        )
-        .expect("Could not load IBM Plex Sans");
-    ui_font
-        .texture()
-        .set_texture_filter(&rl_thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
+    let mut load_font = |data: &[u8], name| {
+        let font = rl
+            .load_font_from_memory(&rl_thread, ".ttf", data, 48, None)
+            .unwrap_or_else(|error| panic!("Could not load {name}: {error}"));
+        font.texture()
+            .set_texture_filter(&rl_thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
+        font
+    };
+    let ui_font = load_font(
+        include_bytes!("../assets/ibm-plex-sans-regular.ttf"),
+        "Plex Sans",
+    );
+    let plex_serif = load_font(
+        include_bytes!("../assets/ibm-plex-serif-regular.ttf"),
+        "Plex Serif",
+    );
+    let plex_mono = load_font(
+        include_bytes!("../assets/ibm-plex-mono-regular.ttf"),
+        "Plex Mono",
+    );
     style_widgets(&mut rl, &ui_font);
 
     let mut replay_debugger = test_options
@@ -108,6 +115,17 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
             debugger
         });
+
+    let replay_keys = replay_debugger.as_ref().map(|_| {
+        if test_options
+            .as_ref()
+            .is_some_and(|options| options.quit_after_replay)
+        {
+            Shortcuts::default()
+        } else {
+            Shortcuts::load()
+        }
+    });
 
     let mut automation_events_list = rl.load_automation_event_list(None);
     rl.set_automation_event_list(&mut automation_events_list);
@@ -199,6 +217,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let font = crate::render::CanvasFonts {
         pixel: rl.get_font_default(),
         plex: &ui_font,
+        plex_serif: &plex_serif,
+        plex_mono: &plex_mono,
     };
 
     let measure_text = |text: &Text| measure_canvas_text(&font, text);
@@ -239,15 +259,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         };
         let current_fps = rl.get_fps();
 
-        if let Some(debugger) = replay_debugger.as_mut() {
-            if rl.is_key_pressed(KeyboardKey::KEY_F5) {
-                debugger.toggle_continue();
-            } else if rl.is_key_pressed(KeyboardKey::KEY_F6) {
-                debugger.step_frame();
-            } else if rl.is_key_pressed(KeyboardKey::KEY_F7) {
-                debugger.step_event();
-            } else if rl.is_key_pressed(KeyboardKey::KEY_F8) {
-                debugger.step_mouse_stroke();
+        if let Some((debugger, keys)) = replay_debugger.as_mut().zip(replay_keys.as_ref()) {
+            // Recorded keys can be held between frames, but cannot operate the live debugger.
+            if let Some(command) = keys.replay_command(
+                |key| rl.is_key_pressed(key) && !debugger.key_down(key),
+                |key| rl.is_key_down(key) && !debugger.key_down(key),
+            ) {
+                command.apply(debugger);
             }
         }
         let did_simulate = replay_debugger
@@ -300,14 +318,22 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 !over_ui && !picker_is_open,
             );
             let capturing = ui.keys.capture.is_some();
-            let escape_pressed = overlay_keys.pressed(&rl, KeyboardKey::KEY_ESCAPE) && !capturing;
+            // The simulation uses the recording, never the keys operating its debugger.
+            let simulated_key_down = |rl: &RaylibHandle, key| {
+                replay_debugger
+                    .as_ref()
+                    .map_or_else(|| rl.is_key_down(key), |debugger| debugger.key_down(key))
+            };
+            let escape_pressed = overlay_keys
+                .pressed(&|key| simulated_key_down(&rl, key), KeyboardKey::KEY_ESCAPE)
+                && !capturing;
             if capturing {
                 if left_pressed {
                     ui.keys.capture = None;
                     ui.keys.message = None;
                 } else {
                     while let Some(key) = rl.get_key_pressed() {
-                        ui.keys.capture_key(key, |k| rl.is_key_down(k));
+                        ui.keys.capture_key(key, |k| simulated_key_down(&rl, k));
                     }
                 }
             }
@@ -316,6 +342,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 if state.mode == Mode::PickingBackgroundColor {
                     state.mode = Mode::default();
                 }
+            } else if escape_pressed && state.using_text_tool_or_typing() && ui.dismiss_font_menu()
+            {
+                // Close the font list without cancelling the draft or leaving the board.
             } else if escape_pressed && state.mode == Mode::TypingText {
                 canvas.edit_text(&mut state, TextInput::Cancel);
             } else if escape_pressed && !ui.has_focus() && !canvas_left_down {
@@ -328,11 +357,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             if !state.using_text_tool_or_typing() && state.mode != Mode::UsingTool(Tool::Brush) {
                 color_picker_info = None;
             }
+            let key_down = |key| simulated_key_down(&rl, key);
+            let backspace_down = key_down(KeyboardKey::KEY_BACKSPACE);
             let keyboard_action = if capturing {
                 None
             } else {
                 overlay_keys.update(
-                    &rl,
+                    &key_down,
                     &mut ui,
                     &layout,
                     state.mode,
@@ -375,7 +406,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
 
-            let mut keys = ui.keys.resolve(|key| rl.is_key_down(key));
+            let mut keys = ui.keys.resolve(key_down);
             if capturing || ui.keys.capture.is_some() {
                 keys.pressed.clear();
                 keys.held.clear();
@@ -394,8 +425,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             // File actions finish the draft first; a bare key rebound to a
             // file action must still type a character rather than open a dialog.
             let command_modifier = keys.control
-                || rl.is_key_down(KeyboardKey::KEY_LEFT_SUPER)
-                || rl.is_key_down(KeyboardKey::KEY_RIGHT_SUPER);
+                || key_down(KeyboardKey::KEY_LEFT_SUPER)
+                || key_down(KeyboardKey::KEY_RIGHT_SUPER);
             let finishes_draft = |cmd: &PressCommand| {
                 matches!(
                     cmd,
@@ -430,7 +461,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     keys.pressed.push(command);
                 }
             }
-            let mut text_key = overlay_keys.text_input(&rl);
+            let mut text_key = overlay_keys.text_input(&key_down);
             let picker_color = if state.mode == Mode::PickingBackgroundColor {
                 Some(&mut state.drawing.background_color.0)
             } else if color_picker_info.is_some() {
@@ -443,8 +474,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 None
             };
             if let Some(color) = picker_color {
-                let shift = rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT)
-                    || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+                let shift =
+                    key_down(KeyboardKey::KEY_LEFT_SHIFT) || key_down(KeyboardKey::KEY_RIGHT_SHIFT);
                 if text_key
                     .as_ref()
                     .is_some_and(|input| adjust_picker_color(color, input, shift))
@@ -452,8 +483,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     text_key = None;
                 }
             }
-            let alt = rl.is_key_down(KeyboardKey::KEY_LEFT_ALT)
-                || rl.is_key_down(KeyboardKey::KEY_RIGHT_ALT);
+            let alt = key_down(KeyboardKey::KEY_LEFT_ALT) || key_down(KeyboardKey::KEY_RIGHT_ALT);
             if alt && !typing && !picker_is_open && !canvas_left_down {
                 let delta = match text_key {
                     Some(TextInput::Left) => rvec2(-16, 0),
@@ -669,7 +699,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 || left_down
                 || middle_gesture.canvas_owned
                 || right_gesture.canvas_owned
-                || rl.is_key_down(KeyboardKey::KEY_BACKSPACE)
+                || backspace_down
                 || rl.is_window_resized()
                 || simulated_mouse_pos != last_mouse_pos
                 || rl.get_mouse_wheel_move() != 0.
@@ -711,29 +741,26 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             } else {
                 rl.get_mouse_wheel_move()
             };
+            let resize_text = state.using_text_tool_or_typing() && !keys.control;
+            let over_text_size = resize_text && layout.over_size_control(simulated_mouse_pos);
             let mouse_wheel_diff = if wheel != 0.0
                 && !canvas_left_down
-                && (picker_is_open || ui.scroll(&layout, simulated_mouse_pos, wheel))
+                && (picker_is_open
+                    || (!over_text_size && ui.scroll(&layout, simulated_mouse_pos, wheel)))
             {
                 0.0
             } else {
                 wheel
             };
-            if !keys.control {
-                if mouse_wheel_diff != 0.0 {
-                    navigation.zoom(
-                        f64::from(mouse_wheel_diff),
-                        simulated_mouse_pos - state.camera.offset,
-                    );
-                }
-            } else {
-                if state.mode == Mode::UsingTool(Tool::Brush) {
-                    apply_mouse_wheel_brush_size(mouse_wheel_diff, &mut brush);
-                }
-
-                if state.mode == Mode::UsingTool(Tool::Text) || state.mode == Mode::TypingText {
-                    apply_mouse_wheel_text_size(mouse_wheel_diff, &mut state.text_size);
-                }
+            if resize_text {
+                apply_mouse_wheel_text_size(mouse_wheel_diff, &mut state.text_size);
+            } else if state.mode == Mode::UsingTool(Tool::Brush) && keys.control {
+                apply_mouse_wheel_brush_size(mouse_wheel_diff, &mut brush);
+            } else if mouse_wheel_diff != 0.0 {
+                navigation.zoom(
+                    f64::from(mouse_wheel_diff),
+                    simulated_mouse_pos - state.camera.offset,
+                );
             }
 
             match ui_action.filter(|_| !opened) {
@@ -759,17 +786,12 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         }
                     }
                 }
-                Some(UiAction::CycleFont) => {
-                    use crate::document::Typeface::*;
-                    state.font = match state.font {
-                        Pixel => Plex,
-                        Plex => Pixel,
-                    };
+                Some(UiAction::SetFont(font)) if state.using_text_tool_or_typing() => {
+                    state.font = font;
                 }
                 Some(UiAction::AdjustToolSize(delta)) => {
                     if state.using_text_tool_or_typing() {
                         apply_mouse_wheel_text_size(delta, &mut state.text_size);
-                        state.text_size.0 = state.text_size.0.max(1);
                     } else if state.mode == Mode::UsingTool(Tool::Brush) {
                         brush.brush_size += delta;
                     }
@@ -796,6 +818,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 );
             }
 
+            if !state.using_text_tool_or_typing() {
+                ui.dismiss_font_menu();
+            }
             clamp_brush_size(&mut brush);
             navigation.project(&mut state.camera);
 
@@ -948,7 +973,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 );
             }
 
-            if let Some(debugger) = replay_debugger.as_mut() {
+            if let Some((debugger, keys)) = replay_debugger.as_mut().zip(replay_keys.as_ref()) {
                 if did_simulate {
                     drawing.gui_lock();
                 }
@@ -956,9 +981,12 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     &mut drawing,
                     &ui_font,
                     debugger,
-                    &state,
-                    &automation_events,
-                    live_mouse_pos,
+                    ReplayDebugView {
+                        state: &state,
+                        events: &automation_events,
+                        mouse: live_mouse_pos,
+                        keys,
+                    },
                     &mut tools,
                 );
                 drawing.gui_unlock();
@@ -1187,22 +1215,11 @@ fn apply_mouse_wheel_brush_size(mouse_wheel_diff: f32, brush: &mut Brush) {
 }
 
 fn apply_mouse_wheel_text_size(mouse_wheel_diff: f32, current_text_size: &mut TextSize) {
-    // TODO: FIXME: Decreasing text size can be different from increasing text size due to text
-    // size being a float. It might be easier if we treat text size as a float, then cast down when
-    // we need it to draw. Idk if that 'makes sense' as a float, but it would make working with it
-    // easier
-
-    // TODO: FIXME: Scrolling to change text size feels really shitty as the text size gets larger
-    let new_size_diff = cmp::max(mouse_wheel_diff as u32, 1);
-
-    if mouse_wheel_diff == 0.0 {
-        return;
-    }
-
+    let step = (mouse_wheel_diff.abs().round() as u32).max(1);
     if mouse_wheel_diff > 0.0 {
-        current_text_size.0 = current_text_size.0.saturating_add(new_size_diff)
-    } else {
-        current_text_size.0 = current_text_size.0.saturating_sub(new_size_diff)
+        current_text_size.0 = current_text_size.0.saturating_add(step);
+    } else if mouse_wheel_diff < 0.0 {
+        current_text_size.0 = current_text_size.0.saturating_sub(step).max(10);
     }
 }
 
@@ -1235,15 +1252,15 @@ struct OverlayKeys {
 }
 
 impl OverlayKeys {
-    fn pressed(&mut self, rl: &RaylibHandle, key: KeyboardKey) -> bool {
-        let down = rl.is_key_down(key);
+    fn pressed(&mut self, key_down: &impl Fn(KeyboardKey) -> bool, key: KeyboardKey) -> bool {
+        let down = key_down(key);
         let was_down = self.held.insert(key, down).unwrap_or(false);
         down && !was_down
     }
 
-    fn text_input(&mut self, rl: &RaylibHandle) -> Option<TextInput> {
+    fn text_input(&mut self, key_down: &impl Fn(KeyboardKey) -> bool) -> Option<TextInput> {
         use KeyboardKey::*;
-        let select_all = self.pressed(rl, KEY_A)
+        let select_all = self.pressed(key_down, KEY_A)
             && [
                 KEY_LEFT_CONTROL,
                 KEY_RIGHT_CONTROL,
@@ -1251,7 +1268,7 @@ impl OverlayKeys {
                 KEY_RIGHT_SUPER,
             ]
             .into_iter()
-            .any(|key| rl.is_key_down(key));
+            .any(key_down);
         let mut input = None;
         for (key, action) in [
             (KEY_LEFT, TextInput::Left),
@@ -1262,15 +1279,15 @@ impl OverlayKeys {
             (KEY_END, TextInput::End),
             (KEY_DELETE, TextInput::Delete),
         ] {
-            if self.pressed(rl, key) {
+            if self.pressed(key_down, key) {
                 input = Some(action);
             }
         }
-        if rl.is_key_down(KEY_ENTER) {
+        if key_down(KEY_ENTER) {
             Some(TextInput::Commit)
         } else if select_all {
             Some(TextInput::SelectAll)
-        } else if rl.is_key_down(KEY_BACKSPACE) {
+        } else if key_down(KEY_BACKSPACE) {
             Some(TextInput::Backspace)
         } else {
             input
@@ -1279,18 +1296,18 @@ impl OverlayKeys {
 
     fn update(
         &mut self,
-        rl: &RaylibHandle,
+        key_down: &impl Fn(KeyboardKey) -> bool,
         ui: &mut WhiteboardUi,
         layout: &Layout,
         mode: Mode,
         picker_open: bool,
         escape: bool,
     ) -> Option<UiAction> {
-        let tab = self.pressed(rl, KeyboardKey::KEY_TAB);
-        let enter = self.pressed(rl, KeyboardKey::KEY_ENTER);
+        let tab = self.pressed(key_down, KeyboardKey::KEY_TAB);
+        let enter = self.pressed(key_down, KeyboardKey::KEY_ENTER);
         let navigation = mode != Mode::TypingText && !picker_open;
-        let backwards = rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT)
-            || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+        let backwards =
+            key_down(KeyboardKey::KEY_LEFT_SHIFT) || key_down(KeyboardKey::KEY_RIGHT_SHIFT);
         ui.keyboard(
             layout,
             (navigation && tab).then_some(!backwards),
@@ -1309,13 +1326,23 @@ fn close_color_picker(
     *color_picker_closed_this_frame = true;
 }
 
+struct ReplayDebugView<'a> {
+    state: &'a State,
+    events: &'a [AutomationEvent],
+    mouse: Vector2,
+    keys: &'a Shortcuts,
+}
+
 fn draw_replay_debugger(
     drawing: &mut RaylibDrawHandle,
     font: &Font,
     debugger: &mut ReplayDebugger,
-    state: &State,
-    events: &[AutomationEvent],
-    mouse: Vector2,
+    ReplayDebugView {
+        state,
+        events,
+        mouse,
+        keys,
+    }: ReplayDebugView<'_>,
     tools: &mut DebugTools,
 ) {
     type ReplayControl = fn(&mut ReplayDebugger, (f32, f32));
@@ -1376,35 +1403,60 @@ fn draw_replay_debugger(
     );
 
     if debugger.is_paused() {
-        let buttons: [(&str, ReplayControl); 4] = [
-            ("Frame (F6)", ReplayDebugger::step_frame_from_ui),
-            ("Event (F7)", ReplayDebugger::step_event_from_ui),
-            ("Stroke (F8)", ReplayDebugger::step_mouse_stroke_from_ui),
-            ("Continue (F5)", ReplayDebugger::toggle_continue_from_ui),
+        let buttons: [(&str, ReplayCommand, ReplayControl); 4] = [
+            (
+                "Frame",
+                ReplayCommand::StepFrame,
+                ReplayDebugger::step_frame_from_ui,
+            ),
+            (
+                "Event",
+                ReplayCommand::StepEvent,
+                ReplayDebugger::step_event_from_ui,
+            ),
+            (
+                "Stroke",
+                ReplayCommand::StepStroke,
+                ReplayDebugger::step_mouse_stroke_from_ui,
+            ),
+            (
+                "Continue",
+                ReplayCommand::ToggleContinue,
+                ReplayDebugger::toggle_continue_from_ui,
+            ),
         ];
         let width = (panel.width - 48.0) / 4.0;
-        for (index, (label, action)) in buttons.into_iter().enumerate() {
+        for (index, (label, command, action)) in buttons.into_iter().enumerate() {
+            let hint = keys.replay_label(command);
+            let label = if hint == "Unbound" {
+                label.to_string()
+            } else {
+                format!("{label} ({hint})")
+            };
             let bounds = rrect(
                 panel.x + 12.0 + index as f32 * (width + 8.0),
                 panel.y + 74.0,
                 width,
                 34.0,
             );
-            if drawing.gui_button(bounds, label) {
+            if drawing.gui_button(bounds, &label) {
                 action(debugger, (mouse.x, mouse.y));
             }
         }
     } else {
-        let message = if debugger.is_running() {
-            "Running / F5 to pause"
+        let hint = keys.replay_label(ReplayCommand::ToggleContinue);
+        let message = if debugger.is_running() && hint != "Unbound" {
+            format!("Running / {hint} to pause")
+        } else if debugger.is_running() {
+            "Running".into()
         } else if debugger.is_finished() {
-            "Replay complete / close the window to exit"
+            "Replay complete / close the window to exit".into()
         } else {
-            "Completing step..."
+            "Completing step...".into()
         };
         drawing.draw_text_ex(
             font,
-            message,
+            &message,
             rvec2(panel.x + 12.0, panel.y + 84.0),
             14.0,
             0.0,

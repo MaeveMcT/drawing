@@ -175,6 +175,25 @@ enum DebugStep {
     Continue,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplayCommand {
+    ToggleContinue,
+    StepFrame,
+    StepEvent,
+    StepStroke,
+}
+
+impl ReplayCommand {
+    pub fn apply(self, debugger: &mut ReplayDebugger) {
+        match self {
+            Self::ToggleContinue => debugger.toggle_continue(),
+            Self::StepFrame => debugger.step_frame(),
+            Self::StepEvent => debugger.step_event(),
+            Self::StepStroke => debugger.step_mouse_stroke(),
+        }
+    }
+}
+
 /// Replay scheduling state for the in-window debugger. Rendering continues while this is paused;
 /// `simulation_needed` permits exactly one application update for each scheduled replay frame.
 pub struct ReplayDebugger {
@@ -238,6 +257,14 @@ impl ReplayDebugger {
             self.input.mouse_position.0 as f32,
             self.input.mouse_position.1 as f32,
         )
+    }
+
+    pub(crate) fn key_down(&self, key: raylib::consts::KeyboardKey) -> bool {
+        self.input
+            .held_keys
+            .get(key as usize)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Restore recorded holds between debugger updates without consuming live

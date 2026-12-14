@@ -104,16 +104,9 @@ mod native {
 
             #[cfg(target_os = "macos")]
             {
-                use muda::{
-                    accelerator::{Accelerator, Code, Modifiers},
-                    PredefinedMenuItem,
-                };
+                use muda::PredefinedMenuItem;
                 let app = Submenu::new("Draw", true);
-                let quit = MenuItem::new(
-                    "Quit Draw",
-                    true,
-                    Some(Accelerator::new(Modifiers::META, Code::KeyQ)),
-                );
+                let quit = MenuItem::new("Quit Draw", true, None);
                 app.append_items(&[
                     &PredefinedMenuItem::hide(Some("Hide Draw")),
                     &PredefinedMenuItem::hide_others(None),

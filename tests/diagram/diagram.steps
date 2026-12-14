@@ -3,8 +3,8 @@ key F
 key F # box
 drag 400 200 520 350
 key T
-click 428 40 # tool details
-click 65 216 # choose Plex
+click 308 40 # font dropdown
+click 308 146 # choose Plex Sans
 click 430 230
 type "API"
 key Enter

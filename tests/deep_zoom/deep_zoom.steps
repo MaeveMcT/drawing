@@ -16,6 +16,8 @@ key T
 click 625 355
 type "!"
 key Enter
+# Switch back to the brush so scrolling zooms instead of sizing text.
+key Q
 # Recover the entire diagram from a distant overview.
 move 640 360
 wheel -115

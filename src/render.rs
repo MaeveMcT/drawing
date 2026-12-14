@@ -70,6 +70,8 @@ use crate::document::Typeface;
 pub(crate) struct CanvasFonts<'a> {
     pub pixel: WeakFont,
     pub plex: &'a raylib::text::Font,
+    pub plex_serif: &'a raylib::text::Font,
+    pub plex_mono: &'a raylib::text::Font,
 }
 
 trait CanvasFace: AsRef<raylib::ffi::Font> {
@@ -86,6 +88,8 @@ impl CanvasFonts<'_> {
         match face {
             Typeface::Pixel => &self.pixel,
             Typeface::Plex => self.plex,
+            Typeface::PlexSerif => self.plex_serif,
+            Typeface::PlexMono => self.plex_mono,
         }
     }
 }
@@ -93,7 +97,7 @@ impl CanvasFonts<'_> {
 fn spacing(face: Typeface, size: f32) -> f32 {
     match face {
         Typeface::Pixel => (size / 10.0).floor(),
-        Typeface::Plex => 0.0,
+        _ => 0.0,
     }
 }
 

@@ -1,0 +1,19 @@
+# Size the next label with a wheel gesture rather than zooming the camera.
+key T
+click 308 40
+click 308 182 # Plex Serif
+move 470 300
+wheel 4
+click 470 300
+type "Serif"
+key Enter
+
+# The dropdown and size scroll also work inside an active draft.
+key T
+click 630 380
+type "Mono"
+click 308 40
+click 308 218 # Plex Mono
+move 428 40 # Scroll directly over the toolbar's size readout.
+wheel -2
+key Enter
