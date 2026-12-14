@@ -102,6 +102,8 @@ cargo run --locked
 
 ### Testing
 
+Prefer Rust unit tests for tool rules. For end-to-end cases, write `tests/NAME/NAME.steps` instead of hand-editing numeric events. `./run-test.sh` compiles these with Python 3 and uses the same player and golden snapshots as raw recordings. See `tests/text_edit/text_edit.steps`. Commands: `key Ctrl+V`, `click 500 350`, `move 600 300`, `drag 100 200 150 220 200 250` (one or more destinations), `type "Hello"`, `wait 3` (frames). Coordinates are screen pixels; `#` starts a comment. To debug, redirect `python3 tests/replay.py tests/text_edit/text_edit.steps` to a temporary `.rae`. Keep raw recordings for exact timing and unusual input.
+
 Run all unit tests and the input replay regression test with:
 
 ```sh

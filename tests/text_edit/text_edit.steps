@@ -1,0 +1,14 @@
+key T
+click 500 350
+type "Hi"
+key Enter
+wait 1
+# Reopen the label and append at the caret.
+key T
+click 504 354
+type "!"
+key Enter
+wait 1
+key Z
+wait 1
+key R

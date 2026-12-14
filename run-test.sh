@@ -3,7 +3,8 @@
 actual=$(mktemp "${TMPDIR:-/tmp}/draw-app-state.XXXXXX") || exit 1
 log=$(mktemp "${TMPDIR:-/tmp}/draw-app-replay.XXXXXX") || exit 1
 summary=$(mktemp "${TMPDIR:-/tmp}/draw-app-summary.XXXXXX") || exit 1
-trap 'rm -f "$actual" "$log" "$summary"' EXIT HUP INT TERM
+compiled="$actual.rae"
+trap 'rm -f "$actual" "$log" "$summary" "$compiled"'  EXIT HUP INT TERM
 
 failure_count=0
 record_failure() {
@@ -21,6 +22,13 @@ for expected in tests/*/expected-state.json; do
     test_name=$(basename "$test_dir")
     replay="$test_dir/$test_name.rae"
 
+    if [ -f "$test_dir/$test_name.steps" ]; then
+        replay=$compiled
+        if ! python3 tests/replay.py "$test_dir/$test_name.steps" >"$compiled"; then
+            record_failure "$test_name: invalid scenario"
+            continue
+        fi
+    fi
     if [ ! -f "$replay" ]; then
         echo "FAIL - missing replay file: $replay"
         record_failure "$test_name: missing replay file"
