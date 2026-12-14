@@ -63,6 +63,7 @@ impl ReplayTrace {
         events: &[raylib::automation::AutomationEvent],
         canvas: &crate::canvas::Canvas,
         info: &FrameInfo,
+        stress_seeds: &[u32],
     ) -> std::io::Result<()> {
         use std::io::Write;
         #[derive(serde::Serialize)]
@@ -73,6 +74,8 @@ impl ReplayTrace {
             canvas_down: bool,
             stroke_points: usize,
             draft_bytes: Option<usize>,
+            #[serde(skip_serializing_if = "<[u32]>::is_empty")]
+            stress_seeds: &'a [u32],
             #[serde(flatten)]
             info: &'a FrameInfo,
         }
@@ -86,6 +89,7 @@ impl ReplayTrace {
             canvas_down: canvas.pointer_down(),
             stroke_points: canvas.stroke().map_or(0, |s| s.points.len()),
             draft_bytes: canvas.text().map(|draft| draft.text.content.len()),
+            stress_seeds,
             info,
         };
         let mut line = serde_json::to_vec(&row)?;
@@ -227,11 +231,12 @@ mod tests {
             crate::render::CanvasRenderer::default().stats(),
         );
         writer
-            .record(9, &[], &crate::canvas::Canvas::default(), &info)
+            .record(9, &[], &crate::canvas::Canvas::default(), &info, &[0])
             .unwrap();
         assert!(ReplayTrace::create(&path).is_err());
         let row: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(row["frame"], 9);
+        assert_eq!(row["stress_seeds"], serde_json::json!([0]));
         assert_eq!(row["events"], serde_json::json!([]));
         assert_eq!(row["render"]["scene"], "direct");
     }

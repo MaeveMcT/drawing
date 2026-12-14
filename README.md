@@ -126,7 +126,7 @@ cargo run --locked
 - **View** shows visible vs. indexed objects. The inventory breaks the drawing down by type. **Textures** counts uploaded image textures. **Scene** shows whether the renderer drew directly, rebuilt its dense-scene texture or reused it.
 - The chart shows up to 90 simulation updates. **Work** and **Peak** are the mean and maximum elapsed milliseconds from frame processing through drawing commands, before the overlay, buffer swap, native event wait and frame cap. Red bars exceed the 16.7 ms budget. This is not GPU execution time. Paused replay redraws don't advance the chart.
 - Camera center and pointer coordinates are in world units, with more precision as you zoom in. **Screen** is the pointer in window pixels, useful for authoring scenarios.
-- **Use a disposable drawing for stress tests.** Holding **H** adds 50 undoable strokes per update inside the current viewport. **Shift+H** puts the same load two viewport widths to the right. These are real edits. For a reproducible comparison run `python3 -B tests/check_debug.py`; it compares normal and debugger traces and snapshots using `tests/debug_tools.steps`.
+- **Use a disposable drawing for stress tests.** Holding **H** adds 50 undoable strokes per update inside the current viewport. **Shift+H** puts the same load two viewport widths to the right. These are real edits. For a reproducible comparison run `./run-test.sh debug_tools`; it compares normal and debugger traces and snapshots using `tests/debug_tools.steps`.
 
 ### Testing
 
@@ -136,7 +136,11 @@ Run all unit tests and the input replay regression test with:
 
 ```sh
 ./run-test.sh
+./run-test.sh --list
+./run-test.sh persistent_groups debug_tools --keep-artifacts
 ```
+
+The Rust runner prints progress, per-case timings, Rust test counts, and a final summary. Terminal output is styled by default; redirected output is plain. Use `--color always` to force styling or `--color never` to disable it. On failure it prints a rerun command and keeps the run directory with logs, any generated replay input, actual snapshots, and frame traces. Snapshot mismatches include a diff excerpt and `snapshot.diff`; debugger mismatches name the first divergent frame and its fields. Stress replays report the actual per-batch seeds and the frames where they were used. The replay timeout is 90 seconds per process; override it with `--timeout SECONDS`. **Traces include typed characters**; check them before sharing artifacts.
 
 The runner uses `test --quit-after-replay --background`: Raylib renders in a hidden window, replay inputs stay inside the app, and the system clipboard is untouched. A graphical session is still required. For a visible interactive debugger, omit `--background`.
 

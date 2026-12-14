@@ -329,6 +329,7 @@ pub fn run(
         let over_ui = layout.contains(simulated_mouse_pos);
         let mut picker_owned = false;
         let mut pick_ink = false;
+        let mut stress_seeds = Vec::new();
 
         if did_simulate {
             state.mouse_pos = simulated_mouse_pos;
@@ -761,7 +762,13 @@ pub fn run(
                         .apply(&mut state, &mut brush, &mut navigation, delta_time)
                         .filter(|_| !canvas_left_down)
                     {
-                        spawn_benchmark_strokes(&mut state, &rl, screen_width, screen_height, area);
+                        stress_seeds.push(spawn_benchmark_strokes(
+                            &mut state,
+                            &rl,
+                            screen_width,
+                            screen_height,
+                            area,
+                        ));
                     }
                 }
             }
@@ -1003,6 +1010,7 @@ pub fn run(
                             &automation_events[..state.current_play_frame],
                             &canvas,
                             &info,
+                            &stress_seeds,
                         )
                         .expect("Could not write replay trace");
                 }
@@ -1213,10 +1221,11 @@ fn spawn_benchmark_strokes(
     width: i32,
     height: i32,
     area: crate::commands::StressArea,
-) {
+) -> u32 {
     // Fixed per-batch seed makes repeated fixtures comparable. Generate in
     // screen coordinates so the workload survives camera jumps and deep zoom.
-    let mut seed = state.drawing.history_depths().0 as u32;
+    let initial_seed = state.drawing.history_depths().0 as u32;
+    let mut seed = initial_seed;
     let mut sample = |span: i32| {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         16. + (seed as f32 / u32::MAX as f32) * (span - 32).max(0) as f32
@@ -1239,6 +1248,7 @@ fn spawn_benchmark_strokes(
             kind: Renderable::Stroke(stroke),
         });
     }
+    initial_seed
 }
 
 fn next_area(state: &mut State, width: f32, measure: &impl Fn(&Text) -> Vector2) {
