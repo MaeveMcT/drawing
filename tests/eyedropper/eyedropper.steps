@@ -1,0 +1,9 @@
+# Draw a visible black stroke, then pick white from the empty canvas.
+drag 400 300 450 300 500 300 550 300 600 300
+key C
+click 500 350
+
+# The new stroke should use the picked white. Pick black back from the first stroke.
+drag 400 350 450 350 500 350 550 350 600 350
+key C
+click 500 300

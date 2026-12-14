@@ -30,7 +30,9 @@ use std::{
 use crate::diagnostics::{FrameInfo, Monitor, ReplayTrace};
 use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
 use crate::navigation::Navigation;
-use crate::render::{measure_canvas_text, measure_drawn_text, CanvasRenderer, CanvasView};
+use crate::render::{
+    measure_canvas_text, measure_drawn_text, sample_canvas_pixel, CanvasRenderer, CanvasView,
+};
 use crate::state::{Brush, BrushType, Mode, State, Tool};
 
 const RECORDING_OUTPUT_PATH: &str = "recording.rae";
@@ -266,16 +268,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         let layout = ui.layout(screen_width, screen_height, &state, &brush);
         let over_ui = layout.contains(simulated_mouse_pos);
         let mut picker_owned = false;
-
-        let pixel_color_at_mouse_pos =
-            if state.mode == Mode::UsingTool(Tool::ColorPicker) && !over_ui {
-                rl.load_image_from_screen(&rl_thread).get_color(
-                    simulated_mouse_pos.x.clamp(0.0, (screen_width - 1) as f32) as i32,
-                    simulated_mouse_pos.y.clamp(0.0, (screen_height - 1) as f32) as i32,
-                )
-            } else {
-                state.foreground_color.0
-            };
+        let mut pick_ink = false;
 
         if did_simulate {
             state.mouse_pos = simulated_mouse_pos;
@@ -289,6 +282,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             let pointer = ui.pointer(&layout, simulated_mouse_pos, left_down, picker_is_open);
             picker_owned = pointer.picker_owned;
             let canvas_left_down = pointer.canvas_down;
+            pick_ink =
+                canvas_left_down && !over_ui && state.mode == Mode::UsingTool(Tool::ColorPicker);
             let right_pressed = right_gesture.start(
                 rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_RIGHT),
                 !over_ui,
@@ -477,7 +472,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     down: canvas_left_down,
                     tool_color_open_or_closed: color_picker_info.is_some()
                         || color_picker_closed_this_frame,
-                    sampled_color: pixel_color_at_mouse_pos,
                     cycle_text: alt,
                 },
                 Duration::from_secs_f32(delta_time),
@@ -814,7 +808,20 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 },
             );
 
-            let layout = ui.layout(screen_width, screen_height, &state, &brush);
+            let mut layout = ui.layout(screen_width, screen_height, &state, &brush);
+            let mut ink_preview = None;
+            if state.mode == Mode::UsingTool(Tool::ColorPicker)
+                && !layout.contains(simulated_mouse_pos)
+            {
+                let color = sample_canvas_pixel(&drawing, &rl_thread, simulated_mouse_pos);
+                if pick_ink {
+                    state.foreground_color.0 = color;
+                    state.mode = Mode::default();
+                    layout = ui.layout(screen_width, screen_height, &state, &brush);
+                } else {
+                    ink_preview = Some(color);
+                }
+            }
             ui.draw(
                 &mut drawing,
                 &ui_font,
@@ -824,17 +831,12 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 simulated_mouse_pos,
             );
 
-            if state.mode == Mode::UsingTool(Tool::ColorPicker) && !over_ui {
-                draw_color_dropper_preview(
-                    &mut drawing,
-                    state.mouse_pos,
-                    screen_height,
-                    pixel_color_at_mouse_pos,
-                );
+            if let Some(color) = ink_preview {
+                draw_color_dropper_preview(&mut drawing, simulated_mouse_pos, screen_height, color);
 
                 draw_color_dropper_icon(
                     &mut drawing,
-                    state.mouse_pos,
+                    simulated_mouse_pos,
                     color_dropper_scaled_width,
                     color_dropper_scaled_height,
                     &color_dropper_icon,

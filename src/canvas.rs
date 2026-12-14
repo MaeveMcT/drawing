@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use raylib::prelude::{rrect, rvec2, Color, Rectangle, Vector2};
+use raylib::prelude::{rrect, rvec2, Rectangle, Vector2};
 
 use crate::document::{
     BoundingBox2D, CanvasImage, Point, Renderable, ResizeChange, Stroke, Text, TextColor, TextSize,
@@ -24,7 +24,6 @@ pub(crate) struct CanvasPointer {
     pub position: Vector2,
     pub down: bool,
     pub tool_color_open_or_closed: bool,
-    pub sampled_color: Color,
     pub cycle_text: bool,
 }
 
@@ -234,10 +233,6 @@ impl Canvas {
             }
             Tool::Text if pressed && !pointer.tool_color_open_or_closed => {
                 self.begin_text(state, position, pointer.cycle_text, &measure_text);
-            }
-            Tool::ColorPicker if pointer.down => {
-                state.foreground_color.0 = pointer.sampled_color;
-                state.mode = Mode::default();
             }
             Tool::Selection | Tool::Move => {
                 if pressed {
@@ -633,6 +628,7 @@ impl Resize {
 mod tests {
     use super::*;
     use crate::document::{TextColor, TextSize};
+    use raylib::color::Color;
 
     fn measure_text(text: &Text) -> Vector2 {
         rvec2(text.size.0 as f32, text.size.0 as f32) * text.scale
@@ -659,7 +655,6 @@ mod tests {
                 position,
                 down,
                 tool_color_open_or_closed: false,
-                sampled_color: Color::BLACK,
                 cycle_text: alt,
             },
             Duration::from_millis(100),

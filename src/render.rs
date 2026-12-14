@@ -14,6 +14,26 @@ use raylib::text::{RaylibFont, WeakFont};
 use raylib::texture::{Image, RaylibRenderTexture2D, RenderTexture2D, Texture2D};
 use raylib::{RaylibHandle, RaylibThread};
 
+/// Read the current canvas after drawing it, before overlays and the buffer swap.
+pub(crate) fn sample_canvas_pixel(
+    drawing: &RaylibDrawHandle,
+    thread: &RaylibThread,
+    position: Vector2,
+) -> Color {
+    // SAFETY: An active draw handle guarantees the render context is current.
+    // Raylib's screen readback does not flush pending draw calls itself.
+    unsafe { raylib::ffi::rlDrawRenderBatchActive() };
+    let mut image = drawing.load_image_from_screen(thread);
+    // Mouse coordinates are logical pixels; readback uses framebuffer pixels.
+    let pixel = |coord: f32, screen_size: i32, image_size: i32| {
+        ((coord * image_size as f32 / screen_size as f32) as i32).clamp(0, image_size - 1)
+    };
+    image.get_color(
+        pixel(position.x, drawing.get_screen_width(), image.width),
+        pixel(position.y, drawing.get_screen_height(), image.height),
+    )
+}
+
 fn draw_stroke(drawing: &mut RaylibMode2D<RaylibDrawHandle>, stroke: &Stroke, brush_size: f32) {
     draw_stroke_at_offset(drawing, stroke, brush_size, Vector2::zero());
 }
