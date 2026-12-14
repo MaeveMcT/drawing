@@ -131,7 +131,9 @@ cargo run --locked
 
 ### Live board (macOS and Linux)
 
-Start an opted-in window with `cargo run --locked -- run --live-board`. It prints a private local socket path. In a second terminal, set `DRAW_APP_BOARD_SOCKET` to that path and use:
+Start an opted-in window with `cargo run --locked -- run --live-board`. It prints a private local socket path and a copyable prompt with the path to the agent guide. Paste the prompt into an agent session on the same machine and add your drawing task. Without a task, the prompt asks the agent to confirm the connection without editing.
+
+To connect manually from a second terminal, set `DRAW_APP_BOARD_SOCKET` to the printed socket path and use:
 
 ```sh
 cargo run --locked -- board inspect

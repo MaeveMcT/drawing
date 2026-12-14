@@ -154,6 +154,18 @@ fn main() {
                 });
                 if let Some(board) = &board {
                     eprintln!("Live board socket: {}", board.endpoint().display());
+                    eprintln!(
+                        "\nCopy this prompt to your agent and add your task:\n\n\
+                         Help me with my open Draw-app board. First read the live board guide at `{}`.\n\
+                         From that checkout, run `cargo run --locked --quiet -- board inspect` with \
+                         `DRAW_APP_BOARD_SOCKET` set to `{}` to confirm you can see my board.\n\
+                         Follow the guide for any edits I ask for. If I haven't given you a task, \
+                         just confirm the connection without editing.\n",
+                        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                            .join("docs/live-board-agent-guide.md")
+                            .display(),
+                        board.endpoint().display(),
+                    );
                 }
                 app::run(replay_path, None, Default::default(), board);
             }
