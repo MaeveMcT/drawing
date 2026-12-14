@@ -27,7 +27,7 @@ use std::{
     time::{self, Duration, Instant},
 };
 
-use crate::diagnostics::{FrameInfo, Monitor};
+use crate::diagnostics::{FrameInfo, Monitor, ReplayTrace};
 use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
 use crate::navigation::Navigation;
 use crate::render::{measure_canvas_text, measure_drawn_text, CanvasRenderer, CanvasView};
@@ -42,6 +42,7 @@ pub struct TestSettings {
     pub snapshot_path: Option<PathBuf>,
     pub debug_replay: bool,
     pub pause_at_frame: Option<usize>,
+    pub trace_path: Option<PathBuf>,
     pub quit_after_replay: bool,
 }
 
@@ -148,10 +149,19 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             if replay_debugger.is_none() {
                 replay_input.restore_for_playback();
             }
+        } else if test_options.is_some() {
+            panic!("Could not load replay {}", replay_path.display());
         } else {
             error!("Could not load replay")
         }
     }
+    let mut trace = test_options
+        .as_ref()
+        .and_then(|options| options.trace_path.as_deref())
+        .map(|path| {
+            ReplayTrace::create(path)
+                .unwrap_or_else(|e| panic!("Could not create trace {}: {e}", path.display()))
+        });
 
     let mut navigation = Navigation::from_camera(&state.camera);
     let mut canvas = Canvas::default();
@@ -180,6 +190,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let mut last_activity = Instant::now();
     let mut title = None;
     loop {
+        // A test may leave the editor open. Never append a later interactive
+        // recording to the trace of the requested fixture.
+        if !state.is_playing_inputs {
+            trace = None;
+        }
         quit |= rl.window_should_close();
         let dirty = state.drawing.dirty() || canvas.text().is_some();
         if title
@@ -808,6 +823,29 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
             drawing.gui_unlock();
 
+            if let Some(writer) = trace
+                .as_mut()
+                .filter(|_| did_simulate && state.is_playing_inputs)
+            {
+                // Normal playback has one initialization update before frame 0.
+                // The debugger can split one frame into several event steps.
+                let frame = match &replay_debugger {
+                    Some(debugger) => debugger.scheduled_frame(),
+                    None => state.play_frame_counter.checked_sub(1),
+                };
+                if let Some(frame) = frame {
+                    let info =
+                        FrameInfo::capture(&state, &brush, mouse_drawing_pos, renderer.stats());
+                    writer
+                        .record(
+                            frame,
+                            &automation_events[..state.current_play_frame],
+                            &canvas,
+                            &info,
+                        )
+                        .expect("Could not write replay trace");
+                }
+            }
             if let Some(hud) = monitor.as_mut().filter(|_| !ui.is_clean()) {
                 // Measure work before the buffer swap, native event wait and FPS cap.
                 hud.sample(start_time.elapsed().as_secs_f32() * 1000.);

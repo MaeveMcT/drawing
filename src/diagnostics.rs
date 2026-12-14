@@ -12,6 +12,7 @@ pub(crate) struct FrameInfo {
     center: Vector2,
     zoom: f32,
     pointer: Vector2,
+    screen_pointer: Vector2,
     selected: usize,
     undo: usize,
     redo: usize,
@@ -33,12 +34,65 @@ impl FrameInfo {
             center: state.camera.target,
             zoom: state.camera.zoom,
             pointer,
+            screen_pointer: state.mouse_pos,
             selected: state.selected_things.len(),
             undo,
             redo,
             dirty: state.drawing.dirty(),
             render,
         }
+    }
+}
+
+/// The trace intentionally excludes time and FPS so two runs can be diffed.
+/// Write complete lines immediately so a paused debugger can be inspected.
+pub(crate) struct ReplayTrace {
+    file: std::fs::File,
+    consumed: usize,
+}
+impl ReplayTrace {
+    pub fn create(path: &std::path::Path) -> std::io::Result<Self> {
+        Ok(Self {
+            file: std::fs::File::create_new(path)?,
+            consumed: 0,
+        })
+    }
+    pub fn record(
+        &mut self,
+        frame: usize,
+        events: &[raylib::automation::AutomationEvent],
+        canvas: &crate::canvas::Canvas,
+        info: &FrameInfo,
+    ) -> std::io::Result<()> {
+        use std::io::Write;
+        #[derive(serde::Serialize)]
+        struct Row<'a> {
+            frame: usize,
+            event_count: usize,
+            events: Vec<String>,
+            canvas_down: bool,
+            stroke_points: usize,
+            draft_bytes: Option<usize>,
+            #[serde(flatten)]
+            info: &'a FrameInfo,
+        }
+        let row = Row {
+            frame,
+            event_count: events.len(),
+            events: events[self.consumed..]
+                .iter()
+                .map(crate::replay::describe)
+                .collect(),
+            canvas_down: canvas.pointer_down(),
+            stroke_points: canvas.stroke().map_or(0, |s| s.points.len()),
+            draft_bytes: canvas.text().map(|draft| draft.text.content.len()),
+            info,
+        };
+        let mut line = serde_json::to_vec(&row)?;
+        line.push(b'\n');
+        self.file.write_all(&line)?;
+        self.consumed = events.len();
+        Ok(())
     }
 }
 
@@ -82,7 +136,7 @@ impl Monitor {
         let height = 174.;
         let y = d.get_screen_height() as f32 - height - if replay { 134. } else { 16. };
         // Keep the passive HUD away from the pointer on the canvas.
-        let mouse = d.get_mouse_position();
+        let mouse = info.screen_pointer;
         let x = if mouse.x < width + 20. && mouse.y > y - 4. {
             d.get_screen_width() as f32 - width - 16.
         } else {
@@ -107,7 +161,12 @@ impl Monitor {
                 crate::navigation::label(info.zoom),
                 coords(info.center, info.zoom)
             ),
-            format!("Pointer {}", coords(info.pointer, info.zoom)),
+            format!(
+                "Pointer {}    Screen {:.0}, {:.0}",
+                coords(info.pointer, info.zoom),
+                mouse.x,
+                mouse.y
+            ),
         ];
         for (i, line) in lines.iter().enumerate() {
             let size = 14. * ((width - 24.) / font.measure_text(line, 14., 0.).x).min(1.);
@@ -147,6 +206,30 @@ fn coords(p: Vector2, zoom: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trace_is_readable_while_paused_and_refuses_to_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        let mut writer = ReplayTrace::create(&path).unwrap();
+        let state = State::default();
+        let info = FrameInfo::capture(
+            &state,
+            &Brush {
+                brush_type: crate::state::BrushType::Drawing,
+                brush_size: 10.,
+            },
+            Vector2::zero(),
+            crate::render::CanvasRenderer::default().stats(),
+        );
+        writer
+            .record(9, &[], &crate::canvas::Canvas::default(), &info)
+            .unwrap();
+        assert!(ReplayTrace::create(&path).is_err());
+        let row: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(row["frame"], 9);
+        assert_eq!(row["events"], serde_json::json!([]));
+        assert_eq!(row["render"]["scene"], "direct");
+    }
     #[test]
     fn timing_window_excludes_unfilled_slots_and_retires_spikes() {
         let mut m = Monitor::default();

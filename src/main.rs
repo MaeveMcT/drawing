@@ -45,6 +45,9 @@ enum Commands {
         /// Run from the start and pause after this zero-based frame.
         #[arg(long, requires = "debug_replay")]
         pause_at_frame: Option<usize>,
+        /// Write one JSON line per simulated replay update to a new file.
+        #[arg(long)]
+        trace_path: Option<PathBuf>,
         /// Put this PNG on the clipboard for the duration of the replay test.
         #[arg(long, conflicts_with = "clipboard_text_path")]
         clipboard_image_path: Option<PathBuf>,
@@ -73,6 +76,7 @@ fn main() {
                 snapshot_path,
                 debug_replay,
                 pause_at_frame,
+                trace_path,
                 clipboard_image_path,
                 clipboard_text_path,
                 quit_after_replay,
@@ -107,6 +111,7 @@ fn main() {
                         snapshot_path,
                         debug_replay,
                         pause_at_frame,
+                        trace_path,
                         quit_after_replay,
                     }),
                 )
