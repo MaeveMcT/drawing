@@ -167,6 +167,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let mut right_gesture = CanvasGesture::default();
     let mut overlay_keys = OverlayKeys::default();
     let mut quit = false;
+    let mut last_activity = Instant::now();
     let mut title = None;
     loop {
         quit |= rl.window_should_close();
@@ -188,7 +189,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         let delta_time = if state.is_playing_inputs {
             seconds_per_frame
         } else {
-            rl.get_frame_time()
+            rl.get_frame_time().min(0.05)
         };
         let current_fps = rl.get_fps();
 
@@ -211,8 +212,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         // TODO(reece): Use shaders for line drawing?
         //
         // TODO(reece): Installable so it's searchable as a program
-        // TODO(reece): Optimize this so we're not smashing the cpu/gpu whilst doing nothing (only
-        // update on user input?)
 
         let start_time = Instant::now();
         screen_width = rl.get_screen_width();
@@ -450,6 +449,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             if let Some(command) = ui_command.filter(|command| !keys.pressed.contains(command)) {
                 keys.pressed.push(command);
             }
+            let input_active = !keys.pressed.is_empty() || !keys.held.is_empty();
             let mut opened = false;
             for command in commands.ready(
                 keys.pressed,
@@ -532,6 +532,17 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     }
                     None | Some(Effect::PlayRecording) => {}
                 }
+            }
+            if input_active
+                || left_down
+                || middle_gesture.canvas_owned
+                || right_gesture.canvas_owned
+                || rl.is_key_down(KeyboardKey::KEY_BACKSPACE)
+                || rl.is_window_resized()
+                || simulated_mouse_pos != last_mouse_pos
+                || rl.get_mouse_wheel_move() != 0.
+            {
+                last_activity = Instant::now();
             }
             if !opened && state.mode != Mode::TypingText {
                 for command in keys.held {
@@ -644,6 +655,18 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
 
         {
             let mut drawing = rl.begin_drawing(&rl_thread);
+            // EndDrawing swaps buffers before blocking in GLFW. Never sleep
+            // through a held command, recording, close request or replay step.
+            if !quit
+                && test_options.is_none()
+                && !state.is_playing_inputs
+                && !state.is_recording_inputs
+                && last_activity.elapsed() > Duration::from_millis(250)
+            {
+                drawing.enable_event_waiting();
+            } else {
+                drawing.disable_event_waiting();
+            }
             renderer.draw(
                 &mut drawing,
                 &font,

@@ -7,10 +7,11 @@ use crate::gui::debug_draw_center_crosshair;
 use crate::state::{Brush, Mode, State, Tool};
 use log::error;
 use raylib::color::Color;
+use raylib::drawing::RaylibTextureModeExt;
 use raylib::drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2D, RaylibMode2DExt};
 use raylib::math::{rrect, rvec2, Rectangle, Vector2};
 use raylib::text::{RaylibFont, WeakFont};
-use raylib::texture::{Image, Texture2D};
+use raylib::texture::{Image, RaylibRenderTexture2D, RenderTexture2D, Texture2D};
 use raylib::{RaylibHandle, RaylibThread};
 
 fn draw_stroke(drawing: &mut RaylibMode2D<RaylibDrawHandle>, stroke: &Stroke, brush_size: f32) {
@@ -18,7 +19,7 @@ fn draw_stroke(drawing: &mut RaylibMode2D<RaylibDrawHandle>, stroke: &Stroke, br
 }
 
 fn draw_stroke_at_offset(
-    drawing: &mut RaylibMode2D<RaylibDrawHandle>,
+    drawing: &mut impl RaylibDraw,
     stroke: &Stroke,
     brush_size: f32,
     offset: Vector2,
@@ -78,7 +79,7 @@ fn spacing(face: Typeface, size: f32) -> f32 {
 
 fn draw_thing_at_offset(
     fonts: &CanvasFonts,
-    drawing: &mut RaylibMode2D<RaylibDrawHandle>,
+    drawing: &mut impl RaylibDraw,
     thing: &Thing,
     offset: Vector2,
     image_texture: Option<&Texture2D>,
@@ -188,16 +189,56 @@ pub(crate) struct CanvasView {
     pub debugging: bool,
 }
 
+#[derive(PartialEq)]
+struct SurfaceKey {
+    width: i32,
+    height: i32,
+    zoom: f32,
+    rotation: f32,
+    background: Color,
+    editing: Option<ThingKey>,
+}
+
 #[derive(Default)]
 pub(crate) struct CanvasRenderer {
     index: crate::spatial::SpatialIndex,
     view: Option<Rectangle>,
     visible: Vec<ThingKey>,
     moving: HashSet<ThingKey>,
+    surface: Option<RenderTexture2D>,
+    surface_key: Option<SurfaceKey>,
     textures: HashMap<ThingKey, (usize, Texture2D)>,
 }
 
 impl CanvasRenderer {
+    fn draw_objects(
+        &self,
+        drawing: &mut impl RaylibDraw,
+        fonts: &CanvasFonts,
+        state: &State,
+        editing: Option<ThingKey>,
+    ) {
+        for layer in RENDER_LAYERS {
+            for &key in &self.visible {
+                let Some(thing) = state.drawing.thing(key) else {
+                    continue;
+                };
+                if thing.kind.render_layer() == layer
+                    && Some(key) != editing
+                    && !self.moving.contains(&key)
+                {
+                    draw_thing_at_offset(
+                        fonts,
+                        drawing,
+                        thing,
+                        Vector2::zero(),
+                        self.textures.get(&key).map(|(_, texture)| texture),
+                    );
+                }
+            }
+        }
+    }
+
     pub(crate) fn draw(
         &self,
         drawing: &mut RaylibDrawHandle,
@@ -211,33 +252,26 @@ impl CanvasRenderer {
         let screen_height = drawing.get_screen_height();
         let measure_text = |text: &Text| measure_canvas_text(font, text);
         let move_offset = canvas.move_offset();
-        let editing = canvas.text().and_then(|draft| draft.target);
-
+        drawing.clear_background(state.drawing.background_color.0);
+        if let Some(surface) = &self.surface {
+            let texture = surface.texture();
+            drawing.draw_texture_pro(
+                texture,
+                rrect(0, 0, texture.width, -texture.height),
+                rrect(0, 0, screen_width, screen_height),
+                Vector2::zero(),
+                0.,
+                Color::WHITE,
+            );
+        }
         let mut drawing_camera = drawing.begin_mode2D(state.camera);
-
-        drawing_camera.clear_background(state.drawing.background_color.0);
-
-        // Render from back to front. Each pass preserves insertion order within its layer
-        // and avoids allocating or sorting a render list every frame.
-        for layer in RENDER_LAYERS {
-            for &thing_key in &self.visible {
-                let Some(thing) = state.drawing.thing(thing_key) else {
-                    continue;
-                };
-                if Some(thing_key) == editing || thing.kind.render_layer() != layer {
-                    continue;
-                }
-
-                if !self.moving.contains(&thing_key) {
-                    draw_thing_at_offset(
-                        font,
-                        &mut drawing_camera,
-                        thing,
-                        Vector2::zero(),
-                        self.textures.get(&thing_key).map(|(_, texture)| texture),
-                    );
-                }
-            }
+        if self.surface.is_none() {
+            self.draw_objects(
+                &mut drawing_camera,
+                font,
+                state,
+                canvas.text().and_then(|d| d.target),
+            );
         }
 
         // Debug and selection decoration are overlays and should not be covered by content.
@@ -356,7 +390,19 @@ impl CanvasRenderer {
         let moving = state.mode == Mode::UsingTool(Tool::Move)
             && canvas.move_offset().is_some()
             && !state.selected_things.is_empty();
-        if self.view == Some(view) && changes.is_empty() && moving == !self.moving.is_empty() {
+        let key = SurfaceKey {
+            width: rl.get_render_width(),
+            height: rl.get_render_height(),
+            zoom: state.camera.zoom,
+            rotation: state.camera.rotation,
+            background: state.drawing.background_color.0,
+            editing: canvas.text().and_then(|draft| draft.target),
+        };
+        if self.view == Some(view)
+            && changes.is_empty()
+            && moving != self.moving.is_empty()
+            && self.surface_key.as_ref() == Some(&key)
+        {
             return;
         }
         let measure = |text: &Text| measure_drawn_text(fonts, text);
@@ -376,6 +422,36 @@ impl CanvasRenderer {
             self.moving.extend(&state.selected_things);
         }
         self.sync_textures(&state.drawing, rl, thread);
+        // Cache only dense, opaque scenes. Keep interactive previews, selection,
+        // the cursor and all chrome out of the cached pixels.
+        let mut surface = self
+            .surface
+            .take()
+            .filter(|s| s.texture().width == key.width && s.texture().height == key.height);
+        if self.visible.len() >= 128
+            && key.background.a == 255
+            && key.width > 0
+            && key.height > 0
+            && width > 0.
+            && (key.width as i64 * key.height as i64) <= 16_777_216
+        {
+            if surface.is_none() {
+                surface = rl
+                    .load_render_texture(thread, key.width as u32, key.height as u32)
+                    .ok();
+            }
+            if let Some(target) = surface.as_mut() {
+                let scale = key.width as f32 / width;
+                let mut camera = state.camera;
+                camera.offset *= scale;
+                camera.zoom *= scale;
+                let mut pass = rl.begin_texture_mode(thread, target);
+                pass.clear_background(key.background);
+                self.draw_objects(&mut pass.begin_mode2D(camera), fonts, state, key.editing);
+            }
+            self.surface = surface;
+        }
+        self.surface_key = Some(key);
     }
 
     fn sync_textures(&mut self, drawing: &Drawing, rl: &mut RaylibHandle, thread: &RaylibThread) {
