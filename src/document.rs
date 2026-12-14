@@ -123,6 +123,14 @@ pub struct BoundingBox2D {
 }
 
 impl BoundingBox2D {
+    /// Enclose two object bounds, whose corners are already ordered.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            min: rvec2(self.min.x.min(other.min.x), self.min.y.min(other.min.y)),
+            max: rvec2(self.max.x.max(other.max.x), self.max.y.max(other.max.y)),
+        }
+    }
+
     pub fn rect(&self) -> Rectangle {
         let x = self.min.x.min(self.max.x);
         let y = self.min.y.min(self.max.y);

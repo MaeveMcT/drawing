@@ -143,6 +143,10 @@ impl Drawing {
         keys
     }
 
+    pub fn groups(&self) -> impl Iterator<Item = &[ThingKey]> {
+        self.groups.iter().map(Vec::as_slice)
+    }
+
     pub fn groups_intersecting<'a>(
         &'a self,
         keys: &[ThingKey],

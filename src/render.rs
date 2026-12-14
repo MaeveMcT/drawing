@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::canvas::{selection_handle, Canvas, TextDraft};
+use crate::canvas::{selection_bounds, selection_handle, Canvas, TextDraft};
 use crate::document::{Renderable, Stroke, Text, Thing, ThingKey};
 use crate::drawing::Drawing;
 use crate::gui::debug_draw_center_crosshair;
@@ -325,20 +325,6 @@ impl CanvasRenderer {
                 }
             }
         }
-        if move_offset.is_none() {
-            for selected_key in &state.selected_things {
-                if let Some(thing) = state.drawing.thing(*selected_key) {
-                    if let Some(bounds) = thing.bounding_box(&measure_text) {
-                        drawing_camera.draw_rectangle_lines_ex(
-                            bounds.rect(),
-                            pixel,
-                            Color::DARKRED,
-                        );
-                    }
-                }
-            }
-        }
-
         if let Some(drag_box) = state.mouse_drag_box {
             drawing_camera.draw_rectangle_lines_ex(drag_box.rect(), pixel, Color::TEAL);
         }
@@ -362,26 +348,21 @@ impl CanvasRenderer {
                         }
                     }
                 }
-
-                // Draw bounding boxes for the preview
-                for selected_key in &state.selected_things {
-                    if let Some(thing) = state.drawing.thing(*selected_key) {
-                        if let Some(mut bbox) = thing.bounding_box(&measure_text) {
-                            // Offset the bounding box to show preview position
-                            bbox.min.x += move_diff.x;
-                            bbox.min.y += move_diff.y;
-                            bbox.max.x += move_diff.x;
-                            bbox.max.y += move_diff.y;
-                            drawing_camera.draw_rectangle_lines_ex(bbox.rect(), pixel, Color::LIME);
-                        }
-                    }
-                }
             }
+        }
 
-            if move_offset.is_none() {
-                if let Some((_, handle)) = selection_handle(state, &measure_text) {
-                    drawing_camera.draw_rectangle_rec(handle, Color::DARKRED);
-                }
+        let (offset, outline) = move_offset.map_or((Vector2::zero(), Color::DARKRED), |offset| {
+            (offset, Color::LIME)
+        });
+        for bounds in selection_bounds(state, &measure_text) {
+            let mut rect = bounds.rect();
+            rect.x += offset.x;
+            rect.y += offset.y;
+            drawing_camera.draw_rectangle_lines_ex(rect, pixel, outline);
+        }
+        if state.mode == Mode::UsingTool(Tool::Move) && move_offset.is_none() {
+            if let Some((_, handle)) = selection_handle(state, &measure_text) {
+                drawing_camera.draw_rectangle_rec(handle, Color::DARKRED);
             }
         }
 

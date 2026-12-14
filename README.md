@@ -24,7 +24,7 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 ### Selecting and pasting
 
 - Press **G** to click or drag the frontmost object. Ink takes priority over text, then images. Drag from empty space to select multiple objects, and drag any selected member to move the selection. Click empty space or press **Esc** to deselect.
-- **Ctrl/Cmd+G** groups the selection. Click any member later to select the whole group. **Ctrl/Cmd+Shift+G** ungroups without moving anything. Groups are saved with the drawing, and both commands support undo and redo. Grouping existing groups merges them into a single group, not a nested one.
+- **Ctrl/Cmd+G** groups the selection into one bounding box. Drag a member or empty space inside the box to move the whole group. **Ctrl/Cmd+Shift+G** restores the individual boxes without moving anything. Groups are saved with the drawing, and both commands support undo and redo. Grouping existing groups merges them into a single group, not a nested one.
 - Drag the bottom-right handle to resize any selection proportionally, including mixed groups. Brush strokes and shapes scale in both size and line thickness.
 - **Ctrl/Cmd+V** pastes at the pointer and selects the result immediately. Use **T** and click a label to edit it. While typing, paste inserts text into the draft instead.
 - Copy PNG or JPEG files in Finder and paste them together, or drop files on the canvas. Each image is independent. Unsupported files are skipped with a brief notice.

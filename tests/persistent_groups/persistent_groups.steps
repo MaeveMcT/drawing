@@ -8,15 +8,15 @@ key Ctrl+G
 key Z
 key R
 
-# Drag one member to move the group after reselecting it.
-drag 450 300 470 320
+# Grab the empty middle of a deselected group and move both members.
+drag 450 330 470 350
 
-# Undo Ungroup: dragging the second member again should move both.
+# Undo Ungroup: the middle should be draggable again.
 key Ctrl+Shift+G
 key Z
-drag 470 380 490 400
+drag 470 350 490 370
 
-# Ungroup for real, deselect, and move only the first line.
+# Ungroup for real. The same empty space no longer moves either line.
 key Ctrl+Shift+G
-click 520 430
+drag 490 370 510 370
 drag 490 340 510 350

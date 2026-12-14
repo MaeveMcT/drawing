@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use raylib::prelude::{rrect, rvec2, Rectangle, Vector2};
 
@@ -332,7 +335,22 @@ impl Canvas {
                     .is_some_and(|b| b.rect().check_collision_point_rec(position)),
             })
             .max_by_key(|(_, t)| t.kind.render_layer())
-            .map(|(key, _)| key);
+            .map(|(key, _)| key)
+            // Empty space in a group is a drag target, but it must not cover
+            // actual objects. For overlapping gaps, pick the frontmost group.
+            .or_else(|| {
+                state
+                    .drawing
+                    .groups()
+                    .filter(|members| {
+                        combined_bounds(state, members, measure_text)
+                            .is_some_and(|bounds| bounds.rect().check_collision_point_rec(position))
+                    })
+                    .flatten()
+                    .filter_map(|&key| state.drawing.thing(key).map(|thing| (key, thing)))
+                    .max_by_key(|(key, thing)| (thing.kind.render_layer(), *key))
+                    .map(|(key, _)| key)
+            });
         if let Some(key) = hit {
             if !state.selected_things.contains(&key) {
                 state.select(vec![key]);
@@ -589,25 +607,50 @@ fn text_at(state: &State, position: Vector2, content: String) -> Text {
     }
 }
 
+fn combined_bounds(
+    state: &State,
+    keys: &[ThingKey],
+    measure_text: &impl Fn(&Text) -> Vector2,
+) -> Option<BoundingBox2D> {
+    keys.iter()
+        .filter_map(|&key| state.drawing.thing(key))
+        .filter_map(|thing| thing.bounding_box(measure_text))
+        .reduce(BoundingBox2D::union)
+}
+
+/// One outline per selected group and one per ungrouped object.
+pub(crate) fn selection_bounds(
+    state: &State,
+    measure_text: &impl Fn(&Text) -> Vector2,
+) -> Vec<BoundingBox2D> {
+    if state.selected_things.is_empty() {
+        return Vec::new();
+    }
+    let mut grouped = HashSet::new();
+    let mut bounds: Vec<_> = state
+        .drawing
+        .groups_intersecting(&state.selected_things)
+        .filter_map(|members| {
+            grouped.extend(members.iter().copied());
+            combined_bounds(state, members, measure_text)
+        })
+        .collect();
+    bounds.extend(
+        state
+            .selected_things
+            .iter()
+            .filter(|key| !grouped.contains(key))
+            .filter_map(|&key| state.drawing.thing(key))
+            .filter_map(|thing| thing.bounding_box(measure_text)),
+    );
+    bounds
+}
+
 pub(crate) fn selection_handle(
     state: &State,
     measure_text: &impl Fn(&Text) -> Vector2,
 ) -> Option<(Vector2, Rectangle)> {
-    let bounds = state
-        .selected_things
-        .iter()
-        .filter_map(|key| state.drawing.thing(*key))
-        .filter_map(|thing| thing.bounding_box(measure_text))
-        .reduce(|combined, bounds| BoundingBox2D {
-            min: rvec2(
-                combined.min.x.min(bounds.min.x),
-                combined.min.y.min(bounds.min.y),
-            ),
-            max: rvec2(
-                combined.max.x.max(bounds.max.x),
-                combined.max.y.max(bounds.max.y),
-            ),
-        })?;
+    let bounds = combined_bounds(state, &state.selected_things, measure_text)?;
     let size = 14.0 * state.units_per_pixel();
     let handle = rrect(
         bounds.max.x - size / 2.0,
@@ -871,6 +914,43 @@ mod tests {
             pointer(&mut canvas, &mut state, at, false);
             assert_eq!(state.selected_things, [key]);
         }
+    }
+
+    #[test]
+    fn grouping_replaces_member_outlines_without_changing_their_geometry() {
+        let mut state = State::default();
+        let keys: Vec<_> = [20, 80, 140, 200, 260]
+            .into_iter()
+            .map(|x| {
+                let text = text_at(&state, rvec2(x, 20), "Label".into());
+                state.drawing.add_thing_with_undo(Thing {
+                    kind: Renderable::Text(text),
+                })
+            })
+            .collect();
+        state.select(keys.clone());
+        let outlines = |state: &State| {
+            selection_bounds(state, &measure_text)
+                .into_iter()
+                .map(|bounds| bounds.rect())
+                .collect::<Vec<_>>()
+        };
+        let original = outlines(&state);
+        assert_eq!(original.len(), 5);
+        state.drawing.group_with_undo(&keys[..2]);
+        state.drawing.group_with_undo(&keys[2..4]);
+        let mut first_group = original[0];
+        first_group.width += original[1].x - original[0].x;
+        let mut second_group = original[2];
+        second_group.width += original[3].x - original[2].x;
+        let grouped = outlines(&state);
+        assert_eq!(grouped.len(), 3);
+        assert!(grouped.contains(&first_group));
+        assert!(grouped.contains(&second_group));
+        assert!(grouped.contains(&original[4]));
+
+        state.drawing.ungroup_with_undo(&keys);
+        assert_eq!(outlines(&state), original);
     }
 
     #[test]
