@@ -36,7 +36,7 @@ fn bounds(thing: &Thing, measure: &impl Fn(&Text) -> Vector2) -> Option<Rectangl
 
 #[derive(Default)]
 pub(crate) struct SpatialIndex {
-    bounds: HashMap<ThingKey, Rectangle>,
+    bounds: slotmap::SecondaryMap<ThingKey, Rectangle>,
     grid: HashMap<Cell, HashSet<ThingKey>>,
     large: HashSet<ThingKey>,
 }
@@ -47,7 +47,7 @@ impl SpatialIndex {
         thing: Option<&Thing>,
         measure: &impl Fn(&Text) -> Vector2,
     ) {
-        if let Some(old) = self.bounds.remove(&key) {
+        if let Some(old) = self.bounds.remove(key) {
             if let Some(range) = cells(old, 64) {
                 for cell in range {
                     if let Some(bucket) = self.grid.get_mut(&cell) {
@@ -75,20 +75,36 @@ impl SpatialIndex {
     }
     pub fn query(&self, view: Rectangle, keys: &mut Vec<ThingKey>) {
         keys.clear();
-        if let Some(range) = cells(view, 4096) {
-            for cell in range {
-                if let Some(bucket) = self.grid.get(&cell) {
-                    keys.extend(bucket);
+        // When many objects are visible, scanning contiguous slot bounds in
+        // stacking order is cheaper than sorting overlapping hash buckets.
+        let scan = |out: &mut Vec<ThingKey>| {
+            out.clear();
+            out.extend(
+                self.bounds
+                    .iter()
+                    .filter_map(|(k, b)| view.check_collision_recs(b).then_some(k)),
+            );
+        };
+        let Some(range) = cells(view, 4096) else {
+            return scan(keys);
+        };
+        let threshold = self.bounds.len() / 4;
+        if self.large.len() > threshold {
+            return scan(keys);
+        }
+        keys.extend(&self.large);
+        for cell in range {
+            if let Some(bucket) = self.grid.get(&cell) {
+                if keys.len() + bucket.len() > threshold {
+                    return scan(keys);
                 }
+                keys.extend(bucket);
             }
-            keys.extend(&self.large);
-        } else {
-            keys.extend(self.bounds.keys());
         }
         // SlotMap iterates slots in index order. Never draw in hash order.
         keys.sort_unstable();
         keys.dedup();
-        keys.retain(|key| view.check_collision_recs(&self.bounds[key]));
+        keys.retain(|key| view.check_collision_recs(&self.bounds[*key]));
     }
 }
 
@@ -119,10 +135,15 @@ mod tests {
         let mut idx = SpatialIndex::default();
         let a = d.add_thing_with_undo(line(-100000., 200000.));
         let b = d.add_thing_with_undo(line(-900., 1800.));
+        for i in 1..100 {
+            d.add_thing_with_undo(line(5000. * i as f32, 20.));
+        }
         for (k, t) in d.things() {
             idx.update(k, Some(t), &|_| unreachable!());
         }
         let mut keys = vec![];
+        idx.query(rrect(-500000., -500000., 1000000., 1000000.), &mut keys);
+        assert_eq!(keys, d.things().map(|(k, _)| k).collect::<Vec<_>>());
         let view = rrect(-20., 4., 40., 40.);
         idx.query(view, &mut keys);
         assert_eq!(keys, [a, b]);
