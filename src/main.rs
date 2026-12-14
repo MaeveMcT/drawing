@@ -8,6 +8,7 @@ mod canvas;
 mod clipboard;
 mod commands;
 mod document;
+mod drawing;
 mod gui;
 mod input;
 mod persistence;

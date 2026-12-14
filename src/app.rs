@@ -29,7 +29,7 @@ use std::{
 use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
 use crate::gui::debug_draw_info;
 use crate::render::{measure_canvas_text, CanvasRenderer, CanvasView};
-use crate::state::{Brush, BrushType, Drawing, Mode, State, Tool};
+use crate::state::{Brush, BrushType, Mode, State, Tool};
 
 const RECORDING_OUTPUT_PATH: &str = "recording.rae";
 
@@ -113,12 +113,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
 
     let mut state = State {
         camera,
-        drawing: Drawing {
-            locations: vec![rvec2(500, 500), rvec2(1500, 500), rvec2(3500, 500)],
-            ..Drawing::default()
-        },
         ..State::default()
     };
+    state.drawing.locations = vec![rvec2(500, 500), rvec2(1500, 500), rvec2(3500, 500)];
 
     let mut ui = WhiteboardUi::default();
 
@@ -509,7 +506,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             last_mouse_pos = state.mouse_pos;
         }
 
-        renderer.sync_textures(&state.drawing.things, &mut rl, &rl_thread);
+        renderer.sync_textures(&state.drawing, &mut rl, &rl_thread);
 
         {
             let mut drawing = rl.begin_drawing(&rl_thread);

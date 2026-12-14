@@ -7,7 +7,7 @@ use raylib::{
     math::{rvec2, Rectangle, Vector2},
 };
 use serde::{Deserialize, Serialize};
-use slotmap::{new_key_type, SlotMap};
+use slotmap::new_key_type;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 pub struct TextColor(pub Color);
@@ -188,9 +188,7 @@ impl Stroke {
     }
 }
 
-// TODO: things and things_graveyard should have different key types probably
 new_key_type! { pub(crate) struct ThingKey; }
-pub(crate) type Things = SlotMap<ThingKey, Thing>;
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
 pub(crate) enum ResizeGeometry {

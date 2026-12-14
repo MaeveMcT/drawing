@@ -83,9 +83,8 @@ pub fn debug_draw_info(
 ) {
     let number_of_strokes = state
         .drawing
-        .things
-        .values()
-        .filter(|thing| matches!(thing.kind, Renderable::Stroke(_)))
+        .things()
+        .filter(|(_, thing)| matches!(thing.kind, Renderable::Stroke(_)))
         .count();
     let bounds = rrect(16, drawing.get_screen_height() - 88, 240, 72);
     surface(drawing, bounds);

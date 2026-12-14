@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use crate::canvas::{selection_handle, Canvas};
-use crate::document::{Renderable, Stroke, Text, Thing, ThingKey, Things};
+use crate::document::{Renderable, Stroke, Text, Thing, ThingKey};
+use crate::drawing::Drawing;
 use crate::gui::debug_draw_center_crosshair;
 use crate::state::{Brush, Mode, State, Tool};
 use log::error;
@@ -130,11 +131,11 @@ fn draw_brush_marker(
 }
 
 fn draw_bounding_boxes(
-    things: &Things,
+    drawing: &Drawing,
     drawing_camera: &mut RaylibMode2D<'_, RaylibDrawHandle<'_>>,
     font: &WeakFont,
 ) {
-    for (_, thing) in things {
+    for (_, thing) in drawing.things() {
         let bounding_box = thing
             .bounding_box(&|text| measure_canvas_text(font, text))
             .unwrap();
@@ -212,7 +213,7 @@ impl CanvasRenderer {
         // Render from back to front. Each pass preserves insertion order within its layer
         // and avoids allocating or sorting a render list every frame.
         for layer in RENDER_LAYERS {
-            for (thing_key, thing) in &state.drawing.things {
+            for (thing_key, thing) in state.drawing.things() {
                 if thing.kind.render_layer() != layer {
                     continue;
                 }
@@ -232,11 +233,11 @@ impl CanvasRenderer {
 
         // Debug and selection decoration are overlays and should not be covered by content.
         if cursor.debugging {
-            draw_bounding_boxes(&state.drawing.things, &mut drawing_camera, font);
+            draw_bounding_boxes(&state.drawing, &mut drawing_camera, font);
         }
         if move_offset.is_none() {
             for selected_key in &state.selected_things {
-                if let Some(thing) = state.drawing.things.get(*selected_key) {
+                if let Some(thing) = state.drawing.thing(*selected_key) {
                     if let Some(bounds) = thing.bounding_box(&measure_text) {
                         drawing_camera.draw_rectangle_lines_ex(bounds.rect(), 1.0, Color::DARKRED);
                     }
@@ -254,7 +255,7 @@ impl CanvasRenderer {
                 // Keep the same back-to-front ordering in the move preview.
                 for layer in RENDER_LAYERS {
                     for selected_key in &state.selected_things {
-                        if let Some(thing) = state.drawing.things.get(*selected_key) {
+                        if let Some(thing) = state.drawing.thing(*selected_key) {
                             if thing.kind.render_layer() == layer {
                                 draw_thing_at_offset(
                                     &mut drawing_camera,
@@ -269,7 +270,7 @@ impl CanvasRenderer {
 
                 // Draw bounding boxes for the preview
                 for selected_key in &state.selected_things {
-                    if let Some(thing) = state.drawing.things.get(*selected_key) {
+                    if let Some(thing) = state.drawing.thing(*selected_key) {
                         if let Some(mut bbox) = thing.bounding_box(&measure_text) {
                             // Offset the bounding box to show preview position
                             bbox.min.x += move_diff.x;
@@ -327,18 +328,18 @@ impl CanvasRenderer {
 
     pub(crate) fn sync_textures(
         &mut self,
-        things: &Things,
+        drawing: &Drawing,
         rl: &mut RaylibHandle,
         thread: &RaylibThread,
     ) {
         self.textures.retain(|key, _| {
             matches!(
-                things.get(*key).map(|thing| &thing.kind),
+                drawing.thing(*key).map(|thing| &thing.kind),
                 Some(Renderable::Image(_))
             )
         });
 
-        for (key, thing) in things {
+        for (key, thing) in drawing.things() {
             let Renderable::Image(canvas_image) = &thing.kind else {
                 continue;
             };

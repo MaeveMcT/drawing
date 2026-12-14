@@ -100,20 +100,20 @@ impl<'a> From<&'a State> for StateSnapshot<'a> {
     fn from(state: &'a State) -> Self {
         let things = state
             .drawing
-            .things
-            .values()
-            .map(|thing| match &thing.kind {
+            .things()
+            .map(|(_, thing)| match &thing.kind {
                 Renderable::Stroke(stroke) => SnapshotThing::Stroke(stroke.into()),
                 Renderable::Text(text) => SnapshotThing::Text(text.into()),
                 Renderable::Image(image) => SnapshotThing::Image(image.into()),
             })
             .collect();
 
+        let (undo_depth, redo_depth, graveyard_size) = state.drawing.history_counts();
         Self {
             things,
-            undo_depth: state.drawing.undo_actions.len(),
-            redo_depth: state.drawing.redo_actions.len(),
-            graveyard_size: state.drawing.things_graveyard.len(),
+            undo_depth,
+            redo_depth,
+            graveyard_size,
             camera: SnapshotCamera {
                 offset: state.camera.offset,
                 target: state.camera.target,

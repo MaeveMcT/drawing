@@ -117,8 +117,7 @@ impl Canvas {
             let selection = bounds.rect();
             state.selected_things = state
                 .drawing
-                .things
-                .iter()
+                .things()
                 .filter(|(_, thing)| {
                     thing
                         .bounding_box(measure_text)
@@ -259,7 +258,7 @@ pub(crate) fn selection_handle(
     let bounds = state
         .selected_things
         .iter()
-        .filter_map(|key| state.drawing.things.get(*key))
+        .filter_map(|key| state.drawing.thing(*key))
         .filter(|thing| matches!(thing.kind, Renderable::Text(_) | Renderable::Image(_)))
         .filter_map(|thing| thing.bounding_box(measure_text))
         .reduce(|combined, bounds| BoundingBox2D {
@@ -332,12 +331,12 @@ mod tests {
         pointer(&mut canvas, &mut state, rvec2(10, 20), true);
         state.foreground_color.0 = Color::BLUE;
         pointer(&mut canvas, &mut state, rvec2(20, 30), true);
-        assert!(state.drawing.things.is_empty());
+        assert!(state.drawing.things().next().is_none());
         assert_eq!(canvas.stroke().unwrap().points.len(), 2);
 
         pointer(&mut canvas, &mut state, rvec2(30, 40), false);
         assert!(canvas.stroke().is_none());
-        let Renderable::Stroke(stroke) = &state.drawing.things.values().next().unwrap().kind else {
+        let Renderable::Stroke(stroke) = &state.drawing.things().next().unwrap().1.kind else {
             panic!("expected stroke");
         };
         assert_eq!(stroke.color, Color::RED);
@@ -345,8 +344,8 @@ mod tests {
             stroke.points,
             [Point { x: 10.0, y: 20.0 }, Point { x: 20.0, y: 30.0 }]
         );
-        state.undo();
-        assert!(state.drawing.things.is_empty());
+        state.drawing.undo();
+        assert!(state.drawing.things().next().is_none());
     }
 
     #[test]
@@ -372,10 +371,10 @@ mod tests {
         }
         assert!(canvas.stroke().is_none());
         assert_eq!(state.mode, Mode::UsingTool(Tool::Text));
-        assert_eq!(state.drawing.things.len(), 1);
+        assert_eq!(state.drawing.things().count(), 1);
         assert!(commands.ready([], false, false).is_empty());
-        state.undo();
-        assert!(state.drawing.things.is_empty());
+        state.drawing.undo();
+        assert!(state.drawing.things().next().is_none());
     }
 
     #[test]
@@ -391,7 +390,7 @@ mod tests {
         canvas.paste(&mut state, rvec2(100, 200), Paste::Text("π!".into()));
         canvas.edit_text(&mut state, true, false, None);
         assert_eq!(canvas.text().unwrap().content, "éπ");
-        assert!(state.drawing.things.is_empty());
+        assert!(state.drawing.things().next().is_none());
 
         state.text_size = TextSize(24);
         state.text_color = TextColor(Color::BLUE);
@@ -402,8 +401,8 @@ mod tests {
         assert_eq!(only_text(&state).position, Some(rvec2(20, 30)));
         assert_eq!(only_text(&state).size, TextSize(24));
         assert_eq!(only_text(&state).color, TextColor(Color::BLUE));
-        state.undo();
-        assert!(state.drawing.things.is_empty());
+        state.drawing.undo();
+        assert!(state.drawing.things().next().is_none());
     }
 
     #[test]
@@ -418,7 +417,7 @@ mod tests {
         assert_eq!(only_text(&state).position, Some(rvec2(30, 50)));
         assert!(canvas.move_offset().is_none());
         assert!(state.selected_things.is_empty());
-        state.undo();
+        state.drawing.undo();
         assert_eq!(only_text(&state).position, Some(rvec2(20, 30)));
     }
 
@@ -430,13 +429,13 @@ mod tests {
         pointer(&mut canvas, &mut state, rvec2(45, 50), true);
         pointer(&mut canvas, &mut state, rvec2(70, 70), true);
         assert_eq!(only_text(&state).size, TextSize(40));
-        assert_eq!(state.drawing.undo_actions.len(), 1);
+        assert_eq!(state.drawing.history_counts().0, 1);
 
         pointer(&mut canvas, &mut state, rvec2(95, 90), false);
         assert_eq!(only_text(&state).size, TextSize(60));
-        state.undo();
+        state.drawing.undo();
         assert_eq!(only_text(&state).size, TextSize(20));
-        state.redo();
+        state.drawing.redo();
         assert_eq!(only_text(&state).size, TextSize(60));
     }
 
@@ -457,8 +456,8 @@ mod tests {
     }
 
     fn only_text(state: &State) -> &Text {
-        assert_eq!(state.drawing.things.len(), 1);
-        let Renderable::Text(text) = &state.drawing.things.values().next().unwrap().kind else {
+        assert_eq!(state.drawing.things().count(), 1);
+        let Renderable::Text(text) = &state.drawing.things().next().unwrap().1.kind else {
             panic!("expected text");
         };
         text

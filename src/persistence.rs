@@ -1,21 +1,69 @@
-use std::fs::File;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, BufReader, Write},
+    path::Path,
+};
 
 use raylib::{camera::Camera2D, math::Vector2};
 use serde::{Deserialize, Serialize};
+use slotmap::{SecondaryMap, SlotMap};
 
 use crate::{
-    document::{TextColor, TextSize},
-    state::{Drawing, ForegroundColor, OpenedDrawing, State},
+    document::{Action, TextColor, TextSize, Thing, ThingKey},
+    drawing::{BackgroundColor, Drawing},
+    state::{ForegroundColor, OpenedDrawing, State},
 };
 
-/// The existing unversioned format. The live session is never deserialized.
+const VERSION: u32 = 1;
+
 #[derive(Deserialize, Serialize)]
 struct DrawingFile<D> {
-    #[serde(flatten)]
+    version: u32,
     drawing: D,
-    #[serde(with = "Camera2DDef", default)]
+    view: SavedView,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedView {
+    target: Vector2,
+    rotation: f32,
+    zoom: f32,
+    foreground_color: ForegroundColor,
+    text_size: TextSize,
+    text_color: TextColor,
+}
+
+impl SavedView {
+    fn open(self, drawing: Drawing) -> OpenedDrawing {
+        OpenedDrawing {
+            drawing,
+            camera: Camera2D {
+                target: self.target,
+                zoom: self.zoom,
+                rotation: self.rotation,
+                ..Camera2D::default()
+            },
+            foreground_color: self.foreground_color,
+            text_size: self.text_size,
+            text_color: self.text_color,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct LegacyFile {
+    things: SlotMap<ThingKey, Thing>,
+    things_graveyard: SlotMap<ThingKey, Thing>,
+    undo_actions: Vec<Action>,
+    redo_actions: Vec<Action>,
+    #[serde(default)]
+    removed_thing_keys: SecondaryMap<ThingKey, ThingKey>,
+    #[serde(default)]
+    background_color: BackgroundColor,
+    #[serde(default)]
+    locations: Vec<Vector2>,
+    #[serde(with = "LegacyCamera", default)]
     camera: Camera2D,
     #[serde(default)]
     foreground_color: ForegroundColor,
@@ -23,108 +71,204 @@ struct DrawingFile<D> {
     text_size: TextSize,
     #[serde(default)]
     text_color: TextColor,
-    output_path: Option<PathBuf>,
-    mouse_pos: Vector2,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(remote = "Camera2D")]
-struct Camera2DDef {
+struct LegacyCamera {
     offset: Vector2,
     target: Vector2,
     rotation: f32,
     zoom: f32,
 }
 
-impl<'a> From<&'a State> for DrawingFile<&'a Drawing> {
-    fn from(state: &'a State) -> Self {
-        Self {
-            drawing: &state.drawing,
-            camera: state.camera,
-            foreground_color: state.foreground_color,
-            text_size: state.text_size,
-            text_color: state.text_color,
-            output_path: state.output_path.clone(),
-            mouse_pos: state.mouse_pos,
+impl LegacyFile {
+    fn migrate(self) -> OpenedDrawing {
+        let mut drawing = Drawing::default();
+        drawing.background_color = self.background_color;
+        drawing.locations = self.locations;
+        let mut live_keys: HashMap<_, _> = self
+            .things
+            .into_iter()
+            .map(|(old, thing)| (old, drawing.import_thing(thing, true)))
+            .collect();
+        let grave_keys: HashMap<_, _> = self
+            .things_graveyard
+            .into_iter()
+            .map(|(old, thing)| (old, drawing.import_thing(thing, false)))
+            .collect();
+        for (&removed, &current) in &grave_keys {
+            if let Some(&previous_live) = self.removed_thing_keys.get(removed) {
+                live_keys.entry(previous_live).or_insert(current);
+            }
+        }
+
+        // Add/Remove actions used opposite slot maps depending on the stack.
+        // Move/Resize always used live keys. Old files lacking key metadata can
+        // restore erased objects, but cannot map edits to an unknown old key.
+        let migrate_action = |action, redo| match action {
+            Action::AddThing(key) => (if redo { &grave_keys } else { &live_keys })
+                .get(&key)
+                .copied()
+                .map(Action::AddThing),
+            Action::RemoveThing(key) => (if redo { &live_keys } else { &grave_keys })
+                .get(&key)
+                .copied()
+                .map(Action::RemoveThing),
+            Action::MoveThings(mut keys, delta) => {
+                keys.retain_mut(|key| remap(key, &live_keys));
+                (!keys.is_empty()).then_some(Action::MoveThings(keys, delta))
+            }
+            Action::ResizeThings(mut changes) => {
+                changes.retain_mut(|change| remap(&mut change.key, &live_keys));
+                (!changes.is_empty()).then_some(Action::ResizeThings(changes))
+            }
+        };
+        drawing.import_history(
+            self.undo_actions
+                .into_iter()
+                .filter_map(|action| migrate_action(action, false))
+                .collect(),
+            self.redo_actions
+                .into_iter()
+                .filter_map(|action| migrate_action(action, true))
+                .collect(),
+        );
+        OpenedDrawing {
+            drawing,
+            camera: self.camera,
+            foreground_color: self.foreground_color,
+            text_size: self.text_size,
+            text_color: self.text_color,
         }
     }
 }
 
-pub fn save(state: &State, path: &Path) -> Result<(), std::io::Error> {
-    let output = serde_json::to_string(&DrawingFile::from(state))?;
-    let mut file = File::create(path)?;
-    file.write_all(output.as_bytes())?;
+fn remap(key: &mut ThingKey, keys: &HashMap<ThingKey, ThingKey>) -> bool {
+    if let Some(&mapped) = keys.get(key) {
+        *key = mapped;
+        true
+    } else {
+        false
+    }
+}
+
+pub fn save(state: &State, path: &Path) -> io::Result<()> {
+    let file = DrawingFile {
+        version: VERSION,
+        drawing: &state.drawing,
+        view: SavedView {
+            target: state.camera.target,
+            rotation: state.camera.rotation,
+            zoom: state.camera.zoom,
+            foreground_color: state.foreground_color,
+            text_size: state.text_size,
+            text_color: state.text_color,
+        },
+    };
+    atomic_write(path, |out| Ok(serde_json::to_writer(out, &file)?))
+}
+
+fn atomic_write(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    let mut writer = io::BufWriter::new(temporary.as_file_mut());
+    write(&mut writer)?;
+    writer.flush()?;
+    drop(writer);
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
 
-pub fn load(path: &Path) -> Result<OpenedDrawing, std::io::Error> {
-    Ok(decode(&std::fs::read_to_string(path)?)?)
+pub fn load(path: &Path) -> io::Result<OpenedDrawing> {
+    decode(serde_json::from_reader(BufReader::new(File::open(path)?))?)
 }
 
-fn decode(contents: &str) -> serde_json::Result<OpenedDrawing> {
-    let file: DrawingFile<Drawing> = serde_json::from_str(contents)?;
-    Ok(OpenedDrawing {
-        drawing: file.drawing,
-        camera: file.camera,
-        foreground_color: file.foreground_color,
-        text_size: file.text_size,
-        text_color: file.text_color,
-    })
+fn decode(value: serde_json::Value) -> io::Result<OpenedDrawing> {
+    if let Some(version) = value.get("version") {
+        if version.as_u64() != Some(VERSION as u64) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unsupported drawing format version {version}"),
+            ));
+        }
+        let file: DrawingFile<Drawing> = serde_json::from_value(value)?;
+        Ok(file.view.open(file.drawing))
+    } else {
+        let file: LegacyFile = serde_json::from_value(value)?;
+        Ok(file.migrate())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    use raylib::color::Color;
-
+    use super::*;
     use crate::{
-        document::{Renderable, Stroke, Thing},
+        document::{Point, Renderable, Stroke},
+        state::{Mode, Tool},
         test_snapshot::StateSnapshot,
     };
+    use raylib::{color::Color, math::rvec2};
+    use serde_json::json;
 
-    use super::{decode, load, save, DrawingFile, State};
-
-    #[test]
-    fn save_and_load_round_trip_preserves_drawing_state() {
-        let mut state = State::default();
-        state.drawing.add_thing_with_undo(Thing {
+    fn stroke(pos: Vector2) -> Thing {
+        Thing {
             kind: Renderable::Stroke(Stroke {
-                points: vec![],
+                points: vec![Point { x: pos.x, y: pos.y }],
                 color: Color::RED,
                 brush_size: 12.0,
             }),
-        });
+        }
+    }
 
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "draw-app-persistence-{}-{unique}.sav",
-            std::process::id()
-        ));
-
-        save(&state, &path).unwrap();
-        let mut loaded = State::default();
-        loaded.open(load(&path).unwrap(), path.clone());
-        std::fs::remove_file(path).unwrap();
-
-        assert_eq!(StateSnapshot::from(&state), StateSnapshot::from(&loaded));
+    fn point(drawing: &Drawing, key: ThingKey) -> Vector2 {
+        let Renderable::Stroke(stroke) = &drawing.thing(key).unwrap().kind else {
+            panic!("expected stroke");
+        };
+        rvec2(stroke.points[0].x, stroke.points[0].y)
     }
 
     #[test]
-    fn opening_a_drawing_replaces_document_state_without_replacing_the_session() {
-        use crate::state::{Mode, Tool};
-        use raylib::math::rvec2;
+    fn versioned_file_round_trips_history_and_keeps_the_original_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("document.draw");
+        let mut state = State::default();
+        let key = state.drawing.add_thing_with_undo(stroke(rvec2(2, 3)));
+        state.drawing.move_things_with_undo(&[key], rvec2(5, 10));
+        state.drawing.delete_strokes(vec![key]);
+        save(&state, &path).unwrap();
+        let mut loaded = State::default();
+        loaded.open(load(&path).unwrap(), path.clone());
+        assert_eq!(StateSnapshot::from(&state), StateSnapshot::from(&loaded));
 
+        let drawing = &mut loaded.drawing;
+        drawing.undo();
+        assert_eq!(point(drawing, key), rvec2(7, 13));
+        drawing.undo();
+        assert_eq!(point(drawing, key), rvec2(2, 3));
+        drawing.undo();
+        assert!(drawing.thing(key).is_none());
+        save(&loaded, &path).unwrap();
+        let mut drawing = load(&path).unwrap().drawing;
+        drawing.redo();
+        drawing.redo();
+        assert_eq!(point(&drawing, key), rvec2(7, 13));
+        drawing.redo();
+        assert!(drawing.thing(key).is_none());
+    }
+
+    #[test]
+    fn opening_a_drawing_preserves_live_input_and_replay_but_clears_selection() {
         let mut current = State::default();
-        current.drawing.add_thing_with_undo(Thing {
-            kind: Renderable::Stroke(Stroke::new(Color::BLACK, 2.0)),
-        });
-        current
-            .selected_things
-            .extend(current.drawing.things.keys());
+        let key = current.drawing.add_thing_with_undo(stroke(rvec2(0, 0)));
+        current.selected_things.push(key);
         current.mode = Mode::UsingTool(Tool::Move);
         current.mouse_pos = rvec2(17, 23);
         current.camera.offset = rvec2(320, 240);
@@ -134,21 +278,19 @@ mod tests {
 
         let mut other = State::default();
         other.camera.target = rvec2(10, 20);
-        other.output_path = Some("stale-path.sav".into());
         other.drawing.locations.push(rvec2(50, 60));
-        let file = serde_json::to_string(&DrawingFile::from(&other)).unwrap();
-        current.open(decode(&file).unwrap(), "opened.sav".into());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opened.sav");
+        save(&other, &path).unwrap();
+        current.open(load(&path).unwrap(), path.clone());
 
         assert_eq!(current.mode, Mode::default());
         assert!(current.selected_things.is_empty());
-        assert!(current.drawing.undo_actions.is_empty());
+        assert_eq!(current.drawing.history_counts(), (0, 0, 0));
         assert_eq!(current.drawing.locations, [rvec2(50, 60)]);
         assert_eq!(current.camera.target, rvec2(10, 20));
         assert_eq!(current.camera.offset, rvec2(320, 240));
-        assert_eq!(
-            current.output_path.as_deref(),
-            Some(std::path::Path::new("opened.sav"))
-        );
+        assert_eq!(current.output_path.as_deref(), Some(path.as_path()));
         assert_eq!(current.mouse_pos, rvec2(17, 23));
         assert!(current.is_playing_inputs);
         assert_eq!(current.play_frame_counter, 37);
@@ -156,62 +298,70 @@ mod tests {
     }
 
     #[test]
-    fn undo_move_still_targets_a_stroke_restored_after_loading() {
-        use raylib::math::rvec2;
-
-        let mut state = State::default();
-        state.drawing.add_thing_with_undo(Thing {
-            kind: Renderable::Stroke(Stroke {
-                points: vec![crate::document::Point { x: 2.0, y: 3.0 }],
-                color: Color::RED,
-                brush_size: 12.0,
-            }),
+    fn legacy_migration_distinguishes_live_and_graveyard_keys() {
+        let mut live = SlotMap::with_key();
+        let live_key = live.insert(stroke(rvec2(30, 40)));
+        let previous_key = live.insert(stroke(rvec2(7, 13)));
+        let mut grave = SlotMap::with_key();
+        let removed_key = grave.insert(live.remove(previous_key).unwrap());
+        assert_eq!(live_key, removed_key); // These identical legacy keys refer to different objects.
+        let mut previous = SecondaryMap::new();
+        previous.insert(removed_key, previous_key);
+        let file = json!({
+            "things": live, "things_graveyard": grave,
+            "removed_thing_keys": previous,
+            "undo_actions": [Action::AddThing(live_key), Action::AddThing(previous_key), Action::MoveThings(vec![previous_key], rvec2(5, 10)), Action::RemoveThing(removed_key)],
+            "redo_actions": [],
         });
-        let key = state.drawing.things.keys().next().unwrap();
-        state.drawing.move_things_with_undo(&[key], rvec2(5, 10));
-        state.drawing.delete_strokes(vec![key]);
-        assert!(state.drawing.things.is_empty());
-
-        let mut loaded = State::default();
-        let file = serde_json::to_string(&DrawingFile::from(&state)).unwrap();
-        loaded.open(decode(&file).unwrap(), "drawing.sav".into());
-        loaded.undo();
-        loaded.undo();
-        let Renderable::Stroke(stroke) = &loaded.drawing.things.values().next().unwrap().kind
-        else {
-            panic!("expected restored stroke");
-        };
-        assert_eq!((stroke.points[0].x, stroke.points[0].y), (2.0, 3.0));
-        loaded.undo();
-        assert!(loaded.drawing.things.is_empty());
-
-        loaded.redo();
-        loaded.redo();
-        let Renderable::Stroke(stroke) = &loaded.drawing.things.values().next().unwrap().kind
-        else {
-            panic!("expected restored stroke");
-        };
-        assert_eq!((stroke.points[0].x, stroke.points[0].y), (7.0, 13.0));
-        loaded.redo();
-        assert!(loaded.drawing.things.is_empty());
+        let mut drawing = decode(file).unwrap().drawing;
+        let first = drawing.things().next().unwrap().0;
+        drawing.undo();
+        let restored = drawing.things().find(|&(key, _)| key != first).unwrap().0;
+        drawing.undo();
+        assert_eq!(point(&drawing, first), rvec2(30, 40));
+        assert_eq!(point(&drawing, restored), rvec2(2, 3));
+        drawing.undo();
+        assert!(drawing.thing(restored).is_none());
+        for _ in 0..3 {
+            drawing.redo();
+        }
+        assert_eq!(drawing.history_counts(), (4, 0, 1));
+        assert_eq!(point(&drawing, first), rvec2(30, 40));
     }
 
     #[test]
-    fn drawings_without_removed_key_metadata_can_still_restore_objects() {
-        let mut state = State::default();
-        state.drawing.add_thing_with_undo(Thing {
-            kind: Renderable::Stroke(Stroke::new(Color::RED, 12.0)),
-        });
-        let key = state.drawing.things.keys().next().unwrap();
-        state.drawing.delete_strokes(vec![key]);
-        let mut legacy = serde_json::to_value(DrawingFile::from(&state)).unwrap();
-        legacy.as_object_mut().unwrap().remove("removed_thing_keys");
+    fn legacy_file_without_key_metadata_still_restores_erased_objects() {
+        let live = SlotMap::<ThingKey, Thing>::with_key();
+        let mut grave = SlotMap::with_key();
+        let key = grave.insert(stroke(rvec2(2, 3)));
+        let file = json!({"things": live, "things_graveyard": grave,
+            "undo_actions": [Action::RemoveThing(key)], "redo_actions": []});
+        let mut drawing = decode(file).unwrap().drawing;
+        drawing.undo();
+        assert_eq!(drawing.things().count(), 1);
+        drawing.redo();
+        assert_eq!(drawing.things().count(), 0);
+    }
 
-        let mut loaded = State::default();
-        loaded.open(decode(&legacy.to_string()).unwrap(), "legacy.sav".into());
-        loaded.undo();
-        assert_eq!(loaded.drawing.things.len(), 1);
-        loaded.redo();
-        assert!(loaded.drawing.things.is_empty());
+    #[test]
+    fn unknown_versions_are_not_read_as_legacy_files() {
+        let result = decode(json!({"version": 80}));
+        assert!(
+            matches!(result, Err(err) if err.to_string().contains("unsupported drawing format version 80"))
+        );
+    }
+
+    #[test]
+    fn interrupted_write_leaves_the_original_file_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drawing.sav");
+        std::fs::write(&path, b"old drawing").unwrap();
+        let result = atomic_write(&path, |out| {
+            out.write_all(b"partial write")?;
+            Err(io::Error::other("interrupted"))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old drawing");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 }

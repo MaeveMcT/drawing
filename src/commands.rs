@@ -57,8 +57,8 @@ impl PressCommand {
     pub(crate) fn apply(self, state: &mut State, brush: &mut Brush) -> Option<Effect> {
         use PressCommand::*;
         match self {
-            Undo => state.undo(),
-            Redo => state.redo(),
+            Undo => state.drawing.undo(),
+            Redo => state.drawing.redo(),
             ChangeBrushType(kind) => {
                 brush.brush_type = kind;
                 state.mode = Mode::UsingTool(Tool::Brush);

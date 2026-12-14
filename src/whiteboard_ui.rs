@@ -1135,13 +1135,8 @@ mod tests {
     #[test]
     fn locations_scroll_and_keep_replay_rows_stable() {
         let mut ui = WhiteboardUi::default();
-        let state = State {
-            drawing: crate::state::Drawing {
-                locations: vec![rvec2(0.0, 0.0); 50],
-                ..Default::default()
-            },
-            ..State::default()
-        };
+        let mut state = State::default();
+        state.drawing.locations = vec![rvec2(0.0, 0.0); 50];
         assert!(ui.layout(1280, 720, &state, &brush()).locations.is_none());
         ui.toggle_locations();
         let layout = ui.layout(1280, 720, &state, &brush());
@@ -1173,14 +1168,11 @@ mod tests {
         ui.toggle_help();
         ui.toggle_locations();
         ui.menu = true;
-        let state = State {
-            drawing: crate::state::Drawing {
-                locations: vec![rvec2(0.0, 0.0); 20],
-                ..Default::default()
-            },
+        let mut state = State {
             is_recording_inputs: true,
             ..State::default()
         };
+        state.drawing.locations = vec![rvec2(0.0, 0.0); 20];
         for (width, height) in [
             (480, 360),
             (767, 360),
