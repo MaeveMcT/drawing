@@ -26,13 +26,13 @@ Native builds use CMake, a C toolchain, and bindgen/libclang through `raylib-sys
 
 ## Regression tests
 
-Use colocated Rust tests in `canvas.rs` for tool interactions, `state.rs` for undoable edits, `replay.rs` for debugger scheduling, and `persistence.rs` for save/load round trips. Use replay fixtures for interactions that cross input, frame processing, and drawing state. See [README: Testing](README.md#testing) for fixture layout and debugger controls. The suite opens a Raylib window; clipboard cases also need a working system clipboard and run serially because they temporarily replace its contents.
+Use colocated Rust tests in `canvas.rs` for tool interactions, `state.rs` for undoable edits, `replay.rs` for debugger scheduling, and `persistence.rs` for save/load round trips. Use replay fixtures for interactions that cross input, frame processing, and drawing state. See [README: Testing](README.md#testing) for fixture layout and debugger controls.
 
 To run one fixture and inspect its snapshot without touching the golden file:
 
 ```sh
 actual=$(mktemp)
-cargo run -- test --replay-path tests/locations/locations.rae --snapshot-path "$actual" --quit-after-replay
+cargo run --locked -- test --replay-path tests/locations/locations.rae --snapshot-path "$actual" --quit-after-replay --background
 diff -u tests/locations/expected-state.json "$actual"
 rm -f "$actual"
 ```

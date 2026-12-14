@@ -45,6 +45,7 @@ pub struct TestSettings {
     pub pause_at_frame: Option<usize>,
     pub trace_path: Option<PathBuf>,
     pub quit_after_replay: bool,
+    pub background: bool,
 }
 
 #[derive(Default)]
@@ -58,16 +59,44 @@ impl DebugTools {
     }
 }
 
-pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
+fn configure_background_window() {
+    // raylib-rs 5.5.1's builder has no hidden/focus hints. Raylib's
+    // SetConfigFlags accumulates flags, including those the builder adds.
+    unsafe {
+        use raylib::ffi::ConfigFlags::*;
+        raylib::ffi::SetConfigFlags(FLAG_WINDOW_HIDDEN as u32 | FLAG_WINDOW_UNFOCUSED as u32);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The bundled GLFW 3.4 otherwise registers a regular Cocoa app even
+        // for an invisible window. Init hints must precede Raylib's glfwInit.
+        const GLFW_COCOA_MENUBAR: std::ffi::c_int = 0x0005_1002;
+        unsafe extern "C" {
+            fn glfwInitHint(hint: std::ffi::c_int, value: std::ffi::c_int);
+        }
+        unsafe { glfwInitHint(GLFW_COCOA_MENUBAR, 0) };
+    }
+}
+
+pub fn run(
+    replay_path: Option<PathBuf>,
+    test_options: Option<TestSettings>,
+    mut clipboard: BoardClipboard,
+) {
+    let background = test_options
+        .as_ref()
+        .is_some_and(|options| options.background);
     let mut tools = DebugTools::default();
     let custom_keys = replay_path.is_none() && test_options.is_none();
     let mut commands = CommandQueue::default();
-    let mut clipboard = BoardClipboard::default();
     let mut notice = crate::gui::Notice::default();
 
     let mut screen_width = 1280;
     let mut screen_height = 720;
 
+    if background {
+        configure_background_window();
+    }
     let (mut rl, rl_thread) = raylib::init()
         .size(screen_width, screen_height)
         .resizable()
@@ -112,11 +141,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             let mut debugger = ReplayDebugger::new();
             if let Some(frame) = options.pause_at_frame {
                 debugger.run_to(frame);
+            } else if background {
+                debugger.toggle_continue();
             }
             debugger
         });
 
-    let replay_keys = replay_debugger.as_ref().map(|_| {
+    let replay_keys = replay_debugger.as_ref().filter(|_| !background).map(|_| {
         if test_options
             .as_ref()
             .is_some_and(|options| options.quit_after_replay)
@@ -184,6 +215,10 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             &mut automation_events_list,
             &mut automation_events,
         ) {
+            if background {
+                crate::replay::validate_background_events(&automation_events)
+                    .unwrap_or_else(|err| panic!("{}: {err}", replay_path.display()));
+            }
             play_replay(&mut state);
             if replay_debugger.is_none() {
                 replay_input.restore_for_playback();
@@ -205,7 +240,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let mut navigation = Navigation::from_camera(&state.camera);
     let mut canvas = Canvas::default();
     let mut renderer = CanvasRenderer::default();
-    let mut last_mouse_pos = if replay_debugger.is_some() {
+    let mut last_mouse_pos = if replay_debugger.is_some() || background {
         state.mouse_pos
     } else {
         rl.get_mouse_position()
@@ -597,6 +632,20 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         | PressCommand::PickBackgroundColor
                 ) {
                     color_picker_info = None;
+                }
+                if background {
+                    assert!(
+                        !matches!(
+                            command,
+                            PressCommand::Save
+                                | PressCommand::SaveAs
+                                | PressCommand::Load
+                                | PressCommand::Quit
+                                | PressCommand::ToggleRecording
+                                | PressCommand::LoadAndPlayRecordedInputs
+                        ),
+                        "Command {command:?} is unavailable in a background replay"
+                    );
                 }
                 match command.apply(&mut state, &mut brush) {
                     Some(Effect::ToggleDebugging) => tools.toggle_monitor(),
@@ -995,6 +1044,10 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
 
         if quit && !canvas.pointer_down() {
             if test_options.is_some() {
+                assert!(
+                    !background,
+                    "Background replay quit before consuming all events"
+                );
                 return;
             }
             if canvas.text().is_some() {
@@ -1006,7 +1059,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             quit = false;
         }
         let elapsed = start_time.elapsed();
-        if elapsed < duration_per_frame {
+        if !background && elapsed < duration_per_frame {
             let time_to_sleep = duration_per_frame - elapsed;
             thread::sleep(time_to_sleep);
         }
@@ -1015,7 +1068,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             if debug_replay_after_frame(
                 debugger,
                 did_simulate,
-                rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT),
+                !background && rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT),
                 &mut state,
                 &test_options,
                 &automation_events,
@@ -1023,11 +1076,17 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 return;
             }
             if debugger.should_simulate() {
-                let (x, y) = debugger.mouse_position();
-                rl.set_mouse_position(rvec2(x, y));
-                debugger.restore_held_input();
-            } else if let Some((x, y)) = debugger.take_user_mouse_position_to_restore() {
-                rl.set_mouse_position(rvec2(x, y));
+                if background {
+                    debugger.restore_virtual_input();
+                } else {
+                    let (x, y) = debugger.mouse_position();
+                    rl.set_mouse_position(rvec2(x, y));
+                    debugger.restore_held_input();
+                }
+            } else if !background {
+                if let Some((x, y)) = debugger.take_user_mouse_position_to_restore() {
+                    rl.set_mouse_position(rvec2(x, y));
+                }
             }
         } else if state.is_playing_inputs
             && replay_inputs(

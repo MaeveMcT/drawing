@@ -138,12 +138,9 @@ Run all unit tests and the input replay regression test with:
 ./run-test.sh
 ```
 
-Each replay test lives in `tests/<name>/`, with `<name>.steps` or `<name>.rae` as its input and
-`expected-state.json` as its expected observable drawing state. `run-test.sh` discovers all such
-directories. If the directory contains `clipboard.png` or `clipboard.txt`, the runner places that
-image or text on the system clipboard for the replay and restores the user's previous clipboard
-contents afterward. Replay tests intentionally do not compare application save files, so unrelated
-persistence-format changes do not invalidate them.
+The runner uses `test --quit-after-replay --background`: Raylib renders in a hidden window, replay inputs stay inside the app, and the system clipboard is untouched. A graphical session is still required. For a visible interactive debugger, omit `--background`.
+
+Each replay test lives in `tests/<name>/`, with `<name>.steps` or `<name>.rae` as its input and `expected-state.json` as its expected observable drawing state. `run-test.sh` discovers all such directories. A fixture’s `clipboard.png` or `clipboard.txt` seeds the replay’s private clipboard, which otherwise starts empty. Replay tests intentionally do not compare application save files, so unrelated persistence-format changes do not invalidate them.
 
 For the CPU visibility benchmark, run `cargo test --locked --release viewport_cost -- --ignored --nocapture`. This measures querying 50,000 cached object bounds, not drawing frames or GPU time. For interactive load testing hold **H** in a disposable document. Dense views cache the committed drawing separately from live previews. Outside recording and replay the app waits for native events after 250 ms of inactivity.
 

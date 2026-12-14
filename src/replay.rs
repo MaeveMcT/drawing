@@ -79,6 +79,36 @@ pub fn load_replay(
     Some(())
 }
 
+/// Background fixtures may update in-process input, but must not invoke Raylib's
+/// window or screenshot automation events.
+pub(crate) fn validate_background_events(events: &[AutomationEvent]) -> Result<(), String> {
+    let mut previous_frame = 0;
+    for event in events {
+        let [input, ..] = event.params();
+        let valid = match event.get_type() {
+            0 | INPUT_MOUSE_POSITION | INPUT_MOUSE_WHEEL | INPUT_TEXT_CODEPOINT => true,
+            INPUT_KEY_UP | INPUT_KEY_DOWN => (0..512).contains(&input),
+            INPUT_MOUSE_BUTTON_UP | INPUT_MOUSE_BUTTON_DOWN => (0..8).contains(&input),
+            _ => false,
+        };
+        if !valid {
+            return Err(format!(
+                "Unsupported replay input at frame {}: {}",
+                event.frame(),
+                describe(event)
+            ));
+        }
+        if event.frame() < previous_frame {
+            return Err(format!(
+                "Out-of-order replay event at frame {}",
+                event.frame()
+            ));
+        }
+        previous_frame = event.frame();
+    }
+    Ok(())
+}
+
 pub fn play_replay(state: &mut State) {
     state.is_playing_inputs = true;
     state.replay_text_input.clear();
@@ -271,6 +301,10 @@ impl ReplayDebugger {
     /// debugger shortcuts such as F5 to pause.
     pub fn restore_held_input(&self) {
         self.input.restore_buttons_and_keys(false);
+    }
+
+    pub fn restore_virtual_input(&self) {
+        self.input.restore_for_playback();
     }
 
     pub fn step_frame(&mut self) {
@@ -627,6 +661,15 @@ mod tests {
                 params: [code, 0, 0, 0],
             })
         }
+    }
+
+    #[test]
+    fn background_replay_accepts_local_input_but_rejects_window_events() {
+        let validate = super::validate_background_events;
+        assert!(validate(&[event(0, INPUT_KEY_DOWN, 65), event(3, INPUT_KEY_UP, 65)]).is_ok());
+        assert!(validate(&[event(0, 20, 0)]).is_err()); // Raylib WINDOW_MAXIMIZE
+        assert!(validate(&[event(0, INPUT_KEY_DOWN, 512)]).is_err());
+        assert!(validate(&[event(3, INPUT_KEY_DOWN, 65), event(0, INPUT_KEY_UP, 65)]).is_err());
     }
 
     #[test]

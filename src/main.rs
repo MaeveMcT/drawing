@@ -36,6 +36,13 @@ enum Commands {
         save_after_replay: bool,
         #[arg(long)]
         quit_after_replay: bool,
+        /// Run without showing a window or using the system clipboard.
+        #[arg(
+            long,
+            requires = "quit_after_replay",
+            conflicts_with = "pause_at_frame"
+        )]
+        background: bool,
         #[arg(long)]
         save_path: Option<PathBuf>,
         #[arg(long)]
@@ -49,10 +56,10 @@ enum Commands {
         /// Write one JSON line per simulated replay update to a new file.
         #[arg(long)]
         trace_path: Option<PathBuf>,
-        /// Put this PNG on the clipboard for the duration of the replay test.
+        /// Seed the replay test clipboard with this PNG.
         #[arg(long, conflicts_with = "clipboard_text_path")]
         clipboard_image_path: Option<PathBuf>,
-        /// Put this text file on the clipboard for the duration of the replay test.
+        /// Seed the replay test clipboard with this text file.
         #[arg(long, conflicts_with = "clipboard_image_path")]
         clipboard_text_path: Option<PathBuf>,
         #[arg(long)]
@@ -81,29 +88,13 @@ fn main() {
                 clipboard_image_path,
                 clipboard_text_path,
                 quit_after_replay,
+                background,
             } => {
-                let _clipboard_guard = match (clipboard_image_path, clipboard_text_path) {
-                    (Some(path), None) => Some(
-                        clipboard::set_clipboard_image_for_test(&path).unwrap_or_else(|error| {
-                            panic!(
-                                "Could not set test clipboard image {}: {error}",
-                                path.display()
-                            )
-                        }),
-                    ),
-                    (None, Some(path)) => Some(
-                        clipboard::set_clipboard_text_for_test(&path).unwrap_or_else(|error| {
-                            panic!(
-                                "Could not set test clipboard text {}: {error}",
-                                path.display()
-                            )
-                        }),
-                    ),
-                    (None, None) => None,
-                    (Some(_), Some(_)) => {
-                        unreachable!("clap prevents conflicting clipboard fixtures")
-                    }
-                };
+                let (board, _clipboard_guard) = prepare_test_clipboard(
+                    background,
+                    clipboard_image_path.as_deref(),
+                    clipboard_text_path.as_deref(),
+                );
                 app::run(
                     Some(replay_path),
                     Some(TestSettings {
@@ -114,11 +105,56 @@ fn main() {
                         pause_at_frame,
                         trace_path,
                         quit_after_replay,
+                        background,
                     }),
+                    board,
                 )
             }
-            Commands::Run { replay_path } => app::run(replay_path, None),
+            Commands::Run { replay_path } => app::run(replay_path, None, Default::default()),
         },
-        None => app::run(None, None),
+        None => app::run(None, None, Default::default()),
     }
+}
+
+fn prepare_test_clipboard(
+    background: bool,
+    image: Option<&std::path::Path>,
+    text: Option<&std::path::Path>,
+) -> (
+    clipboard::BoardClipboard,
+    Option<clipboard::TestClipboardGuard>,
+) {
+    use canvas::Paste;
+    use clipboard::BoardClipboard;
+
+    let failed = |path: &std::path::Path, error: &dyn std::fmt::Display| -> ! {
+        panic!(
+            "Could not seed replay clipboard from {}: {error}",
+            path.display()
+        )
+    };
+    if background {
+        let item = match (image, text) {
+            (Some(path), None) => {
+                Some(clipboard::dropped_image(path).unwrap_or_else(|err| failed(path, &err)))
+            }
+            (None, Some(path)) => Some(Paste::Text(
+                std::fs::read_to_string(path).unwrap_or_else(|err| failed(path, &err)),
+            )),
+            (None, None) => None,
+            _ => unreachable!("clap prevents conflicting clipboard fixtures"),
+        };
+        return (BoardClipboard::isolated(item), None);
+    }
+    let guard = match (image, text) {
+        (Some(path), None) => Some(
+            clipboard::set_clipboard_image_for_test(path).unwrap_or_else(|err| failed(path, &err)),
+        ),
+        (None, Some(path)) => Some(
+            clipboard::set_clipboard_text_for_test(path).unwrap_or_else(|err| failed(path, &err)),
+        ),
+        (None, None) => None,
+        _ => unreachable!("clap prevents conflicting clipboard fixtures"),
+    };
+    (BoardClipboard::default(), guard)
 }

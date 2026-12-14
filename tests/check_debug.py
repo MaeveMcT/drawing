@@ -13,7 +13,7 @@ def run(directory, name, *options):
     result = subprocess.run([
         'cargo', 'run', '--locked', '--quiet', '--', 'test',
         '--replay-path', directory / 'stress.rae', '--trace-path', trace,
-        '--snapshot-path', snapshot, '--quit-after-replay', *options,
+        '--snapshot-path', snapshot, '--quit-after-replay', '--background', *options,
     ], capture_output=True, text=True, timeout=90)
     if result.returncode:
         raise SystemExit(result.stdout + result.stderr)
@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (directory / 'stress.rae').write_text(scenario)
     last = int(scenario.splitlines()[-1].split()[1])
     rows, snapshot = run(directory, 'normal')
-    stepped, after = run(directory, 'debug', '--debug-replay', '--pause-at-frame', str(last))
+    stepped, after = run(directory, 'debug', '--debug-replay')
     assert [row['frame'] for row in rows] == list(range(last + 1)), 'Missing or duplicate update'
     assert len(stepped) == len(rows), 'Debugger update count differs'
     for normal, debug in zip(rows, stepped):

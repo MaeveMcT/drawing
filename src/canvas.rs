@@ -136,6 +136,7 @@ impl ObjectCopy {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Paste {
     Objects(ObjectCopy),
     Text(String),

@@ -143,6 +143,30 @@ fn mac_pasteboard_distinguishes_external_text_and_finder_files() {
 }
 
 #[test]
+fn isolated_clipboard_preserves_objects_until_replaced_with_text() {
+    use crate::{canvas::Canvas, state::State};
+    use raylib::prelude::Vector2;
+
+    let mut board = BoardClipboard::isolated(None);
+    assert!(board.read().is_err());
+    let mut state = State::default();
+    Canvas::default().paste(&mut state, Vector2::zero(), Paste::Text("label".into()));
+    board
+        .copy(ObjectCopy::from_selection(&state).unwrap(), true)
+        .unwrap();
+    assert!(matches!(
+        board.read().unwrap().items.as_slice(),
+        [Paste::Objects(_)]
+    ));
+    assert_eq!(board.text().unwrap(), "label");
+    board.copy_text("new\0 text", true).unwrap();
+    assert!(
+        matches!(board.read().unwrap().items.as_slice(), [Paste::Text(text)] if text == "new text")
+    );
+    assert!(board.native.is_none() && board.replay_guard.is_none());
+}
+
+#[test]
 fn file_list_keeps_supported_images_in_order_and_reports_skips() {
     let dir = tempfile::tempdir().unwrap();
     let paths = ["first.png", "missing.txt", "last.jpg"].map(|name| dir.path().join(name));
@@ -219,6 +243,8 @@ pub(crate) struct BoardClipboard {
     #[cfg(target_os = "macos")]
     generation: isize,
     replay_guard: Option<TestClipboardGuard>,
+    // Some(None) means an isolated clipboard with no contents yet.
+    memory: Option<Option<Paste>>,
 }
 
 pub(crate) struct ClipboardItems {
@@ -247,7 +273,31 @@ impl ClipboardItems {
     }
 }
 
+fn selection_text(copy: &ObjectCopy) -> String {
+    let text = copy
+        .things
+        .iter()
+        .filter_map(|thing| match &thing.kind {
+            Renderable::Text(text) => Some(text.content.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        format!("Draw selection ({} objects)", copy.things.len())
+    } else {
+        text
+    }
+}
+
 impl BoardClipboard {
+    pub fn isolated(item: Option<Paste>) -> Self {
+        Self {
+            memory: Some(item),
+            ..Self::default()
+        }
+    }
+
     fn open(&mut self) -> Result<&mut Clipboard, &'static str> {
         if self.native.is_none() {
             self.native = Some(Clipboard::new().map_err(|_| UNAVAILABLE)?);
@@ -263,6 +313,10 @@ impl BoardClipboard {
     }
 
     pub fn copy_text(&mut self, text: &str, replay: bool) -> Result<(), &'static str> {
+        if let Some(item) = &mut self.memory {
+            *item = Some(Paste::Text(text.into()));
+            return Ok(());
+        }
         self.guard_replay(replay)?;
         self.open()?.set_text(text).map_err(|_| UNAVAILABLE)?;
         self.local = None;
@@ -270,6 +324,10 @@ impl BoardClipboard {
     }
 
     pub fn copy(&mut self, copy: ObjectCopy, replay: bool) -> Result<(), &'static str> {
+        if let Some(item) = &mut self.memory {
+            *item = Some(Paste::Objects(copy));
+            return Ok(());
+        }
         self.guard_replay(replay)?;
         let clipboard = self.open()?;
         let stamp = if let [crate::document::Thing {
@@ -288,18 +346,7 @@ impl BoardClipboard {
             clipboard.set_image(data).map_err(|_| UNAVAILABLE)?;
             stamp
         } else {
-            let mut text = copy
-                .things
-                .iter()
-                .filter_map(|t| match &t.kind {
-                    Renderable::Text(t) => Some(t.content.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            if text.is_empty() {
-                text = format!("Draw selection ({} objects)", copy.things.len());
-            }
+            let text = selection_text(&copy);
             clipboard.set_text(text.as_str()).map_err(|_| UNAVAILABLE)?;
             Stamp::Text(text)
         };
@@ -322,10 +369,24 @@ impl BoardClipboard {
     }
 
     pub fn text(&mut self) -> Result<String, &'static str> {
-        let mut text = self
-            .open()?
-            .get_text()
-            .map_err(|_| "No text on clipboard")?;
+        let mut text = match &self.memory {
+            Some(Some(Paste::Text(text))) => text.clone(),
+            Some(Some(Paste::Objects(copy)))
+                if !matches!(
+                    copy.things.as_slice(),
+                    [crate::document::Thing {
+                        kind: Renderable::Image(_)
+                    }]
+                ) =>
+            {
+                selection_text(copy)
+            }
+            Some(_) => return Err("No text on clipboard"),
+            None => self
+                .open()?
+                .get_text()
+                .map_err(|_| "No text on clipboard")?,
+        };
         text.retain(|c| c != '\0');
         if text.is_empty() {
             return Err("No text on clipboard");
@@ -334,6 +395,16 @@ impl BoardClipboard {
     }
 
     pub fn read(&mut self) -> Result<ClipboardItems, &'static str> {
+        if let Some(item) = &self.memory {
+            return match item {
+                Some(Paste::Text(_)) => self
+                    .text()
+                    .map(|text| ClipboardItems::single(Paste::Text(text)))
+                    .map_err(|_| UNSUPPORTED),
+                Some(item) => Ok(ClipboardItems::single(item.clone())),
+                None => Err(UNSUPPORTED),
+            };
+        }
         // Another app can copy identical plain text. On macOS track ownership
         // directly, also avoiding an expensive round trip for large images.
         #[cfg(target_os = "macos")]

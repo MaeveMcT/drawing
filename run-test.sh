@@ -12,7 +12,7 @@ record_failure() {
     printf '  - %s\n' "$1" >>"$summary"
 }
 
-if ! cargo test; then
+if ! cargo test --locked; then
     echo "FAIL - Rust tests failed"
     record_failure "Rust tests"
 fi
@@ -42,14 +42,15 @@ for expected in tests/*/expected-state.json; do
     set -- test \
         --replay-path "$replay" \
         --snapshot-path "$actual" \
-        --quit-after-replay
+        --quit-after-replay \
+        --background
     if [ -f "$test_dir/clipboard.png" ]; then
         set -- "$@" --clipboard-image-path "$test_dir/clipboard.png"
     elif [ -f "$test_dir/clipboard.txt" ]; then
         set -- "$@" --clipboard-text-path "$test_dir/clipboard.txt"
     fi
 
-    if ! cargo run --quiet -- "$@" >"$log" 2>&1; then
+    if ! cargo run --locked --quiet -- "$@" >"$log" 2>&1; then
         cat "$log"
         echo "FAIL - replay failed: $test_name"
         record_failure "$test_name: replay failed"
