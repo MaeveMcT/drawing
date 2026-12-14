@@ -24,6 +24,8 @@ const PADDING: f32 = 16.0;
 const HIT: f32 = 40.0;
 const HEADER: f32 = 40.0;
 const ROW: f32 = 36.0;
+const HELP_FOOTER: f32 = 24.0;
+const HELP_TRACK: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum UiAction {
@@ -128,6 +130,42 @@ impl LocationsPanel {
     }
 }
 
+#[derive(Clone, Copy)]
+struct HelpPanel {
+    bounds: Rectangle,
+    rows: usize,
+    first: usize,
+}
+
+impl HelpPanel {
+    fn max_scroll(self) -> f32 {
+        (COUNT + 1 - self.rows) as f32
+    }
+
+    fn track(self) -> Rectangle {
+        let b = self.bounds;
+        rrect(
+            b.x + b.width - HELP_TRACK - 4.,
+            b.y + HEADER + 4.,
+            HELP_TRACK,
+            ROW * self.rows as f32 - 8.,
+        )
+    }
+
+    fn thumb(self) -> Rectangle {
+        let track = self.track();
+        let height = (track.height * self.rows as f32 / (COUNT + 1) as f32).max(18.);
+        let top = track.y + (track.height - height) * self.first as f32 / self.max_scroll();
+        rrect(track.x, top, track.width, height)
+    }
+
+    fn scroll_at(self, pointer_y: f32, grab_offset: f32) -> f32 {
+        let track = self.track();
+        let travel = track.height - self.thumb().height;
+        ((pointer_y - grab_offset - track.y) / travel).clamp(0., 1.) * self.max_scroll()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SurfaceId {
     Dock,
@@ -157,7 +195,7 @@ pub(crate) struct Layout {
     dividers: Vec<Rectangle>,
     locations: Option<LocationsPanel>,
     details: Option<Rectangle>,
-    help: Option<Rectangle>,
+    help: Option<HelpPanel>,
     recording: Option<Rectangle>,
     mode: Mode,
 }
@@ -241,7 +279,7 @@ impl Layout {
         match id {
             SurfaceId::Dock => self.dividers.iter_mut().for_each(shift),
             SurfaceId::Locations => shift(&mut self.locations.as_mut().unwrap().bounds),
-            SurfaceId::Help => shift(self.help.as_mut().unwrap()),
+            SurfaceId::Help => shift(&mut self.help.as_mut().unwrap().bounds),
             SurfaceId::Details => shift(self.details.as_mut().unwrap()),
             SurfaceId::Recording => shift(self.recording.as_mut().unwrap()),
             _ => {}
@@ -291,6 +329,9 @@ enum Gesture {
     Drag {
         surface: SurfaceId,
         grab_offset: Vector2,
+    },
+    ScrollHelp {
+        grab_offset: f32,
     },
     Picker,
 }
@@ -346,6 +387,9 @@ impl WhiteboardUi {
         self.help = !self.help;
         if !self.help {
             self.keys.capture = None;
+            if matches!(self.gesture, Some(Gesture::ScrollHelp { .. })) {
+                self.gesture = Some(Gesture::Overlay(None));
+            }
             self.clear_focus_if(|target| {
                 matches!(
                     target,
@@ -376,7 +420,7 @@ impl WhiteboardUi {
         self.font_menu = false;
         if matches!(
             self.gesture,
-            Some(Gesture::Overlay(_) | Gesture::Drag { .. })
+            Some(Gesture::Overlay(_) | Gesture::Drag { .. } | Gesture::ScrollHelp { .. })
         ) {
             self.gesture = Some(Gesture::Overlay(None));
         }
@@ -445,7 +489,10 @@ impl WhiteboardUi {
 
     pub(crate) fn reset_positions(&mut self) {
         self.positions.clear();
-        if matches!(self.gesture, Some(Gesture::Drag { .. })) {
+        if matches!(
+            self.gesture,
+            Some(Gesture::Drag { .. } | Gesture::ScrollHelp { .. })
+        ) {
             self.gesture = Some(Gesture::Overlay(None));
         }
     }
@@ -454,7 +501,7 @@ impl WhiteboardUi {
         self.scale_step = (self.scale_step + 1) % 3;
         if matches!(
             self.gesture,
-            Some(Gesture::Drag { .. } | Gesture::Overlay(Some(_)))
+            Some(Gesture::Drag { .. } | Gesture::ScrollHelp { .. } | Gesture::Overlay(Some(_)))
         ) {
             self.gesture = Some(Gesture::Overlay(None));
         }
@@ -501,9 +548,9 @@ impl WhiteboardUi {
         if !layout.contains_local(mouse) {
             return false;
         }
-        if let Some(bounds) = layout.help.filter(|b| hit(*b, mouse)) {
-            let rows = ((bounds.height - HEADER) / ROW) as usize;
-            self.help_scroll = (self.help_scroll - delta).clamp(0., (COUNT + 1 - rows) as f32);
+        if let Some(panel) = layout.help.filter(|panel| hit(panel.bounds, mouse)) {
+            let max = panel.max_scroll();
+            self.help_scroll = (self.help_scroll.min(max) - delta).clamp(0., max);
         }
         if let Some(panel) = layout.locations.filter(|p| hit(p.bounds, mouse)) {
             let max = panel.max_scroll() as f32;
@@ -884,22 +931,27 @@ impl WhiteboardUi {
         }
         if self.help {
             let panel_width = help_width;
-            let rows = (((height - panel_y - PADDING - HEADER) / ROW) as usize).clamp(1, 12);
+            let rows =
+                (((height - panel_y - PADDING - HEADER - HELP_FOOTER) / ROW) as usize).clamp(1, 12);
             let first = (self.help_scroll as usize).min(COUNT + 1 - rows);
             let bounds = rrect(
                 right - panel_width,
                 panel_y,
                 panel_width,
-                HEADER + rows as f32 * ROW,
+                HEADER + rows as f32 * ROW + HELP_FOOTER,
             );
             layout.add_surface(SurfaceId::Help, bounds, panel_width - HIT, HEADER);
-            layout.help = Some(bounds);
+            layout.help = Some(HelpPanel {
+                bounds,
+                rows,
+                first,
+            });
             for n in 0..rows {
                 let i = first + n;
                 let b = rrect(
                     bounds.x + 4.,
                     bounds.y + HEADER + n as f32 * ROW,
-                    panel_width - 8.,
+                    panel_width - HELP_TRACK - 12.,
                     ROW,
                 );
                 if i == COUNT {
@@ -1079,6 +1131,14 @@ impl WhiteboardUi {
             }
             self.gesture = Some(if blocked {
                 Gesture::Picker
+            } else if let Some(panel) = layout.help.filter(|panel| hit(panel.track(), mouse)) {
+                let thumb = panel.thumb();
+                let grab_offset = if hit(thumb, mouse) {
+                    mouse.y - thumb.y
+                } else {
+                    thumb.height / 2.
+                };
+                Gesture::ScrollHelp { grab_offset }
             } else if let Some(grip) = grip {
                 Gesture::Drag {
                     surface: grip.id,
@@ -1101,6 +1161,11 @@ impl WhiteboardUi {
         }) = self.gesture
         {
             self.move_surface(layout, surface, mouse - grab_offset);
+        }
+        if let (Some(Gesture::ScrollHelp { grab_offset }), Some(panel)) =
+            (self.gesture, layout.help)
+        {
+            self.help_scroll = panel.scroll_at(mouse.y, grab_offset).round();
         }
         if !down {
             if let Some(Gesture::Overlay(Some(pressed))) = self.gesture.take() {
@@ -1180,7 +1245,45 @@ impl WhiteboardUi {
                 drawing.draw_rectangle_rec(rrect(x, top, 2.0, thumb), DISABLED);
             }
         }
-        if let Some(bounds) = layout.help {
+        if let Some(panel) = layout.help {
+            let bounds = panel.bounds;
+            let track = panel.track();
+            let thumb = panel.thumb();
+            let rail = |b: Rectangle| rrect(b.x + 4., b.y, b.width - 8., b.height);
+            drawing.draw_rectangle_rec(rail(track), HOVER);
+            let scrolling = matches!(self.gesture, Some(Gesture::ScrollHelp { .. }));
+            drawing.draw_rectangle_rec(
+                rail(thumb),
+                if scrolling || hit(track, mouse) {
+                    BLUE
+                } else {
+                    DISABLED
+                },
+            );
+
+            let footer_y = bounds.y + bounds.height - HELP_FOOTER;
+            drawing.draw_rectangle_rec(
+                rrect(bounds.x + 4., footer_y, bounds.width - 8., 1.),
+                BORDER,
+            );
+            let status = format!(
+                "Scroll or drag  |  {}-{} of {}",
+                panel.first + 1,
+                panel.first + panel.rows,
+                COUNT + 1
+            );
+            let size = 12.
+                * ((bounds.width - 16.) / font.measure_text(&status, 12., 0.).x.max(1.)).min(1.);
+            text(
+                drawing,
+                font,
+                &status,
+                bounds.x + 8.,
+                footer_y + 6.,
+                size,
+                MUTED,
+            );
+
             let title = self
                 .keys
                 .message
@@ -1188,7 +1291,7 @@ impl WhiteboardUi {
                 .unwrap_or(if self.keys.capture.is_some() {
                     "Press keys / Esc"
                 } else {
-                    "Edit keys · Scroll"
+                    "Keyboard shortcuts"
                 });
             let size =
                 14. * ((bounds.width - HIT - 16.) / font.measure_text(title, 14., 0.).x).min(1.);
@@ -1670,6 +1773,39 @@ mod tests {
         assert!(ui.scroll(&scrolled, row, -100.0));
         let end = ui.layout(1280, 720, &state, &brush()).locations.unwrap();
         assert_eq!(end.first + end.rows, state.drawing.locations.len());
+    }
+
+    #[test]
+    fn shortcuts_scrollbar_tracks_wheel_and_drags_to_the_last_row() {
+        let mut ui = WhiteboardUi::default();
+        ui.toggle_help();
+        ui.cycle_scale();
+        let original = layout(&ui);
+        let at = original.help.unwrap().bounds;
+        ui.move_surface(&original, SurfaceId::Help, rvec2(at.x - 120., at.y));
+        let first = layout(&ui);
+        let panel = first.help.unwrap();
+        let track = panel.track();
+        let on_track = |y| rvec2(track.x + track.width / 2., y) * first.scale;
+        assert!(ui.scroll(&first, on_track(track.y + 10.), -4.));
+        let scrolled = layout(&ui);
+        let panel = scrolled.help.unwrap();
+        assert_eq!(panel.first, 4);
+        assert!(panel.thumb().y > track.y);
+
+        let thumb = panel.thumb();
+        let start = on_track(thumb.y + thumb.height / 2.);
+        assert!(!ui.pointer(&scrolled, start, true, false).canvas_down);
+        let beyond = on_track(track.y + track.height + 40.);
+        assert!(!ui.pointer(&scrolled, beyond, true, false).canvas_down);
+        assert_eq!(ui.pointer(&scrolled, beyond, false, false).action, None);
+        let end = layout(&ui);
+        assert!(end
+            .controls
+            .iter()
+            .any(|control| control.target == Target::ResetKeys));
+        assert_eq!(end.help.unwrap().first + panel.rows, COUNT + 1);
+        assert!(ui.keys.capture.is_none());
     }
 
     #[test]

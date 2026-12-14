@@ -34,7 +34,7 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 
 **File**, **Edit**, and **View** appear in the macOS menu bar and the Windows window menu. The dock’s **…** button opens the same menus in the canvas window on all platforms, including Linux.
 
-Click **?** or press **/**, scroll to an action, click its row and press the new combination, e.g. **Ctrl+Shift+D**. Use letters, digits, punctuation, or F1–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. Grouping, debug overlays, and the replay debugger’s pause and step controls are configurable here too. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Settings are stored in `~/.draw-app-keys.json`, not the drawing. Command-line replays simulate with defaults and never overwrite personal shortcuts. The interactive replay debugger uses your saved bindings for its live controls only.
+Click **?** or press **/**. Scroll the list or drag its scrollbar to find an action, then click its row and press the new combination, e.g. **Ctrl+Shift+D**. Use letters, digits, punctuation, or F1–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. Grouping, debug overlays, and the replay debugger’s pause and step controls are configurable here too. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Settings are stored in `~/.draw-app-keys.json`, not the drawing. Command-line replays simulate with defaults and never overwrite personal shortcuts. The interactive replay debugger uses your saved bindings for its live controls only.
 
 ## Limitations
 #### Selection Tool
