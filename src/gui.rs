@@ -9,7 +9,7 @@ use raylib::{
     RaylibHandle,
 };
 
-use crate::{document::Renderable, state::State};
+use crate::state::State;
 
 pub(crate) const SURFACE: Color = Color::WHITE;
 pub(crate) const TEXT: Color = Color::new(22, 22, 22, 255);
@@ -108,40 +108,6 @@ pub(crate) fn draw_color_picker(
         TEXT,
     );
     color
-}
-
-pub fn debug_draw_info(
-    drawing: &mut RaylibDrawHandle,
-    font: &impl RaylibFont,
-    state: &State,
-    drawing_pos: Vector2,
-    current_fps: u32,
-) {
-    let number_of_strokes = state
-        .drawing
-        .things()
-        .filter(|(_, thing)| matches!(thing.kind, Renderable::Stroke(_)))
-        .count();
-    let bounds = rrect(16, drawing.get_screen_height() - 88, 240, 72);
-    surface(drawing, bounds);
-    let lines = [
-        format!("{current_fps} FPS / {number_of_strokes} strokes"),
-        format!(
-            "Camera: {:.0}, {:.0}",
-            state.camera.target.x, state.camera.target.y
-        ),
-        format!("Pointer: {:.0}, {:.0}", drawing_pos.x, drawing_pos.y),
-    ];
-    for (index, line) in lines.iter().enumerate() {
-        drawing.draw_text_ex(
-            font,
-            line,
-            rvec2(bounds.x + 12.0, bounds.y + 9.0 + index as f32 * 18.0),
-            14.0,
-            0.0,
-            TEXT,
-        );
-    }
 }
 
 pub fn debug_draw_center_crosshair(

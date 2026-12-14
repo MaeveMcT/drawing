@@ -7,6 +7,7 @@ mod app;
 mod canvas;
 mod clipboard;
 mod commands;
+mod diagnostics;
 mod document;
 mod drawing;
 mod gui;

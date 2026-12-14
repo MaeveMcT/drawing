@@ -6,6 +6,7 @@ pub(crate) enum PressCommand {
     Redo,
     UseTextTool,
     ToggleDebugging,
+    ToggleBounds,
     Save,
     SaveAs,
     Load,
@@ -39,6 +40,7 @@ pub(crate) enum HoldCommand {
 
 pub(crate) enum Effect {
     ToggleDebugging,
+    ToggleBounds,
     Save { choose_path: bool },
     Open,
     FitAll,
@@ -64,6 +66,7 @@ impl PressCommand {
                 | ToggleDock
                 | ToggleKeymapWindow
                 | ToggleDebugging
+                | ToggleBounds
                 | ResetChrome
                 | CycleUiScale
         )
@@ -99,6 +102,7 @@ impl PressCommand {
             }
             Load => return Some(Effect::Open),
             ToggleDebugging => return Some(Effect::ToggleDebugging),
+            ToggleBounds => return Some(Effect::ToggleBounds),
             ToggleKeymapWindow => return Some(Effect::ToggleKeymapWindow),
             ToggleRecording => return Some(Effect::ToggleRecording),
             LoadAndPlayRecordedInputs => return Some(Effect::PlayRecording),

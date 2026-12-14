@@ -156,20 +156,6 @@ fn draw_thing_at_offset(
     }
 }
 
-fn draw_bounding_boxes(
-    drawing: &Drawing,
-    drawing_camera: &mut RaylibMode2D<'_, RaylibDrawHandle<'_>>,
-    font: &CanvasFonts,
-    pixel: f32,
-) {
-    for (_, thing) in drawing.things() {
-        let bounding_box = thing
-            .bounding_box(&|text| measure_canvas_text(font, text))
-            .unwrap();
-        drawing_camera.draw_rectangle_lines_ex(bounding_box.rect(), pixel, Color::PURPLE);
-    }
-}
-
 /// Full glyph width for picking and editing, including Raylib DrawText spacing.
 pub(crate) fn measure_drawn_text(font: &CanvasFonts, text: &Text) -> Vector2 {
     Label::new(font, text.font, text.size.0, text.scale).measure(&text.content)
@@ -205,7 +191,7 @@ pub(crate) struct CanvasView {
     pub position: Vector2,
     pub show_brush: bool,
     pub show_text: bool,
-    pub debugging: bool,
+    pub show_bounds: bool,
 }
 
 #[derive(PartialEq)]
@@ -218,8 +204,17 @@ struct SurfaceKey {
     editing: Option<ThingKey>,
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct RenderStats {
+    pub indexed: usize,
+    pub visible: usize,
+    pub textures: usize,
+    pub scene: &'static str,
+}
+
 #[derive(Default)]
 pub(crate) struct CanvasRenderer {
+    reused: bool,
     index: crate::spatial::SpatialIndex,
     view: Option<Rectangle>,
     visible: Vec<ThingKey>,
@@ -230,6 +225,19 @@ pub(crate) struct CanvasRenderer {
 }
 
 impl CanvasRenderer {
+    pub fn stats(&self) -> RenderStats {
+        RenderStats {
+            indexed: self.index.len(),
+            visible: self.visible.len(),
+            textures: self.textures.len(),
+            scene: match (&self.surface, self.reused) {
+                (None, _) => "direct",
+                (Some(_), true) => "reused",
+                (Some(_), false) => "rebuilt",
+            },
+        }
+    }
+
     fn draw_objects(
         &self,
         drawing: &mut impl RaylibDraw,
@@ -295,8 +303,16 @@ impl CanvasRenderer {
 
         // Debug and selection decoration are overlays and should not be covered by content.
         let pixel = state.units_per_pixel();
-        if cursor.debugging {
-            draw_bounding_boxes(&state.drawing, &mut drawing_camera, font, pixel);
+        if cursor.show_bounds {
+            // Show the exact culling rectangles, not a second full-document
+            // measurement pass. Move previews already have their own outline.
+            for &key in &self.visible {
+                if !self.moving.contains(&key) {
+                    if let Some(rect) = self.index.get(key) {
+                        drawing_camera.draw_rectangle_lines_ex(rect, pixel, Color::PURPLE);
+                    }
+                }
+            }
         }
         if move_offset.is_none() {
             for selected_key in &state.selected_things {
@@ -384,7 +400,7 @@ impl CanvasRenderer {
             draw_text_draft(&mut drawing_camera, font, draft, state);
         }
 
-        if cursor.debugging {
+        if cursor.show_bounds {
             debug_draw_center_crosshair(&mut drawing_camera, state, screen_width, screen_height);
         }
     }
@@ -428,8 +444,10 @@ impl CanvasRenderer {
             && moving != self.moving.is_empty()
             && self.surface_key.as_ref() == Some(&key)
         {
+            self.reused = true;
             return;
         }
+        self.reused = false;
         let measure = |text: &Text| measure_drawn_text(fonts, text);
         if self.view.is_none() {
             for (key, thing) in state.drawing.things() {

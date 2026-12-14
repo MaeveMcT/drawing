@@ -41,6 +41,13 @@ pub(crate) struct SpatialIndex {
     large: HashSet<ThingKey>,
 }
 impl SpatialIndex {
+    pub fn len(&self) -> usize {
+        self.bounds.len()
+    }
+    pub fn get(&self, key: ThingKey) -> Option<Rectangle> {
+        self.bounds.get(key).copied()
+    }
+
     pub fn update(
         &mut self,
         key: ThingKey,

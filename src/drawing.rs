@@ -93,6 +93,10 @@ impl Drawing {
             .map(|object| &mut object.thing)
     }
 
+    pub fn history_depths(&self) -> (usize, usize) {
+        (self.undo_actions.len(), self.redo_actions.len())
+    }
+
     pub fn history_counts(&self) -> (usize, usize, usize) {
         (
             self.undo_actions.len(),

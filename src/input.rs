@@ -128,6 +128,7 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
         Hold(ChangeToolSize(50)),
     ),
     ("Debug overlay", Chord(KEY_M, 0), Press(ToggleDebugging)),
+    ("Bounds & axes", Chord(KEY_M, SHIFT), Press(ToggleBounds)),
     ("Record inputs", Chord(KEY_V, 0), Press(ToggleRecording)),
     (
         "Play recording",

@@ -27,8 +27,8 @@ use std::{
     time::{self, Duration, Instant},
 };
 
+use crate::diagnostics::{FrameInfo, Monitor};
 use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
-use crate::gui::debug_draw_info;
 use crate::navigation::Navigation;
 use crate::render::{measure_canvas_text, measure_drawn_text, CanvasRenderer, CanvasView};
 use crate::state::{Brush, BrushType, Mode, State, Tool};
@@ -45,7 +45,8 @@ pub struct TestSettings {
 }
 
 pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
-    let mut debugging = false;
+    let mut monitor: Option<Monitor> = None;
+    let mut show_bounds = false;
     let custom_keys = replay_path.is_none() && test_options.is_none();
     let mut commands = CommandQueue::default();
 
@@ -487,7 +488,10 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     color_picker_info = None;
                 }
                 match command.apply(&mut state, &mut brush) {
-                    Some(Effect::ToggleDebugging) => debugging = !debugging,
+                    Some(Effect::ToggleDebugging) => {
+                        monitor = monitor.is_none().then(Monitor::default)
+                    }
+                    Some(Effect::ToggleBounds) => show_bounds = !show_bounds,
                     Some(Effect::FitAll) => {
                         navigation.fit(
                             state.drawing.things().filter_map(|(_, thing)| {
@@ -733,7 +737,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     position: mouse_drawing_pos,
                     show_brush: (!over_ui || canvas.pointer_down()) && color_picker_info.is_none(),
                     show_text: !over_ui,
-                    debugging: debugging && !ui.is_clean(),
+                    show_bounds: show_bounds && !ui.is_clean(),
                 },
             );
 
@@ -797,13 +801,16 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
             drawing.gui_unlock();
 
-            if debugging && !ui.is_clean() {
-                debug_draw_info(
+            if let Some(hud) = monitor.as_mut().filter(|_| !ui.is_clean()) {
+                // Measure work before the buffer swap, native event wait and FPS cap.
+                hud.sample(start_time.elapsed().as_secs_f32() * 1000.);
+                let info = FrameInfo::capture(&state, &brush, mouse_drawing_pos, renderer.stats());
+                hud.draw(
                     &mut drawing,
                     &ui_font,
-                    &state,
-                    mouse_drawing_pos,
+                    &info,
                     current_fps,
+                    replay_debugger.is_some(),
                 );
             }
 
