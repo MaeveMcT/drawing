@@ -552,6 +552,24 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
 
+            if rl.is_file_dropped()
+                && !canvas_left_down
+                && !state.is_playing_inputs
+                && test_options.is_none()
+            {
+                let files = rl.load_dropped_files();
+                let mut pos = mouse_drawing_pos;
+                for file in files.paths() {
+                    let path = Path::new(file);
+                    match crate::clipboard::dropped_image(path) {
+                        Ok(image) => {
+                            canvas.paste(&mut state, pos, image);
+                            pos += rvec2(28, 28) / state.camera.zoom;
+                        }
+                        Err(err) => file_error("import image into", path, err),
+                    }
+                }
+            }
             if middle_gesture.canvas_owned {
                 apply_mouse_drag_to_camera(state.mouse_pos, last_mouse_pos, &mut state.camera);
             }

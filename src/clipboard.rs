@@ -92,6 +92,40 @@ pub fn set_clipboard_text_for_test(path: &Path) -> Result<TestClipboardGuard, St
     Ok(guard)
 }
 
+#[test]
+fn dropped_jpeg_becomes_a_portable_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("label.jpg");
+    DynamicImage::new_rgb8(12, 9).save(&path).unwrap();
+    let Paste::Image {
+        width,
+        height,
+        png_data,
+    } = dropped_image(&path).unwrap()
+    else {
+        panic!("expected image")
+    };
+    assert_eq!((width, height), (12, 9));
+    assert_eq!(image::guess_format(&png_data).unwrap(), ImageFormat::Png);
+}
+
+fn embedded_image(image: DynamicImage) -> image::ImageResult<Paste> {
+    let mut png_data = Vec::new();
+    image.write_to(&mut Cursor::new(&mut png_data), ImageFormat::Png)?;
+    Ok(Paste::Image {
+        width: image.width(),
+        height: image.height(),
+        png_data,
+    })
+}
+
+pub(crate) fn dropped_image(path: &Path) -> image::ImageResult<Paste> {
+    let image = image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .decode()?;
+    embedded_image(image)
+}
+
 pub(crate) fn read_clipboard(text_only: bool) -> Option<Paste> {
     let mut clipboard = match Clipboard::new() {
         Ok(clipboard) => clipboard,
@@ -108,18 +142,9 @@ pub(crate) fn read_clipboard(text_only: bool) -> Option<Paste> {
                 error!("Clipboard returned invalid RGBA image data");
                 return None;
             };
-            let mut png_data = Vec::new();
-            if let Err(err) = DynamicImage::ImageRgba8(rgba)
-                .write_to(&mut Cursor::new(&mut png_data), ImageFormat::Png)
-            {
-                error!("Could not encode clipboard image: {err}");
-                return None;
-            }
-            return Some(Paste::Image {
-                width,
-                height,
-                png_data,
-            });
+            return embedded_image(DynamicImage::ImageRgba8(rgba))
+                .map_err(|err| error!("Could not encode clipboard image: {err}"))
+                .ok();
         }
     }
     match clipboard.get_text() {

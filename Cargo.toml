@@ -11,7 +11,7 @@ base64 = "0.22.1"
 clap = { version = "4.5.16", features = ["derive"] }
 env_logger = "0.11.5"
 log = "0.4.22"
-image = { version = "0.25.8", default-features = false, features = ["png"] }
+image = { version = "0.25.8", default-features = false, features = ["png", "jpeg"] }
 raylib = { version = "5.5.0", features = ["serde", "with_serde", "serde_json"] }
 rfd = "0.14.1"
 serde = { version = "1.0.188", features = ["derive"] }
