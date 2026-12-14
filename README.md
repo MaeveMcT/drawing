@@ -138,9 +138,12 @@ Run all unit tests and the input replay regression test with:
 ./run-test.sh
 ./run-test.sh --list
 ./run-test.sh persistent_groups debug_tools --keep-artifacts
+./run-test.sh --jobs 1   # Run replays serially
 ```
 
 The Rust runner prints progress, per-case timings, Rust test counts, and a final summary. Terminal output is styled by default; redirected output is plain. Use `--color always` to force styling or `--color never` to disable it. On failure it prints a rerun command and keeps the run directory with logs, any generated replay input, actual snapshots, and frame traces. Snapshot mismatches include a diff excerpt and `snapshot.diff`; debugger mismatches name the first divergent frame and its fields. Stress replays report the actual per-batch seeds and the frames where they were used. The replay timeout is 90 seconds per process; override it with `--timeout SECONDS`. **Traces include typed characters**; check them before sharing artifacts.
+
+After the Rust unit tests and a single replay build, the runner executes replay cases in parallel (up to four workers by default, limited by available CPUs). Set `-j N` or `--jobs N` to adjust concurrency. Results print as cases finish; each case gets a separate artifact directory.
 
 The runner uses `test --quit-after-replay --background`: Raylib renders in a hidden window, replay inputs stay inside the app, and the system clipboard is untouched. A graphical session is still required. For a visible interactive debugger, omit `--background`.
 

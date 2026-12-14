@@ -1,7 +1,7 @@
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -17,6 +17,27 @@ const GREEN: &str = "1;32";
 const RED: &str = "1;31";
 const YELLOW: &str = "1;33";
 const DIM: &str = "2";
+
+/// Captured on a worker; only the reporter prints to the terminal.
+pub(crate) struct Completed<T> {
+    dir: PathBuf,
+    elapsed: Duration,
+    result: Check<T>,
+}
+
+impl<T> Completed<T> {
+    pub fn run(dir: PathBuf, action: impl FnOnce(&Path) -> Check<T>) -> Self {
+        let start = Instant::now();
+        let result = fs::create_dir(&dir)
+            .map_err(Failure::from)
+            .and_then(|()| action(&dir));
+        Self {
+            dir,
+            elapsed: start.elapsed(),
+            result,
+        }
+    }
+}
 
 pub(crate) struct Report {
     fancy: bool,
@@ -109,15 +130,33 @@ impl Report {
             println!("  {progress}  RUN     {name}");
         }
         let _ = io::stdout().flush();
-        let dir = root.join(name);
-        let start = Instant::now();
-        let result = fs::create_dir(&dir)
-            .map_err(Failure::from)
-            .and_then(|()| action(&dir));
-        let elapsed = start.elapsed();
+        let completed = Completed::run(root.join(name), action);
         if self.animate {
             print!("\r\x1b[2K");
         }
+        self.finish(name, source, rerun, completed)
+    }
+
+    pub fn replay_batch(&self, count: usize, workers: usize) {
+        let noun = if workers == 1 { "worker" } else { "workers" };
+        println!(
+            "  {}  {count} cases, {workers} {noun}",
+            self.ink(CYAN, "REPLAYS")
+        );
+    }
+
+    pub fn finish<T>(
+        &mut self,
+        name: &str,
+        source: &str,
+        rerun: &str,
+        Completed {
+            dir,
+            elapsed,
+            result,
+        }: Completed<T>,
+    ) -> Option<T> {
+        let progress = self.progress();
         match result {
             Ok(success) => {
                 self.passed += 1;

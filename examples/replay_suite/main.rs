@@ -2,11 +2,28 @@
 mod cases;
 mod report;
 
-use std::{env, fs, io, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    env, fs, io,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
 
 use clap::{error::ErrorKind, Parser, ValueEnum};
 
-use report::Report;
+use report::{Completed, Report};
+
+fn default_jobs() -> NonZeroUsize {
+    thread::available_parallelism()
+        .unwrap_or(NonZeroUsize::MIN)
+        .min(NonZeroUsize::new(4).unwrap())
+}
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Color {
@@ -32,6 +49,9 @@ struct Args {
     /// Time limit for each replay process.
     #[arg(long, default_value_t = 90, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..))]
     timeout: u64,
+    /// Maximum concurrent replay cases (default: up to 4 based on available CPUs).
+    #[arg(short, long, default_value_t = default_jobs())]
+    jobs: NonZeroUsize,
     /// Colorize and decorate the report when writing to a terminal.
     #[arg(long, value_enum, default_value = "auto")]
     color: Color,
@@ -51,6 +71,22 @@ impl Case {
             Self::Debugger => "debug_tools",
         }
     }
+
+    fn run_replay(&self, binary: &Path, output: &Path, timeout: Duration) -> cases::Check {
+        match self {
+            Self::Fixture(source) => cases::fixture(binary, source, output, timeout),
+            Self::Debugger => cases::debugger(binary, output, timeout),
+            Self::Rust => unreachable!("Rust tests run before the replay workers"),
+        }
+    }
+
+    fn replay_source(&self) -> &Path {
+        match self {
+            Self::Fixture(source) => source,
+            Self::Debugger => Path::new(cases::DEBUG_SCENARIO),
+            Self::Rust => unreachable!("Rust tests run before the replay workers"),
+        }
+    }
 }
 
 fn discover() -> io::Result<Vec<Case>> {
@@ -63,6 +99,46 @@ fn discover() -> io::Result<Vec<Case>> {
         .chain(fixtures.into_iter().map(Case::Fixture))
         .chain(std::iter::once(Case::Debugger))
         .collect())
+}
+
+fn run_replays(queue: &[&Case], binary: &Path, artifacts: &Path, args: &Args, report: &mut Report) {
+    let workers = args.jobs.get().min(queue.len());
+    report.replay_batch(queue.len(), workers);
+    let timeout = Duration::from_secs(args.timeout);
+    let next = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        for _ in 0..workers {
+            let send = send.clone();
+            let next = &next;
+            scope.spawn(move || {
+                // A claim only reserves an index; results are synchronized by the channel.
+                while let Some(&case) = queue.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let completed = Completed::run(artifacts.join(case.name()), |output| {
+                        case.run_replay(binary, output, timeout)
+                    });
+                    if send.send((case, completed)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(send);
+        for (case, completed) in receive {
+            let name = case.name();
+            let rerun = format!(
+                "./run-test.sh {} --timeout {}",
+                cases::shell_quote(name),
+                args.timeout
+            );
+            report.finish(
+                name,
+                &case.replay_source().display().to_string(),
+                &rerun,
+                completed,
+            );
+        }
+    });
 }
 
 fn run(args: Args) -> io::Result<bool> {
@@ -89,14 +165,12 @@ fn run(args: Args) -> io::Result<bool> {
     let artifacts = tempfile::Builder::new()
         .prefix("draw-app-tests-")
         .tempdir()?;
-    let replay_count = all
+    let replays: Vec<_> = all
         .iter()
         .filter(|case| !matches!(case, Case::Rust))
-        .count();
-    let mut report = Report::new(args.color, all.len() + usize::from(replay_count > 0));
+        .collect();
+    let mut report = Report::new(args.color, all.len() + usize::from(!replays.is_empty()));
     report.header(all.len(), artifacts.path());
-    let timeout = Duration::from_secs(args.timeout);
-    let mut binary = None;
     if matches!(all.first(), Some(Case::Rust)) {
         report.check(
             artifacts.path(),
@@ -106,43 +180,20 @@ fn run(args: Args) -> io::Result<bool> {
             cases::rust_tests,
         );
     }
-    if replay_count > 0 {
-        binary = report.check(
+    if !replays.is_empty() {
+        if let Some(binary) = report.check(
             artifacts.path(),
             "build",
             "Cargo diagnostics in build.log",
             "cargo build --locked --bin draw-app",
             cases::build,
-        );
-    }
-    for case in all.iter().filter(|case| !matches!(case, Case::Rust)) {
-        let name = case.name();
-        let Some(binary) = &binary else {
-            report.skip(name, "replay build failed");
-            continue;
-        };
-        let rerun = format!(
-            "./run-test.sh {} --timeout {}",
-            cases::shell_quote(name),
-            args.timeout
-        );
-        match case {
-            Case::Fixture(source) => report.check(
-                artifacts.path(),
-                name,
-                &source.display().to_string(),
-                &rerun,
-                |output| cases::fixture(binary, source, output, timeout),
-            ),
-            Case::Debugger => report.check(
-                artifacts.path(),
-                name,
-                cases::DEBUG_SCENARIO,
-                &rerun,
-                |output| cases::debugger(binary, output, timeout),
-            ),
-            Case::Rust => unreachable!(),
-        };
+        ) {
+            run_replays(&replays, &binary, artifacts.path(), &args, &mut report);
+        } else {
+            for case in replays {
+                report.skip(case.name(), "replay build failed");
+            }
+        }
     }
     let ok = report.summary();
     if !ok || args.keep_artifacts {
