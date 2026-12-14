@@ -2,7 +2,7 @@
 # Automation events exporter v1.0 - raylib automation events list
 # Trimmed to the meaningful shape, palette, and button events.
 #
-c 78
+c 77
 e 0 7 410 255 0 0 // Event: INPUT_MOUSE_POSITION
 e 1 6 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_DOWN
 e 2 7 416 264 0 0 // Event: INPUT_MOUSE_POSITION
@@ -80,4 +80,3 @@ e 69 7 686 431 0 0 // Event: INPUT_MOUSE_POSITION
 e 70 7 669 435 0 0 // Event: INPUT_MOUSE_POSITION
 e 71 7 655 443 0 0 // Event: INPUT_MOUSE_POSITION
 e 72 5 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_UP
-e 73 0 0 0 0 0 // Event: trailing no-op

@@ -154,7 +154,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let mut right_gesture = CanvasGesture::default();
     let mut overlay_keys = OverlayKeys::default();
     while !rl.window_should_close() {
-        let delta_time = rl.get_frame_time();
+        let delta_time = if state.is_playing_inputs {
+            seconds_per_frame
+        } else {
+            rl.get_frame_time()
+        };
         let current_fps = rl.get_fps();
 
         if let Some(debugger) = replay_debugger.as_mut() {

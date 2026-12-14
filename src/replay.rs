@@ -111,14 +111,16 @@ pub fn replay_inputs(
     test_options: &Option<TestSettings>,
     automation_events: &[AutomationEvent],
 ) -> bool {
+    // This runs after simulation. Events injected below won't be consumed until
+    // the next update, so only finish if the queue was already exhausted.
+    if state.current_play_frame == automation_events.len() {
+        return finish_replay(state, test_options);
+    }
     while state.current_play_frame < automation_events.len()
         && state.play_frame_counter == automation_events[state.current_play_frame].frame() as usize
     {
         let event = &automation_events[state.current_play_frame];
         play_event(state, event);
-        if state.current_play_frame == automation_events.len() {
-            return finish_replay(state, test_options);
-        }
     }
     state.play_frame_counter += 1;
     false
