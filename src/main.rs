@@ -15,6 +15,7 @@ mod input;
 mod persistence;
 mod render;
 mod replay;
+mod spatial;
 mod state;
 mod test_snapshot;
 mod whiteboard_ui;

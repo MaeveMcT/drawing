@@ -485,6 +485,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                                 Ok(drawing) => {
                                     state.open(drawing, path);
                                     state.drawing.mark_saved();
+                                    renderer = CanvasRenderer::default();
                                     canvas = Canvas::default();
                                     ui.drawing_changed();
                                     color_picker_info = None;
@@ -639,7 +640,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             last_mouse_pos = state.mouse_pos;
         }
 
-        renderer.sync_textures(&state.drawing, &mut rl, &rl_thread);
+        renderer.prepare(&mut state, &canvas, &font, &mut rl, &rl_thread);
 
         {
             let mut drawing = rl.begin_drawing(&rl_thread);

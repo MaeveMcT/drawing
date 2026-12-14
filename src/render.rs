@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::canvas::{selection_handle, Canvas, TextDraft};
 use crate::document::{Renderable, Stroke, Text, Thing, ThingKey};
@@ -190,6 +190,10 @@ pub(crate) struct CanvasView {
 
 #[derive(Default)]
 pub(crate) struct CanvasRenderer {
+    index: crate::spatial::SpatialIndex,
+    view: Option<Rectangle>,
+    visible: Vec<ThingKey>,
+    moving: HashSet<ThingKey>,
     textures: HashMap<ThingKey, (usize, Texture2D)>,
 }
 
@@ -208,14 +212,6 @@ impl CanvasRenderer {
         let measure_text = |text: &Text| measure_canvas_text(font, text);
         let move_offset = canvas.move_offset();
         let editing = canvas.text().and_then(|draft| draft.target);
-        let camera_view_boundary = rrect(
-            state.camera.offset.x / state.camera.zoom + state.camera.target.x
-                - screen_width as f32 / state.camera.zoom,
-            state.camera.offset.y / state.camera.zoom + state.camera.target.y
-                - (screen_height as f32 / state.camera.zoom),
-            screen_width as f32 / state.camera.zoom,
-            screen_height as f32 / state.camera.zoom,
-        );
 
         let mut drawing_camera = drawing.begin_mode2D(state.camera);
 
@@ -224,15 +220,15 @@ impl CanvasRenderer {
         // Render from back to front. Each pass preserves insertion order within its layer
         // and avoids allocating or sorting a render list every frame.
         for layer in RENDER_LAYERS {
-            for (thing_key, thing) in state.drawing.things() {
+            for &thing_key in &self.visible {
+                let Some(thing) = state.drawing.thing(thing_key) else {
+                    continue;
+                };
                 if Some(thing_key) == editing || thing.kind.render_layer() != layer {
                     continue;
                 }
 
-                let is_dragging_selected = state.mode == Mode::UsingTool(Tool::Move)
-                    && move_offset.is_some()
-                    && state.selected_things.contains(&thing_key);
-                if !is_dragging_selected && is_thing_in_camera_view(&camera_view_boundary, thing) {
+                if !self.moving.contains(&thing_key) {
                     draw_thing_at_offset(
                         font,
                         &mut drawing_camera,
@@ -334,20 +330,63 @@ impl CanvasRenderer {
         }
     }
 
-    pub(crate) fn sync_textures(
+    pub(crate) fn prepare(
         &mut self,
-        drawing: &Drawing,
+        state: &mut State,
+        canvas: &Canvas,
+        fonts: &CanvasFonts,
         rl: &mut RaylibHandle,
         thread: &RaylibThread,
     ) {
-        self.textures.retain(|key, _| {
-            matches!(
-                drawing.thing(*key).map(|thing| &thing.kind),
-                Some(Renderable::Image(_))
-            )
-        });
+        let width = rl.get_screen_width() as f32;
+        let height = rl.get_screen_height() as f32;
+        let corners = [
+            rvec2(0, 0),
+            rvec2(width, 0),
+            rvec2(width, height),
+            rvec2(0, height),
+        ]
+        .map(|p| rl.get_screen_to_world2D(p, state.camera));
+        let xs = corners.map(|p| p.x);
+        let ys = corners.map(|p| p.y);
+        let min = |a: [f32; 4]| a.into_iter().fold(f32::INFINITY, f32::min);
+        let max = |a: [f32; 4]| a.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        let view = rrect(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys));
+        let changes = state.drawing.take_changed();
+        let moving = state.mode == Mode::UsingTool(Tool::Move)
+            && canvas.move_offset().is_some()
+            && !state.selected_things.is_empty();
+        if self.view == Some(view) && changes.is_empty() && moving == !self.moving.is_empty() {
+            return;
+        }
+        let measure = |text: &Text| measure_drawn_text(fonts, text);
+        if self.view.is_none() {
+            for (key, thing) in state.drawing.things() {
+                self.index.update(key, Some(thing), &measure);
+            }
+        } else {
+            for key in changes {
+                self.index.update(key, state.drawing.thing(key), &measure);
+            }
+        }
+        self.view = Some(view);
+        self.index.query(view, &mut self.visible);
+        self.moving.clear();
+        if moving {
+            self.moving.extend(&state.selected_things);
+        }
+        self.sync_textures(&state.drawing, rl, thread);
+    }
 
-        for (key, thing) in drawing.things() {
+    fn sync_textures(&mut self, drawing: &Drawing, rl: &mut RaylibHandle, thread: &RaylibThread) {
+        self.textures.retain(|key, _| {
+            drawing.thing(*key).is_some()
+                && (self.visible.binary_search(key).is_ok() || self.moving.contains(key))
+        });
+        for &key in self.visible.iter().chain(&self.moving) {
+            let Some(thing) = drawing.thing(key) else {
+                continue;
+            };
             let Renderable::Image(canvas_image) = &thing.kind else {
                 continue;
             };
@@ -442,29 +481,4 @@ fn draw_text_draft(
             ink,
         );
     }
-}
-
-fn is_thing_in_camera_view(camera_boundary: &Rectangle, thing: &Thing) -> bool {
-    match &thing.kind {
-        Renderable::Image(image) => camera_boundary.check_collision_recs(&image.rect),
-        Renderable::Text(text) => text.position.is_some_and(|position| {
-            let approximate_bounds = rrect(
-                position.x,
-                position.y,
-                (text.size.0 as usize * text.content.len()) as f32,
-                text.size.0 as f32,
-            );
-            camera_boundary.check_collision_recs(&approximate_bounds)
-        }),
-        Renderable::Stroke(stroke) => is_stroke_in_camera_view(camera_boundary, stroke),
-    }
-}
-
-fn is_stroke_in_camera_view(camera_boundary: &Rectangle, stroke: &Stroke) -> bool {
-    for point in &stroke.points {
-        if camera_boundary.check_collision_point_rec(point) {
-            return true;
-        }
-    }
-    return false;
 }

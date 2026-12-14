@@ -32,6 +32,8 @@ pub struct Drawing {
     #[serde(skip)]
     checkpoint: Option<(usize, Color, usize)>,
     objects: SlotMap<ThingKey, Object>,
+    #[serde(skip)]
+    changed: Vec<ThingKey>,
     undo_actions: Vec<Action>,
     redo_actions: Vec<Action>,
     pub background_color: BackgroundColor,
@@ -79,7 +81,12 @@ impl Drawing {
             .map(|object| &object.thing)
     }
 
+    pub fn take_changed(&mut self) -> Vec<ThingKey> {
+        std::mem::take(&mut self.changed)
+    }
+
     fn thing_mut(&mut self, key: ThingKey) -> Option<&mut Thing> {
+        self.changed.push(key);
         self.objects
             .get_mut(key)
             .filter(|object| object.visible)
@@ -104,7 +111,9 @@ impl Drawing {
     }
 
     pub(crate) fn import_thing(&mut self, thing: Thing, visible: bool) -> ThingKey {
-        self.objects.insert(Object { thing, visible })
+        let key = self.objects.insert(Object { thing, visible });
+        self.changed.push(key);
+        key
     }
 
     pub(crate) fn import_history(&mut self, undo: Vec<Action>, redo: Vec<Action>) {
@@ -118,6 +127,9 @@ impl Drawing {
         };
         let changed = object.visible != visible;
         object.visible = visible;
+        if changed {
+            self.changed.push(key);
+        }
         changed
     }
 
