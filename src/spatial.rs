@@ -23,6 +23,7 @@ pub(crate) struct Inventory {
     pub shapes: usize,
     pub labels: usize,
     pub images: usize,
+    pub cards: usize,
 }
 #[derive(Clone, Copy)]
 enum Kind {
@@ -30,6 +31,7 @@ enum Kind {
     Shape,
     Label,
     Image,
+    Card,
 }
 impl Inventory {
     fn count(&mut self, kind: Kind) -> &mut usize {
@@ -38,6 +40,7 @@ impl Inventory {
             Kind::Shape => &mut self.shapes,
             Kind::Label => &mut self.labels,
             Kind::Image => &mut self.images,
+            Kind::Card => &mut self.cards,
         }
     }
 }
@@ -92,6 +95,7 @@ impl SpatialIndex {
             Renderable::Stroke(_) => Kind::Stroke,
             Renderable::Text(_) => Kind::Label,
             Renderable::Image(_) => Kind::Image,
+            Renderable::Card(_) => Kind::Card,
         };
         *self.inventory.count(kind) += 1;
         self.bounds.insert(key, (b, kind));

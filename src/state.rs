@@ -4,7 +4,8 @@ use raylib::{camera::Camera2D, color::Color, math::Vector2};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    document::{BoundingBox2D, TextColor, TextSize, ThingKey},
+    card::CardTarget,
+    document::{BoundingBox2D, Renderable, TextColor, TextSize, ThingKey},
     drawing::Drawing,
 };
 
@@ -116,6 +117,20 @@ impl State {
         });
         self.selected_things = keys;
         self.mouse_drag_box = None;
+    }
+
+    pub(crate) fn selected_card_target(&self) -> Option<&CardTarget> {
+        let &[key] = self.selected_things.as_slice() else {
+            return None;
+        };
+        self.card_target(key)
+    }
+
+    pub(crate) fn card_target(&self, key: ThingKey) -> Option<&CardTarget> {
+        match &self.drawing.thing(key)?.kind {
+            Renderable::Card(card) => Some(&card.target),
+            _ => None,
+        }
     }
 
     pub(crate) fn delete_selection(&mut self) {

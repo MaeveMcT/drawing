@@ -220,6 +220,16 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
         Chord(KEY_F8, 0),
         Replay(ReplayCommand::StepStroke),
     ),
+    (
+        "Open selected link or file",
+        Chord(KEY_O, CTRL | SHIFT),
+        Press(OpenCard),
+    ),
+    (
+        "Open selected link or file (alternate)",
+        Chord(KEY_O, SUPER | SHIFT),
+        Press(OpenCard),
+    ),
 ];
 pub const COUNT: usize = DEFAULTS.len();
 type Config = HashMap<String, (i32, u8)>;

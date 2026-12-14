@@ -35,6 +35,7 @@ enum SnapshotThing<'a> {
     Stroke(SnapshotStroke<'a>),
     Text(SnapshotText<'a>),
     Image(SnapshotImage<'a>),
+    Card(SnapshotCard<'a>),
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -98,6 +99,13 @@ impl<'a> From<&'a CanvasImage> for SnapshotImage<'a> {
 }
 
 #[derive(Debug, Serialize, PartialEq)]
+struct SnapshotCard<'a> {
+    rect: Rectangle,
+    kind: &'static str,
+    title: &'a str,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
 struct SnapshotCamera {
     offset: Vector2,
     target: Vector2,
@@ -114,6 +122,11 @@ impl<'a> From<&'a State> for StateSnapshot<'a> {
                 Renderable::Stroke(stroke) => SnapshotThing::Stroke(stroke.into()),
                 Renderable::Text(text) => SnapshotThing::Text(text.into()),
                 Renderable::Image(image) => SnapshotThing::Image(image.into()),
+                Renderable::Card(card) => SnapshotThing::Card(SnapshotCard {
+                    rect: card.rect,
+                    kind: card.target.kind_label(),
+                    title: card.target.title(),
+                }),
             })
             .collect();
 

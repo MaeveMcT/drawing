@@ -59,6 +59,7 @@ pub enum Renderable {
     Stroke(Stroke),
     Text(Text),
     Image(CanvasImage),
+    Card(crate::card::Card),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -72,7 +73,7 @@ impl Renderable {
     pub(crate) fn render_layer(&self) -> RenderLayer {
         match self {
             Self::Image(_) => RenderLayer::Image,
-            Self::Text(_) => RenderLayer::Text,
+            Self::Text(_) | Self::Card(_) => RenderLayer::Text,
             Self::Stroke(_) => RenderLayer::Stroke,
         }
     }
@@ -131,6 +132,13 @@ impl BoundingBox2D {
         }
     }
 
+    fn from_rect(rect: Rectangle) -> Self {
+        Self {
+            min: rvec2(rect.x, rect.y),
+            max: rvec2(rect.x + rect.width, rect.y + rect.height),
+        }
+    }
+
     pub fn rect(&self) -> Rectangle {
         let x = self.min.x.min(self.max.x);
         let y = self.min.y.min(self.max.y);
@@ -163,6 +171,10 @@ impl Thing {
             Renderable::Image(image) => {
                 image.rect.x += offset.x;
                 image.rect.y += offset.y;
+            }
+            Renderable::Card(card) => {
+                card.rect.x += offset.x;
+                card.rect.y += offset.y;
             }
         }
     }
@@ -219,13 +231,8 @@ impl Thing {
                 }
                 None
             }
-            Renderable::Image(image) => Some(BoundingBox2D {
-                min: rvec2(image.rect.x, image.rect.y),
-                max: rvec2(
-                    image.rect.x + image.rect.width,
-                    image.rect.y + image.rect.height,
-                ),
-            }),
+            Renderable::Image(image) => Some(BoundingBox2D::from_rect(image.rect)),
+            Renderable::Card(card) => Some(BoundingBox2D::from_rect(card.rect)),
         }
     }
 }
@@ -261,6 +268,7 @@ new_key_type! { pub(crate) struct ThingKey; }
 pub(crate) enum ResizeGeometry {
     Text { position: Vector2, size: TextSize },
     Image { rect: Rectangle },
+    Card { rect: Rectangle },
     Stroke { points: Vec<Point>, brush_size: f32 },
 }
 

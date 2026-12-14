@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 
 mod app;
 mod canvas;
+mod card;
 mod clipboard;
 mod commands;
 mod diagnostics;

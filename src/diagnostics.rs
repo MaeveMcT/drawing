@@ -158,8 +158,8 @@ impl Monitor {
                 r.visible, r.indexed, r.textures, r.scene
             ),
             format!(
-                "Strokes {}    Shapes {}    Labels {}    Images {}",
-                stock.strokes, stock.shapes, stock.labels, stock.images
+                "Strokes {}    Shapes {}    Labels {}    Images {}    Cards {}",
+                stock.strokes, stock.shapes, stock.labels, stock.images, stock.cards
             ),
             format!(
                 "{}   Selected {}   Undo {}   Redo {}",

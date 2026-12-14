@@ -18,7 +18,7 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 - **Tab** and **Shift+Tab** move focus between controls. **Enter** activates the focused control; during text entry it still finishes typing. **Esc** dismisses the color popover or clears control focus before it can close the window.
 - **T** selects Text. Use the dock’s font dropdown to choose Pixel (Raylib default), IBM Plex Sans, IBM Plex Serif, or IBM Plex Mono. Scroll to change text size, including while editing a label; **Ctrl+scroll** zooms in Text mode. Each label saves its own font. The bundled IBM Plex fonts are covered by the [SIL Open Font License](assets/ibm-plex-license.txt); Serif and Mono come from [IBM Plex v6.4.0](https://github.com/IBM/plex/tree/v6.4.0).
 - **F** cycles line → arrow → box → oval → freehand. Or open brush details and click the next shape. Drag from start to end; an outline is one object, including for moves, erasing and undo. **Q** returns to freehand.
-- Drop PNG or JPEG files onto the canvas, or paste clipboard images or text with **Ctrl+V** or **Cmd+V**. Images are embedded, so the drawing does not depend on the original files.
+- Paste text, images, web URLs, or files with **Ctrl+V** or **Cmd+V**, or drop files onto the canvas. Supported images are embedded; other files become linked cards.
 - **N** or **… → Next area** bookmarks the current center and moves to empty space beyond the rightmost drawing or bookmark. **U** marks a location without moving. Open **F3** to jump back. Wheel zoom keeps the point under the cursor fixed.
 
 ### Selecting and pasting
@@ -27,7 +27,8 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 - **Ctrl/Cmd+G** groups the selection into one bounding box. Drag a member or empty space inside the box to move the whole group. **Ctrl/Cmd+Shift+G** restores the individual boxes without moving anything. Groups are saved with the drawing, and both commands support undo and redo. Grouping existing groups merges them into a single group, not a nested one.
 - Drag the bottom-right handle to resize any selection proportionally, including mixed groups. Brush strokes and shapes scale in both size and line thickness.
 - **Ctrl/Cmd+V** pastes at the pointer and selects the result immediately. Use **T** and click a label to edit it. While typing, paste inserts text into the draft instead.
-- Copy PNG or JPEG files in Finder and paste them together, or drop files on the canvas. Each image is independent. Unsupported files are skipped with a brief notice.
+- A standalone `http://` or `https://` URL becomes a link card. Pasting into a text draft keeps the URL as text. Double-click a card in Select/Move mode to open it, or select it and use **Edit → Open Link or File…** (Ctrl/Cmd+Shift+O).
+- Paste or drop multiple files at once. Linked file cards keep the original paths, not copies of the files, so moving or deleting the source can break the link. Audio and video cards are labeled by type and open in the default player; inline playback and timelines are not yet supported.
 - **Ctrl/Cmd+C** copies, **Ctrl/Cmd+X** cuts, **Ctrl/Cmd+D** duplicates with a small offset, and **Delete** or **Backspace** removes the selection. Group edits undo in one step. The running app keeps object styles and relative positions. Other apps receive a single image, plain label text, or a description for selections without labels or a standalone image.
 
 ### Menus and shortcuts

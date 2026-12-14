@@ -11,6 +11,7 @@ use log::error;
 
 use crate::{
     canvas::{ObjectCopy, Paste},
+    card::CardTarget,
     document::Renderable,
 };
 
@@ -167,19 +168,22 @@ fn isolated_clipboard_preserves_objects_until_replaced_with_text() {
 }
 
 #[test]
-fn file_list_keeps_supported_images_in_order_and_reports_skips() {
+fn file_list_keeps_images_and_linked_files_in_order_and_reports_missing_files() {
     let dir = tempfile::tempdir().unwrap();
-    let paths = ["first.png", "missing.txt", "last.jpg"].map(|name| dir.path().join(name));
+    let paths =
+        ["first.png", "voice.MP3", "missing.txt", "last.jpg"].map(|name| dir.path().join(name));
     DynamicImage::new_rgb8(12, 9).save(&paths[0]).unwrap();
-    DynamicImage::new_rgb8(15, 10).save(&paths[2]).unwrap();
+    std::fs::write(&paths[1], b"linked, not decoded").unwrap();
+    DynamicImage::new_rgb8(15, 10).save(&paths[3]).unwrap();
     let batch = ClipboardItems::files(paths);
     assert_eq!(batch.skipped, 1);
     assert!(matches!(
         batch.items.as_slice(),
         [
             Paste::Image { width: 12, .. },
+            Paste::Card(target @ CardTarget::File(path)),
             Paste::Image { width: 15, .. }
-        ]
+        ] if target.kind_label() == "AUDIO" && path.is_absolute()
     ));
 }
 
@@ -218,7 +222,7 @@ pub(crate) fn dropped_image(path: &Path) -> image::ImageResult<Paste> {
 }
 
 const UNAVAILABLE: &str = "Clipboard unavailable";
-const UNSUPPORTED: &str = "Paste supports text and images";
+const UNSUPPORTED: &str = "No supported clipboard content";
 
 /// Keep native data interoperable with other applications. Rich objects (style,
 /// layout, strokes) live only in this session while the native content matches.
@@ -264,9 +268,17 @@ impl ClipboardItems {
             skipped: 0,
         };
         for path in paths {
-            match dropped_image(&path) {
-                Ok(item) => result.items.push(item),
-                Err(_) => result.skipped += 1,
+            if path.is_file() {
+                if let Ok(image) = dropped_image(&path) {
+                    result.items.push(image);
+                    continue;
+                }
+            }
+            match std::path::absolute(path) {
+                Ok(path) if path.to_str().is_some() && (path.is_file() || path.is_dir()) => {
+                    result.items.push(Paste::Card(CardTarget::File(path)));
+                }
+                _ => result.skipped += 1,
             }
         }
         result
@@ -279,6 +291,7 @@ fn selection_text(copy: &ObjectCopy) -> String {
         .iter()
         .filter_map(|thing| match &thing.kind {
             Renderable::Text(text) => Some(text.content.as_str()),
+            Renderable::Card(card) => card.target.plain_text(),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -421,7 +434,7 @@ impl BoardClipboard {
                 self.local = None;
                 let batch = ClipboardItems::files(paths);
                 return if batch.items.is_empty() {
-                    Err("No supported image files on clipboard")
+                    Err("Clipboard files could not be imported")
                 } else {
                     Ok(batch)
                 };

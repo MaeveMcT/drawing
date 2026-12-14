@@ -264,6 +264,7 @@ pub fn run(
     let mut overlay_keys = OverlayKeys::default();
     let mut quit = false;
     let mut last_activity = Instant::now();
+    let mut last_pointer_update = last_activity;
     let mut title = None;
     loop {
         // A test may leave the editor open. Never append a later interactive
@@ -557,7 +558,15 @@ pub fn run(
             }
 
             let picking_text = state.mode == Mode::UsingTool(Tool::Text);
-            canvas.update_pointer(
+            // Live click timing includes time spent waiting for native events.
+            // The replay clock advances only with simulated frames.
+            let pointer_elapsed = if state.is_playing_inputs {
+                duration_per_frame
+            } else {
+                start_time.saturating_duration_since(last_pointer_update)
+            };
+            last_pointer_update = start_time;
+            let activated_card = canvas.update_pointer(
                 &mut state,
                 &brush,
                 CanvasPointer {
@@ -566,8 +575,11 @@ pub fn run(
                     tool_color_open_or_closed: color_picker_info.is_some()
                         || color_picker_closed_this_frame,
                     cycle_text: alt,
+                    interrupt_card_clicks: (left_pressed && !canvas_left_down)
+                        || right_pressed
+                        || middle_gesture.canvas_owned,
                 },
-                Duration::from_secs_f32(delta_time),
+                pointer_elapsed,
                 |text| {
                     if picking_text {
                         measure_drawn_text(&font, text)
@@ -576,6 +588,13 @@ pub fn run(
                     }
                 },
             );
+            if let Some(key) = activated_card {
+                activate_card(
+                    state.card_target(key),
+                    test_options.is_some() || state.is_playing_inputs,
+                    &mut notice,
+                );
+            }
             if state.mode == Mode::PickingBackgroundColor {
                 if picker_owned
                     && left_pressed
@@ -724,13 +743,18 @@ pub fn run(
                     Some(Effect::Paste) => match clipboard.read() {
                         Ok(batch) => {
                             if batch.skipped > 0 {
-                                notice.show("Skipped unsupported files");
+                                notice.show("Some files could not be imported");
                             }
                             color_picker_info = None;
                             canvas.paste_many(&mut state, mouse_drawing_pos, batch.items);
                         }
                         Err(message) => notice.show(message),
                     },
+                    Some(Effect::OpenCard) => activate_card(
+                        state.selected_card_target(),
+                        test_options.is_some() || state.is_playing_inputs,
+                        &mut notice,
+                    ),
                     Some(Effect::ToggleDock) => ui.toggle_dock(),
                     Some(Effect::ResetChrome) => ui.reset_positions(),
                     Some(Effect::CycleUiScale) => ui.cycle_scale(),
@@ -781,7 +805,7 @@ pub fn run(
                 let files = rl.load_dropped_files();
                 let batch = ClipboardItems::files(files.paths().into_iter().map(PathBuf::from));
                 if batch.skipped > 0 {
-                    notice.show("Skipped unsupported files");
+                    notice.show("Some files could not be imported");
                 }
                 if !batch.items.is_empty() {
                     color_picker_info = None;
@@ -1137,6 +1161,52 @@ fn document_name(state: &State) -> &str {
         .and_then(Path::file_name)
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled.draw")
+}
+
+fn activate_card(
+    target: Option<&crate::card::CardTarget>,
+    replaying: bool,
+    notice: &mut crate::gui::Notice,
+) {
+    // Replays never open a browser, launch a file, or show a dialog.
+    if replaying {
+        return;
+    }
+    if let Err(message) = target
+        .ok_or("Select one link or file card")
+        .and_then(open_card)
+    {
+        notice.show(message);
+    }
+}
+
+fn open_card(target: &crate::card::CardTarget) -> Result<(), &'static str> {
+    use crate::card::CardTarget;
+
+    let result = match target {
+        CardTarget::Web(text) => {
+            let url = CardTarget::web_url(text).ok_or("This card does not contain a web URL")?;
+            open::that_detached(url.as_str())
+        }
+        CardTarget::File(path) => {
+            if !path.is_absolute() || !path.exists() {
+                return Err("Linked file could not be found");
+            }
+            let confirmed = rfd::MessageDialog::new()
+                .set_title("Open linked file?")
+                .set_description(format!("Open in your default app?\n\n{}", path.display()))
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show();
+            if confirmed != rfd::MessageDialogResult::Ok {
+                return Ok(());
+            }
+            open::that_detached(path)
+        }
+    };
+    result.map_err(|error| {
+        log::warn!("Could not open card: {error}");
+        "Could not open the linked item"
+    })
 }
 
 fn file_error(action: &str, path: &Path, err: impl std::fmt::Display) {

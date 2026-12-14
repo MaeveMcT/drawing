@@ -40,6 +40,7 @@ impl MenuSection {
                 (DeleteSelection, "Delete"),
                 (GroupSelection, "Group"),
                 (UngroupSelection, "Ungroup"),
+                (OpenCard, "Open Link or File…"),
             ],
             Self::View => &[
                 (FitAll, "Fit all content"),
@@ -70,6 +71,7 @@ pub(crate) fn enabled(command: PressCommand, state: &State) -> bool {
         Redo => redo > 0,
         CutSelection | CopySelection | DuplicateSelection | DeleteSelection => !selected.is_empty(),
         GroupSelection => selected.len() >= 2,
+        OpenCard => state.selected_card_target().is_some(),
         UngroupSelection => {
             !selected.is_empty() && state.drawing.groups_intersecting(selected).next().is_some()
         }

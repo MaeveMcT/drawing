@@ -15,7 +15,8 @@ use crate::{
     state::{ForegroundColor, OpenedDrawing, State},
 };
 
-const VERSION: u32 = 1;
+// Version 2 adds cards and their resize geometry. Version 1 is a subset.
+const VERSION: u32 = 2;
 
 #[derive(Deserialize, Serialize)]
 struct DrawingFile<D> {
@@ -203,7 +204,8 @@ pub fn load(path: &Path) -> io::Result<OpenedDrawing> {
 
 fn decode(value: serde_json::Value) -> io::Result<OpenedDrawing> {
     if let Some(version) = value.get("version") {
-        if version.as_u64() != Some(VERSION as u64) {
+        let version_number = version.as_u64();
+        if version_number != Some(1) && version_number != Some(u64::from(VERSION)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unsupported drawing format version {version}"),
@@ -332,6 +334,53 @@ mod tests {
         assert_eq!(point(&drawing, key), rvec2(7, 13));
         drawing.redo();
         assert!(drawing.thing(key).is_none());
+    }
+
+    #[test]
+    fn linked_card_and_its_resize_history_survive_reopening() {
+        use crate::card::{Card, CardTarget};
+        use raylib::math::rrect;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cards.draw");
+        let target = CardTarget::File(dir.path().join("audio.wav"));
+        let rect = rrect(10, 20, 260, 64);
+        let mut state = State::default();
+        let key = state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Card(Card {
+                rect,
+                target: target.clone(),
+            }),
+        });
+        let mut changes = state.drawing.capture_resize_changes(&[key]);
+        state
+            .drawing
+            .preview_resize(&mut changes, rvec2(10, 20), 2.0);
+        state.drawing.commit_resize_with_undo(changes);
+        save(&state, &path).unwrap();
+
+        let mut drawing = load(&path).unwrap().drawing;
+        assert_eq!(drawing.thing(key), state.drawing.thing(key));
+        drawing.undo();
+        assert_eq!(
+            drawing.thing(key).unwrap().kind,
+            Renderable::Card(Card { rect, target })
+        );
+        drawing.redo();
+        assert_eq!(drawing.thing(key), state.drawing.thing(key));
+    }
+
+    #[test]
+    fn version_one_drawings_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.draw");
+        let mut state = State::default();
+        let key = state.drawing.add_thing_with_undo(stroke(rvec2(2, 3)));
+        save(&state, &path).unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_reader(File::open(path).unwrap()).unwrap();
+        value["version"] = serde_json::json!(1);
+        assert_eq!(point(&decode(value).unwrap().drawing, key), rvec2(2, 3));
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::{
 
 use raylib::prelude::{rrect, rvec2, Rectangle, Vector2};
 
+use crate::card::{Card, CardTarget};
 use crate::document::{
     BoundingBox2D, CanvasImage, Point, Renderable, ResizeChange, Stroke, Text, TextColor, TextSize,
     Thing, ThingKey,
@@ -20,6 +21,8 @@ pub(crate) struct Canvas {
     last_text_hit: Option<ThingKey>,
     moving: Option<(Vector2, Vector2)>,
     resize: Option<Resize>,
+    card_press: Option<(ThingKey, Vector2)>,
+    previous_card_click: Option<CardClick>,
     since_backspace: Duration,
 }
 
@@ -28,7 +31,17 @@ pub(crate) struct CanvasPointer {
     pub down: bool,
     pub tool_color_open_or_closed: bool,
     pub cycle_text: bool,
+    pub interrupt_card_clicks: bool,
 }
+
+struct CardClick {
+    key: ThingKey,
+    position: Vector2,
+    age: Duration,
+}
+
+const CARD_CLICK_INTERVAL: Duration = Duration::from_millis(350);
+const CARD_CLICK_SLOP: f32 = 4.; // screen pixels
 
 pub(crate) enum TextInput {
     Insert(char),
@@ -143,6 +156,7 @@ impl ObjectCopy {
 pub(crate) enum Paste {
     Objects(ObjectCopy),
     Text(String),
+    Card(CardTarget),
     Image {
         width: u32,
         height: u32,
@@ -205,13 +219,21 @@ impl Canvas {
         pointer: CanvasPointer,
         elapsed: Duration,
         measure_text: impl Fn(&Text) -> Vector2,
-    ) {
+    ) -> Option<ThingKey> {
         self.since_backspace += elapsed;
+        if let Some(previous) = &mut self.previous_card_click {
+            previous.age += elapsed;
+        }
+        if pointer.interrupt_card_clicks
+            || !matches!(state.mode, Mode::UsingTool(Tool::Selection | Tool::Move))
+        {
+            self.previous_card_click = None;
+        }
         let was_down = std::mem::replace(&mut self.pointer_down, pointer.down);
         let released = was_down && !pointer.down;
         let pressed = !was_down && pointer.down;
         let Mode::UsingTool(tool) = state.mode else {
-            return;
+            return None;
         };
         let position = pointer.position;
         match tool {
@@ -241,7 +263,7 @@ impl Canvas {
                     if let Some(mut stroke) = self.stroke.take() {
                         if let Some(origin) = self.shape_start.take() {
                             if origin == position {
-                                return;
+                                return None;
                             }
                             shape(&mut stroke, brush.brush_type, origin, position, scale);
                         }
@@ -255,22 +277,69 @@ impl Canvas {
                 self.begin_text(state, position, pointer.cycle_text, &measure_text);
             }
             Tool::Selection | Tool::Move => {
+                let slop = CARD_CLICK_SLOP * state.units_per_pixel();
                 if pressed {
-                    self.begin_selection(state, position, &measure_text);
+                    self.card_press = self
+                        .begin_selection(state, position, &measure_text)
+                        .map(|key| (key, position));
+                    if self.card_press.is_none() {
+                        self.previous_card_click = None;
+                    }
                 } else if state.mouse_drag_box.is_some() {
                     Self::update_selection(state, position, pointer.down, &measure_text);
                 } else if released {
-                    self.commit_transform(state, position);
+                    let click = self
+                        .card_press
+                        .take()
+                        .filter(|(_, start)| start.distance_to(position) <= slop);
+                    // Small position jitter on a card click is not a move edit.
+                    self.commit_transform(state, click.map_or(position, |(_, start)| start));
+                    if let Some((key, position)) = click {
+                        return self.complete_card_click(key, position, slop);
+                    }
+                    self.previous_card_click = None;
                 } else if pointer.down {
+                    if self
+                        .card_press
+                        .is_some_and(|(_, start)| start.distance_to(position) > slop)
+                    {
+                        self.card_press = None;
+                        self.previous_card_click = None;
+                    }
                     if let Some(resize) = &mut self.resize {
                         resize.preview(state, position);
                     }
-                    if let Some((_, current)) = &mut self.moving {
-                        *current = position;
+                    if self.card_press.is_none() {
+                        if let Some((_, current)) = &mut self.moving {
+                            *current = position;
+                        }
                     }
                 }
             }
             _ => {}
+        }
+        None
+    }
+
+    fn complete_card_click(
+        &mut self,
+        key: ThingKey,
+        position: Vector2,
+        slop: f32,
+    ) -> Option<ThingKey> {
+        if self.previous_card_click.take().is_some_and(|previous| {
+            previous.key == key
+                && previous.age <= CARD_CLICK_INTERVAL
+                && previous.position.distance_to(position) <= slop
+        }) {
+            Some(key)
+        } else {
+            self.previous_card_click = Some(CardClick {
+                key,
+                position,
+                age: Duration::ZERO,
+            });
+            None
         }
     }
 
@@ -313,7 +382,7 @@ impl Canvas {
         state: &mut State,
         position: Vector2,
         measure_text: &impl Fn(&Text) -> Vector2,
-    ) {
+    ) -> Option<ThingKey> {
         if let Some((anchor, _)) = selection_handle(state, measure_text)
             .filter(|(_, handle)| handle.check_collision_point_rec(position))
         {
@@ -322,10 +391,10 @@ impl Canvas {
                 diagonal: position - anchor,
                 changes: state.drawing.capture_resize_changes(&state.selected_things),
             });
-            return;
+            return None;
         }
         // Match renderer layering, then the last inserted object in that layer.
-        let hit = state
+        let direct = state
             .drawing
             .things()
             .filter(|(_, thing)| match &thing.kind {
@@ -334,7 +403,10 @@ impl Canvas {
                     .bounding_box(measure_text)
                     .is_some_and(|b| b.rect().check_collision_point_rec(position)),
             })
-            .max_by_key(|(_, t)| t.kind.render_layer())
+            .max_by_key(|(_, t)| t.kind.render_layer());
+        let card = direct
+            .and_then(|(key, thing)| matches!(thing.kind, Renderable::Card(_)).then_some(key));
+        let hit = direct
             .map(|(key, _)| key)
             // Empty space in a group is a drag target, but it must not cover
             // actual objects. For overlapping gaps, pick the frontmost group.
@@ -363,6 +435,7 @@ impl Canvas {
                 max: position,
             });
         }
+        card
     }
 
     fn commit_transform(&mut self, state: &mut State, position: Vector2) {
@@ -551,8 +624,13 @@ impl Canvas {
                     if content.is_empty() {
                         return;
                     }
-                    Renderable::Text(text_at(state, position, content))
+                    if let Some(target) = CardTarget::from_text(&content) {
+                        Renderable::Card(card_at(state, position, target))
+                    } else {
+                        Renderable::Text(text_at(state, position, content))
+                    }
                 }
+                Paste::Card(target) => Renderable::Card(card_at(state, position, target)),
                 Paste::Image {
                     width,
                     height,
@@ -567,8 +645,12 @@ impl Canvas {
                     png_data,
                 }),
             };
+            let pixel = state.units_per_pixel();
+            position += match &kind {
+                Renderable::Card(card) => rvec2(0., card.rect.height + 12. * pixel),
+                _ => rvec2(28, 28) * pixel,
+            };
             things.push(Thing { kind });
-            position += rvec2(28, 28) * state.units_per_pixel();
         }
         if !things.is_empty() {
             if self.text.is_some() {
@@ -593,6 +675,14 @@ impl Canvas {
 
     pub(crate) fn move_offset(&self) -> Option<Vector2> {
         self.moving.map(|(start, current)| current - start)
+    }
+}
+
+fn card_at(state: &State, position: Vector2, target: CardTarget) -> Card {
+    let pixel = state.units_per_pixel();
+    Card {
+        rect: rrect(position.x, position.y, 260. * pixel, 64. * pixel),
+        target,
     }
 }
 
@@ -686,8 +776,13 @@ mod tests {
         rvec2(text.size.0 as f32, text.size.0 as f32) * text.scale
     }
 
-    fn pointer(canvas: &mut Canvas, state: &mut State, position: Vector2, down: bool) {
-        pointer_with_alt(canvas, state, position, down, false);
+    fn pointer(
+        canvas: &mut Canvas,
+        state: &mut State,
+        position: Vector2,
+        down: bool,
+    ) -> Option<ThingKey> {
+        pointer_with_alt(canvas, state, position, down, false)
     }
 
     fn pointer_with_alt(
@@ -696,7 +791,7 @@ mod tests {
         position: Vector2,
         down: bool,
         alt: bool,
-    ) {
+    ) -> Option<ThingKey> {
         canvas.update_pointer(
             state,
             &Brush {
@@ -708,10 +803,69 @@ mod tests {
                 down,
                 tool_color_open_or_closed: false,
                 cycle_text: alt,
+                interrupt_card_clicks: false,
             },
             Duration::from_millis(100),
             measure_text,
+        )
+    }
+
+    #[test]
+    fn card_activates_on_double_click_without_moving_on_pointer_jitter() {
+        let mut state = State::default();
+        let mut canvas = Canvas::default();
+        let origin = rvec2(100, 100);
+        let at = origin + rvec2(20, 20);
+        let jitter = rvec2(2, 1);
+        canvas.paste(
+            &mut state,
+            origin,
+            Paste::Text("https://example.test".into()),
         );
+        let key = state.selected_things[0];
+        assert_eq!(pointer(&mut canvas, &mut state, at, true), None);
+        assert_eq!(pointer(&mut canvas, &mut state, at + jitter, false), None);
+        assert_eq!(pointer(&mut canvas, &mut state, at + jitter, true), None);
+        assert_eq!(pointer(&mut canvas, &mut state, at, false), Some(key));
+        assert_eq!(state.drawing.history_depths(), (1, 0));
+        assert_eq!(
+            state
+                .drawing
+                .thing(key)
+                .unwrap()
+                .bounding_box(&measure_text)
+                .unwrap()
+                .min,
+            origin
+        );
+    }
+
+    #[test]
+    fn late_clicks_and_drags_do_not_activate_cards() {
+        let mut state = State::default();
+        let mut canvas = Canvas::default();
+        let origin = rvec2(100, 100);
+        let at = origin + rvec2(20, 20);
+        canvas.paste(
+            &mut state,
+            origin,
+            Paste::Text("https://example.test".into()),
+        );
+        pointer(&mut canvas, &mut state, at, true);
+        pointer(&mut canvas, &mut state, at, false);
+        for _ in 0..4 {
+            pointer(&mut canvas, &mut state, at, false);
+        }
+        pointer(&mut canvas, &mut state, at, true);
+        assert_eq!(pointer(&mut canvas, &mut state, at, false), None);
+
+        pointer(&mut canvas, &mut state, at, true);
+        let moved = at + rvec2(30, 30);
+        pointer(&mut canvas, &mut state, moved, true);
+        assert_eq!(pointer(&mut canvas, &mut state, moved, false), None);
+        pointer(&mut canvas, &mut state, moved, true);
+        assert_eq!(pointer(&mut canvas, &mut state, moved, false), None);
+        assert_eq!(state.drawing.history_depths(), (2, 0));
     }
 
     #[test]
@@ -819,6 +973,20 @@ mod tests {
         assert_eq!(only_text(&state).color, TextColor(Color::BLUE));
         state.drawing.undo();
         assert!(state.drawing.things().next().is_none());
+    }
+
+    #[test]
+    fn a_url_pasted_into_a_text_draft_stays_literal() {
+        let mut state = State {
+            mode: Mode::UsingTool(Tool::Text),
+            ..State::default()
+        };
+        let mut canvas = Canvas::default();
+        let at = rvec2(20, 30);
+        pointer(&mut canvas, &mut state, at, true);
+        canvas.paste(&mut state, at, Paste::Text("https://example.test/".into()));
+        canvas.edit_text(&mut state, TextInput::Commit);
+        assert_eq!(only_text(&state).content, "https://example.test/");
     }
 
     #[test]

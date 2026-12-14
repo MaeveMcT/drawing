@@ -1,0 +1,14 @@
+# A standalone URL is a movable card. Opening it during a replay is inert.
+move 420 300
+key Ctrl+V
+drag 450 330 490 350
+click 500 350
+click 500 350
+key Ctrl+Shift+O
+
+# A rich copy preserves the card rather than pasting a text label.
+key Ctrl+C
+move 700 400
+key Ctrl+V
+key Z
+key R

@@ -270,6 +270,7 @@ impl Drawing {
                         size: text.size,
                     },
                     Renderable::Image(image) => ResizeGeometry::Image { rect: image.rect },
+                    Renderable::Card(card) => ResizeGeometry::Card { rect: card.rect },
                     Renderable::Stroke(stroke) => ResizeGeometry::Stroke {
                         points: stroke.points.clone(),
                         brush_size: stroke.brush_size,
@@ -309,7 +310,8 @@ impl Drawing {
                         TextSize(((size.0 as f32 * scale).round() as u32).max(1))
                     };
                 }
-                (ResizeGeometry::Image { rect }, ResizeGeometry::Image { rect: out }) => {
+                (ResizeGeometry::Image { rect }, ResizeGeometry::Image { rect: out })
+                | (ResizeGeometry::Card { rect }, ResizeGeometry::Card { rect: out }) => {
                     *out = rrect(
                         coordinate(rect.x, anchor.x),
                         coordinate(rect.y, anchor.y),
@@ -354,6 +356,7 @@ impl Drawing {
                 text.size = *size;
             }
             (Renderable::Image(image), ResizeGeometry::Image { rect }) => image.rect = *rect,
+            (Renderable::Card(card), ResizeGeometry::Card { rect }) => card.rect = *rect,
             (Renderable::Stroke(stroke), ResizeGeometry::Stroke { points, brush_size }) => {
                 stroke.points.clone_from(points);
                 stroke.brush_size = *brush_size;

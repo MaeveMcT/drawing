@@ -162,6 +162,7 @@ fn draw_thing_at_offset(
                 );
             }
         }
+        Renderable::Card(card) => draw_card(drawing, fonts, card, offset),
         Renderable::Image(image) => {
             if let Some(texture) = image_texture {
                 let mut destination = image.rect;
@@ -178,6 +179,41 @@ fn draw_thing_at_offset(
             }
         }
     }
+}
+
+fn draw_card(
+    drawing: &mut impl RaylibDraw,
+    fonts: &CanvasFonts,
+    card: &crate::card::Card,
+    offset: Vector2,
+) {
+    use crate::gui::{BORDER, FOCUS, SURFACE, TEXT};
+    let mut rect = card.rect;
+    rect.x += offset.x;
+    rect.y += offset.y;
+    let scale = rect.height / 64.;
+    if !scale.is_finite() || scale <= 0. {
+        return;
+    }
+    drawing.draw_rectangle_rec(rect, SURFACE);
+    drawing.draw_rectangle_lines_ex(rect, scale, BORDER);
+    drawing.draw_rectangle_rec(rrect(rect.x, rect.y, 3. * scale, rect.height), FOCUS);
+    let label = Label::new(fonts, Typeface::Plex, 14, scale);
+    let title_font = Label::new(fonts, Typeface::Plex, 19, scale);
+    let padded = rvec2(rect.x + 14. * scale, rect.y + 10. * scale);
+    label.draw(drawing, card.target.kind_label(), padded, FOCUS);
+    let mut chars = card.target.title().chars().filter(|ch| !ch.is_control());
+    let mut title: String = chars.by_ref().take(80).collect();
+    let max_width = rect.width - 28. * scale;
+    if chars.next().is_some() || title_font.measure(&title).x > max_width {
+        let ellipsis = "...";
+        let available = max_width - title_font.measure(ellipsis).x;
+        while !title.is_empty() && title_font.measure(&title).x > available {
+            title.pop();
+        }
+        title.push_str(ellipsis);
+    }
+    title_font.draw(drawing, &title, padded + rvec2(0., 22. * scale), TEXT);
 }
 
 /// Full glyph width for picking and editing, including Raylib DrawText spacing.
