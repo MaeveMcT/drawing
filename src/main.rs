@@ -39,9 +39,12 @@ enum Commands {
         save_path: Option<PathBuf>,
         #[arg(long)]
         snapshot_path: Option<PathBuf>,
-        /// Pause replay and accept frame/event/stroke stepping commands in the terminal.
+        /// Open the in-window frame/event/stroke debugger.
         #[arg(long)]
         debug_replay: bool,
+        /// Run from the start and pause after this zero-based frame.
+        #[arg(long, requires = "debug_replay")]
+        pause_at_frame: Option<usize>,
         /// Put this PNG on the clipboard for the duration of the replay test.
         #[arg(long, conflicts_with = "clipboard_text_path")]
         clipboard_image_path: Option<PathBuf>,
@@ -69,6 +72,7 @@ fn main() {
                 replay_path,
                 snapshot_path,
                 debug_replay,
+                pause_at_frame,
                 clipboard_image_path,
                 clipboard_text_path,
                 quit_after_replay,
@@ -102,6 +106,7 @@ fn main() {
                         save_path,
                         snapshot_path,
                         debug_replay,
+                        pause_at_frame,
                         quit_after_replay,
                     }),
                 )

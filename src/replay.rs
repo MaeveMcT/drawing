@@ -19,6 +19,38 @@ const INPUT_MOUSE_POSITION: u32 = 7;
 const INPUT_MOUSE_WHEEL: u32 = 8;
 const MOUSE_BUTTON_LEFT: i32 = 0;
 
+fn key_name(code: i32) -> String {
+    raylib::core::input::key_from_i32(code)
+        .map(|k| format!("{k:?}").trim_start_matches("KEY_").to_string())
+        .unwrap_or_else(|| code.to_string())
+}
+fn button_name(code: i32) -> String {
+    match code {
+        0 => "Left".into(),
+        1 => "Right".into(),
+        2 => "Middle".into(),
+        _ => format!("Button {code}"),
+    }
+}
+
+pub(crate) fn describe(event: &AutomationEvent) -> String {
+    let [a, b, _, _] = event.params();
+    match event.get_type() {
+        0 => "No-op".into(),
+        INPUT_KEY_DOWN => format!("Key {} down", key_name(a)),
+        INPUT_KEY_UP => format!("Key {} up", key_name(a)),
+        INPUT_MOUSE_BUTTON_DOWN => format!("{} mouse down", button_name(a)),
+        INPUT_MOUSE_BUTTON_UP => format!("{} mouse up", button_name(a)),
+        INPUT_MOUSE_POSITION => format!("Move to {a}, {b}"),
+        INPUT_MOUSE_WHEEL => format!("Wheel {a}, {b}"),
+        INPUT_TEXT_CODEPOINT => match char::from_u32(a as u32) {
+            Some(ch) => format!("Type {ch:?}"),
+            None => format!("Invalid character {a}"),
+        },
+        kind => format!("Event {kind}: {:?}", event.params()),
+    }
+}
+
 pub fn load_replay(
     replay_path: &Path,
     rl: &RaylibHandle,
@@ -147,6 +179,8 @@ enum DebugStep {
 /// `simulation_needed` permits exactly one application update for each scheduled replay frame.
 pub struct ReplayDebugger {
     step: Option<DebugStep>,
+    pause_at: Option<usize>,
+    scheduled_frame: Option<usize>,
     simulation_needed: bool,
     pause_after_simulation: bool,
     mouse_stroke_started: bool,
@@ -161,6 +195,8 @@ impl ReplayDebugger {
     pub fn new() -> Self {
         Self {
             step: None,
+            pause_at: None,
+            scheduled_frame: None,
             simulation_needed: false,
             pause_after_simulation: false,
             mouse_stroke_started: false,
@@ -170,6 +206,15 @@ impl ReplayDebugger {
             user_mouse_position_to_restore: None,
             finished: false,
         }
+    }
+
+    pub fn run_to(&mut self, frame: usize) {
+        self.pause_at = Some(frame);
+        self.step = Some(DebugStep::Continue);
+    }
+
+    pub fn scheduled_frame(&self) -> Option<usize> {
+        self.scheduled_frame
     }
 
     pub fn should_simulate(&self) -> bool {
@@ -266,10 +311,12 @@ impl ReplayDebugger {
         }
     }
 
-    pub fn status(&self, state: &State, events: &[AutomationEvent]) -> String {
-        if self.finished {
-            return format!("Replay finished ({} events)", events.len());
-        }
+    pub fn status(&self, state: &State, events: &[AutomationEvent]) -> [String; 3] {
+        let consumed = if self.finished {
+            events.len()
+        } else {
+            state.current_play_frame
+        };
         let mode = match self.step {
             None => "Paused",
             Some(DebugStep::Frame) => "Stepping frame",
@@ -277,19 +324,40 @@ impl ReplayDebugger {
             Some(DebugStep::MouseStroke) => "Stepping mouse stroke",
             Some(DebugStep::Continue) => "Running",
         };
-        match events.get(state.current_play_frame) {
-            Some(event) => format!(
-                "{} | frame {} | event {}/{} | next: frame {}, type {}, {:?}",
-                mode,
-                state.play_frame_counter,
-                state.current_play_frame + 1,
-                events.len(),
-                event.frame(),
-                event.get_type(),
-                event.params()
+        let mode = if self.finished { "Finished" } else { mode };
+        let frame = self
+            .scheduled_frame
+            .map_or_else(|| "start".into(), |n| n.to_string());
+        let end = events.last().map_or(0, AutomationEvent::frame);
+        let event_label = |event: Option<&AutomationEvent>| {
+            event.map_or_else(
+                || "-".into(),
+                |event| format!("{}: {}", event.frame(), describe(event)),
+            )
+        };
+        let last = event_label(consumed.checked_sub(1).and_then(|i| events.get(i)));
+        let next = event_label(events.get(consumed));
+        let held = self.input.held_labels();
+        let (x, y) = self.input.mouse_position;
+        let stop = self
+            .pause_at
+            .map(|n| format!("    Break at {n}"))
+            .unwrap_or_default();
+        [
+            format!(
+                "{mode}    Frame {frame}/{end}    Events {consumed}/{}{stop}",
+                events.len()
             ),
-            None => format!("{} | event {}/{}", mode, events.len(), events.len()),
-        }
+            format!("Last {last}     Next {next}"),
+            format!(
+                "Pointer {x}, {y}    Held: {}",
+                if held.is_empty() {
+                    "none".into()
+                } else {
+                    held.join(" + ")
+                }
+            ),
+        ]
     }
 }
 
@@ -313,6 +381,21 @@ impl Default for RecordedInput {
 }
 
 impl RecordedInput {
+    fn held_labels(&self) -> Vec<String> {
+        self.held_keys
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| **held)
+            .map(|(code, _)| key_name(code as i32))
+            .chain(
+                self.held_mouse_buttons
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, held)| **held)
+                    .map(|(code, _)| format!("{} mouse", button_name(code as i32))),
+            )
+            .collect()
+    }
     pub(crate) fn restore_for_playback(&self) {
         self.restore_buttons_and_keys(true);
         let position = unsafe { ffi::GetMousePosition() };
@@ -427,6 +510,9 @@ pub fn debug_replay_after_frame(
         return false;
     };
 
+    // Remember the actual simulated frame even when F7 consumes just one
+    // of several events sharing that frame, or finish_replay resets State.
+    debugger.scheduled_frame = Some(state.play_frame_counter);
     match step {
         DebugStep::Frame => {
             while state.current_play_frame < events.len()
@@ -442,6 +528,7 @@ pub fn debug_replay_after_frame(
         DebugStep::Event => {
             if let Some(event) = events.get(state.current_play_frame) {
                 let event_frame = event.frame() as usize;
+                debugger.scheduled_frame = Some(event_frame);
                 state.play_frame_counter = event_frame;
                 debugger.input.observe_event(event);
                 play_event(state, event);
@@ -480,6 +567,14 @@ pub fn debug_replay_after_frame(
     }
 
     // Even an empty recorded frame needs one simulation update: held inputs are meaningful.
+    if debugger.pause_at.is_some_and(|target| {
+        debugger
+            .scheduled_frame
+            .is_some_and(|frame| frame >= target)
+    }) {
+        debugger.pause_at = None;
+        debugger.pause_after_simulation = true;
+    }
     debugger.simulation_needed = true;
     if state.current_play_frame == events.len() {
         debugger.pending_finish = true;
@@ -495,6 +590,50 @@ mod tests {
         INPUT_MOUSE_BUTTON_DOWN, INPUT_MOUSE_BUTTON_UP, INPUT_MOUSE_POSITION,
     };
     use crate::state::State;
+
+    fn event(frame: u32, kind: u32, code: i32) -> super::AutomationEvent {
+        // AutomationEvent is a by-value Raylib record with no owned buffers.
+        unsafe {
+            super::AutomationEvent::from_raw(raylib::ffi::AutomationEvent {
+                frame,
+                type_: kind,
+                params: [code, 0, 0, 0],
+            })
+        }
+    }
+
+    #[test]
+    fn breakpoint_waits_for_simulation_and_resumes_without_repeating_events() {
+        let events = [event(1, 24, 65), event(1, 24, 66), event(3, 24, 67)];
+        let mut debugger = ReplayDebugger::new();
+        let mut state = State::default();
+        debugger.run_to(1);
+        debug_replay_after_frame(&mut debugger, false, false, &mut state, &None, &events);
+        assert_eq!(debugger.scheduled_frame(), Some(0));
+        debug_replay_after_frame(&mut debugger, true, false, &mut state, &None, &events);
+        assert!(debugger.should_simulate());
+        assert_eq!(state.replay_text_input, [65, 66]);
+        debug_replay_after_frame(&mut debugger, true, false, &mut state, &None, &events);
+        assert!(debugger.is_paused());
+        assert!(!debugger.should_simulate());
+        assert_eq!(debugger.scheduled_frame(), Some(1));
+        let lines = debugger.status(&state, &events);
+        assert!(lines[1].contains("Last 1: Type 'B'"));
+        assert!(lines[1].contains("Next 3: Type 'C'"));
+        debugger.toggle_continue();
+        debug_replay_after_frame(&mut debugger, false, false, &mut state, &None, &events);
+        assert_eq!(debugger.scheduled_frame(), Some(2));
+        assert_eq!(state.current_play_frame, 2);
+    }
+
+    #[test]
+    fn status_translates_keys_and_pointer_events() {
+        assert_eq!(super::describe(&event(0, INPUT_KEY_DOWN, 84)), "Key T down");
+        assert_eq!(
+            super::describe(&event(0, INPUT_MOUSE_BUTTON_UP, 0)),
+            "Left mouse up"
+        );
+    }
 
     #[test]
     fn ui_steps_wait_for_mouse_release_and_a_clear_frame() {

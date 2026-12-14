@@ -41,6 +41,7 @@ pub struct TestSettings {
     pub save_path: Option<PathBuf>,
     pub snapshot_path: Option<PathBuf>,
     pub debug_replay: bool,
+    pub pause_at_frame: Option<usize>,
     pub quit_after_replay: bool,
 }
 
@@ -78,7 +79,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let mut replay_debugger = test_options
         .as_ref()
         .filter(|options| options.debug_replay)
-        .map(|_| ReplayDebugger::new());
+        .map(|options| {
+            let mut debugger = ReplayDebugger::new();
+            if let Some(frame) = options.pause_at_frame {
+                debugger.run_to(frame);
+            }
+            debugger
+        });
 
     let mut automation_events_list = rl.load_automation_event_list(None);
     rl.set_automation_event_list(&mut automation_events_list);
@@ -1166,30 +1173,38 @@ fn draw_replay_debugger(
     type ReplayControl = fn(&mut ReplayDebugger, (f32, f32));
     let panel = rrect(
         16,
-        drawing.get_screen_height() - 112,
-        (drawing.get_screen_width() - 32).min(560),
-        96,
+        drawing.get_screen_height() - 132,
+        (drawing.get_screen_width() - 32).min(600),
+        116,
     );
     surface(drawing, panel);
-    drawing.draw_text_ex(
-        font,
-        "Replay debugger",
-        rvec2(panel.x + 12.0, panel.y + 8.0),
-        14.0,
-        0.0,
-        TEXT,
-    );
-    let mut status = debugger.status(state, events);
-    while font.measure_text(&status, 13.0, 0.0).x > panel.width - 24.0 {
-        status.pop();
+    for (i, line) in debugger.status(state, events).into_iter().enumerate() {
+        let size =
+            14. * ((panel.width - 24.) / font.measure_text(&line, 14., 0.).x.max(1.)).min(1.);
+        drawing.draw_text_ex(
+            font,
+            &line,
+            rvec2(panel.x + 12., panel.y + 8. + 18. * i as f32),
+            size,
+            0.,
+            if i == 0 { TEXT } else { SECONDARY },
+        );
     }
-    drawing.draw_text_ex(
-        font,
-        &status,
-        rvec2(panel.x + 12.0, panel.y + 27.0),
-        13.0,
-        0.0,
-        SECONDARY,
+    let progress = if debugger.is_finished() {
+        1.
+    } else {
+        debugger.scheduled_frame().map_or(0., |n| {
+            (n as f32 + 1.) / (events.last().map_or(0, AutomationEvent::frame) as f32 + 1.)
+        })
+    };
+    let track = rrect(panel.x + 12., panel.y + 64., panel.width - 24., 3.);
+    drawing.draw_rectangle_rec(track, crate::gui::BORDER);
+    drawing.draw_rectangle_rec(
+        Rectangle {
+            width: track.width * progress,
+            ..track
+        },
+        crate::gui::FOCUS,
     );
 
     if debugger.is_paused() {
@@ -1203,7 +1218,7 @@ fn draw_replay_debugger(
         for (index, (label, action)) in buttons.into_iter().enumerate() {
             let bounds = rrect(
                 panel.x + 12.0 + index as f32 * (width + 8.0),
-                panel.y + 50.0,
+                panel.y + 74.0,
                 width,
                 34.0,
             );
@@ -1222,7 +1237,7 @@ fn draw_replay_debugger(
         drawing.draw_text_ex(
             font,
             message,
-            rvec2(panel.x + 12.0, panel.y + 61.0),
+            rvec2(panel.x + 12.0, panel.y + 84.0),
             14.0,
             0.0,
             TEXT,
