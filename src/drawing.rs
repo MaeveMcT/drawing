@@ -29,6 +29,8 @@ struct Object {
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct Drawing {
+    #[serde(skip)]
+    checkpoint: Option<(usize, Color, usize)>,
     objects: SlotMap<ThingKey, Object>,
     undo_actions: Vec<Action>,
     redo_actions: Vec<Action>,
@@ -37,6 +39,33 @@ pub struct Drawing {
 }
 
 impl Drawing {
+    pub fn mark_saved(&mut self) {
+        self.checkpoint = Some((
+            self.undo_actions.len(),
+            self.background_color.0,
+            self.locations.len(),
+        ));
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.checkpoint
+            != Some((
+                self.undo_actions.len(),
+                self.background_color.0,
+                self.locations.len(),
+            ))
+    }
+
+    fn record(&mut self, action: Action) {
+        if self
+            .checkpoint
+            .is_some_and(|(depth, _, _)| depth > self.undo_actions.len())
+        {
+            self.checkpoint = None;
+        }
+        self.undo_actions.push(action);
+    }
+
     pub fn things(&self) -> impl Iterator<Item = (ThingKey, &Thing)> {
         self.objects
             .iter()
@@ -70,7 +99,7 @@ impl Drawing {
 
     pub fn add_thing_with_undo(&mut self, thing: Thing) -> ThingKey {
         let key = self.import_thing(thing, true);
-        self.undo_actions.push(Action::AddThing(key));
+        self.record(Action::AddThing(key));
         key
     }
 
@@ -100,7 +129,7 @@ impl Drawing {
             .collect();
         if !keys.is_empty() && offset != Vector2::zero() {
             self.apply_move(&keys, offset);
-            self.undo_actions.push(Action::MoveThings(keys, offset));
+            self.record(Action::MoveThings(keys, offset));
         }
     }
 
@@ -171,7 +200,7 @@ impl Drawing {
     pub fn commit_resize_with_undo(&mut self, mut changes: Vec<ResizeChange>) {
         changes.retain(|change| change.before != change.after);
         if !changes.is_empty() {
-            self.undo_actions.push(Action::ResizeThings(changes));
+            self.record(Action::ResizeThings(changes));
         }
     }
 
@@ -203,8 +232,7 @@ impl Drawing {
             self.remove_thing_with_undo(key);
         } else {
             let before = std::mem::replace(text, after.clone());
-            self.undo_actions
-                .push(Action::EditText { key, before, after });
+            self.record(Action::EditText { key, before, after });
         }
     }
 
@@ -295,7 +323,7 @@ impl Drawing {
 
     fn remove_thing_with_undo(&mut self, key: ThingKey) {
         if self.set_visible(key, false) {
-            self.undo_actions.push(Action::RemoveThing(key));
+            self.record(Action::RemoveThing(key));
         }
     }
 }
@@ -305,6 +333,31 @@ mod tests {
     use super::*;
     use crate::document::{CanvasImage, Stroke, TextColor};
     use raylib::math::rvec2;
+
+    #[test]
+    fn checkpoint_tracks_undo_branches_and_non_history_changes() {
+        let mut d = Drawing::default();
+        let add = |d: &mut Drawing| {
+            d.add_thing_with_undo(Thing {
+                kind: Renderable::Stroke(Stroke::new(Color::BLACK, 2.0)),
+            })
+        };
+        add(&mut d);
+        d.mark_saved();
+        d.undo();
+        assert!(d.dirty());
+        d.redo();
+        assert!(!d.dirty());
+        d.undo();
+        add(&mut d);
+        assert!(d.dirty());
+        d.mark_saved();
+        d.background_color.0 = Color::BLUE;
+        assert!(d.dirty());
+        d.mark_saved();
+        d.locations.push(Vector2::zero());
+        assert!(d.dirty());
+    }
 
     #[test]
     fn restored_objects_keep_their_identity_and_stacking_order() {

@@ -122,6 +122,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     };
     state.drawing.locations = vec![rvec2(500, 500), rvec2(1500, 500), rvec2(3500, 500)];
 
+    state.drawing.mark_saved();
     let mut ui = WhiteboardUi::default();
     let mut replay_input = RecordedInput::default();
 
@@ -160,7 +161,25 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     let mut middle_gesture = CanvasGesture::default();
     let mut right_gesture = CanvasGesture::default();
     let mut overlay_keys = OverlayKeys::default();
-    while !rl.window_should_close() {
+    let mut quit = false;
+    let mut title = None;
+    loop {
+        quit |= rl.window_should_close();
+        let dirty = state.drawing.dirty() || canvas.text().is_some();
+        if title
+            .as_ref()
+            .is_none_or(|(path, modified)| path != &state.output_path || *modified != dirty)
+        {
+            rl.set_window_title(
+                &rl_thread,
+                &format!(
+                    "{}{} — Draw",
+                    if dirty { "* " } else { "" },
+                    document_name(&state)
+                ),
+            );
+            title = Some((state.output_path.clone(), dirty));
+        }
         let delta_time = if state.is_playing_inputs {
             seconds_per_frame
         } else {
@@ -249,7 +268,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             } else if escape_pressed && state.mode == Mode::TypingText {
                 canvas.edit_text(&mut state, TextInput::Cancel);
             } else if escape_pressed && !ui.has_focus() {
-                return;
+                quit = true;
             }
             if !state.using_text_tool_or_typing() && state.mode != Mode::UsingTool(Tool::Brush) {
                 color_picker_info = None;
@@ -424,12 +443,20 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
                 match command.apply(&mut state, &mut brush) {
                     Some(Effect::ToggleDebugging) => debugging = !debugging,
-                    Some(Effect::Save { choose_path }) => save_drawing(&mut state, choose_path),
+                    Some(Effect::Save { choose_path }) => {
+                        save_drawing(&mut state, choose_path);
+                    }
                     Some(Effect::Open) => {
-                        if let Some(path) = rfd::FileDialog::new().pick_file() {
+                        if !confirm_leave(&mut state, "opening another drawing") {
+                            continue;
+                        }
+                        if let Some(path) =
+                            rfd::FileDialog::new().set_title("Open drawing").pick_file()
+                        {
                             match persistence::load(&path) {
                                 Ok(drawing) => {
                                     state.open(drawing, path);
+                                    state.drawing.mark_saved();
                                     canvas = Canvas::default();
                                     ui.drawing_changed();
                                     color_picker_info = None;
@@ -437,7 +464,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                                     opened = true;
                                     break; // Remaining actions target the previous drawing.
                                 }
-                                Err(err) => error!("Could not open {}: {err}", path.display()),
+                                Err(err) => file_error("open", &path, err),
                             }
                         }
                     }
@@ -675,6 +702,18 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
         }
 
+        if quit && !canvas.pointer_down() {
+            if test_options.is_some() {
+                return;
+            }
+            if canvas.text().is_some() {
+                canvas.edit_text(&mut state, TextInput::Commit);
+            }
+            if confirm_leave(&mut state, "quitting") {
+                return;
+            }
+            quit = false;
+        }
         let elapsed = start_time.elapsed();
         if elapsed < duration_per_frame {
             let time_to_sleep = duration_per_frame - elapsed;
@@ -733,12 +772,68 @@ fn adjust_picker_color(color: &mut Color, input: &TextInput, shift: bool) -> boo
     true
 }
 
-fn save_drawing(state: &mut State, choose_path: bool) {
+fn document_name(state: &State) -> &str {
+    state
+        .output_path
+        .as_deref()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .unwrap_or("Untitled.draw")
+}
+
+fn file_error(action: &str, path: &Path, err: impl std::fmt::Display) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(format!("Could not {action} drawing"))
+        .set_description(format!("{}\n{err}", path.display()))
+        .show();
+}
+
+fn confirm_leave(state: &mut State, reason: &str) -> bool {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult::*};
+    if !state.drawing.dirty() {
+        return true;
+    }
+    match MessageDialog::new()
+        .set_title("Unsaved changes")
+        .set_description(format!(
+            "Save changes to {} before {reason}?",
+            document_name(state)
+        ))
+        .set_buttons(MessageButtons::YesNoCancelCustom(
+            "Save".into(),
+            "Discard".into(),
+            "Cancel".into(),
+        ))
+        .show()
+    {
+        Yes => save_drawing(state, false),
+        No => true,
+        Custom(s) if s == "Save" => save_drawing(state, false),
+        Custom(s) if s == "Discard" => true,
+        _ => false,
+    }
+}
+
+fn save_drawing(state: &mut State, choose_path: bool) -> bool {
     let current = state.output_path.clone().filter(|_| !choose_path);
-    if let Some(path) = current.or_else(|| rfd::FileDialog::new().save_file()) {
-        match persistence::save(state, &path) {
-            Ok(()) => state.output_path = Some(path),
-            Err(err) => error!("Could not save {}: {err}", path.display()),
+    let Some(path) = current.or_else(|| {
+        rfd::FileDialog::new()
+            .set_title("Save drawing as")
+            .set_file_name(document_name(state))
+            .save_file()
+    }) else {
+        return false;
+    };
+    match persistence::save(state, &path) {
+        Ok(()) => {
+            state.output_path = Some(path);
+            state.drawing.mark_saved();
+            true
+        }
+        Err(err) => {
+            file_error("save", &path, err);
+            false
         }
     }
 }
