@@ -1,7 +1,7 @@
 //! Runtime-only broad phase. Bound the cost of huge objects and extreme zooms:
 //! oversized objects live in a spill set, oversized queries scan cached bounds.
 use crate::document::{Renderable, Text, Thing, ThingKey};
-use raylib::math::{rrect, Rectangle, Vector2};
+use raylib::math::{Rectangle, Vector2};
 use std::collections::{HashMap, HashSet};
 
 const CELL: f32 = 512.;
@@ -15,23 +15,6 @@ fn cells(rect: Rectangle, limit: i64) -> Option<impl Iterator<Item = Cell>> {
         return None;
     }
     Some((x..=right).flat_map(move |col| (y..=bottom).map(move |row| (col, row))))
-}
-
-pub(crate) fn bounds(thing: &Thing, measure: &impl Fn(&Text) -> Vector2) -> Option<Rectangle> {
-    let mut rect = thing.bounding_box(measure)?.rect();
-    if let Renderable::Stroke(s) = &thing.kind {
-        if s.points.is_empty() {
-            return None;
-        }
-        let pad = s.brush_size * 0.5;
-        rect = rrect(
-            rect.x - pad,
-            rect.y - pad,
-            rect.width + pad * 2.,
-            rect.height + pad * 2.,
-        );
-    }
-    Some(rect)
 }
 
 #[derive(Default, Clone, Copy, serde::Serialize)]
@@ -101,7 +84,7 @@ impl SpatialIndex {
         let Some(thing) = thing else {
             return;
         };
-        let Some(b) = bounds(thing, measure) else {
+        let Some(b) = thing.bounding_box(measure).map(|bounds| bounds.rect()) else {
             return;
         };
         let kind = match &thing.kind {
@@ -162,7 +145,7 @@ mod tests {
         document::{Point, Stroke},
         drawing::Drawing,
     };
-    use raylib::prelude::Color;
+    use raylib::{math::rrect, prelude::Color};
     fn line(x: f32, width: f32) -> Thing {
         let mut s = Stroke::new(Color::BLACK, 10.);
         s.points.extend([

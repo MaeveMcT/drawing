@@ -575,15 +575,6 @@ pub(crate) fn selection_handle(
     state: &State,
     measure_text: &impl Fn(&Text) -> Vector2,
 ) -> Option<(Vector2, Rectangle)> {
-    // Don't offer a handle that would resize only part of a mixed selection.
-    if state.selected_things.iter().any(|&key| {
-        matches!(
-            state.drawing.thing(key).map(|t| &t.kind),
-            Some(Renderable::Stroke(_))
-        )
-    }) {
-        return None;
-    }
     let bounds = state
         .selected_things
         .iter()
@@ -612,11 +603,11 @@ pub(crate) fn selection_handle(
 impl Resize {
     fn preview(&mut self, state: &mut State, position: Vector2) {
         let current = position - self.anchor;
-        let denominator = self.diagonal.x.powi(2) + self.diagonal.y.powi(2);
-        let scale = if denominator <= f32::EPSILON {
+        let denominator = self.diagonal.dot(self.diagonal);
+        let scale = if denominator == 0. {
             1.0
         } else {
-            ((current.x * self.diagonal.x + current.y * self.diagonal.y) / denominator).max(0.05)
+            (current.dot(self.diagonal) / denominator).max(0.05)
         };
         state
             .drawing

@@ -24,7 +24,8 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 ### Selecting and pasting
 
 - Press **G** to click or drag the frontmost object. Ink takes priority over text, then images. Drag from empty space to select a group; drag any selected member to move the group. Click empty space or press **Esc** to deselect.
-- **Ctrl/Cmd+V** pastes at the pointer and selects the result immediately. Drag it to move, or use the bottom-right handle to resize text and images. Selections containing ink have no resize handle. Use **T** and click a label to edit it. While typing, paste inserts text into the draft instead.
+- Drag the bottom-right handle to resize any selection proportionally, including mixed groups. Brush strokes and shapes scale in both size and line thickness.
+- **Ctrl/Cmd+V** pastes at the pointer and selects the result immediately. Use **T** and click a label to edit it. While typing, paste inserts text into the draft instead.
 - Copy PNG or JPEG files in Finder and paste them together, or drop files on the canvas. Each image is independent. Unsupported files are skipped with a brief notice.
 - **Ctrl/Cmd+C** copies, **Ctrl/Cmd+X** cuts, **Ctrl/Cmd+D** duplicates with a small offset, and **Delete** or **Backspace** removes the selection. Group edits undo in one step. The running app keeps object styles and relative positions. Other apps receive a single image, plain label text, or a description for selections without labels or a standalone image.
 
@@ -36,7 +37,6 @@ Click **?** or press **/**, scroll to an action, click its row and press the new
 #### Selection Tool
 - TODO: Allow changing the colour of selected things. A group colour change should apply to all
   supported selected types even when their current colours differ; images may remain unaffected.
-- TODO: Decide how resizing should affect brush strokes (point scaling, brush-width scaling, or both).
 
 ### Exploring the canvas
 

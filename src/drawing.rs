@@ -190,34 +190,70 @@ impl Drawing {
                         size: text.size,
                     },
                     Renderable::Image(image) => ResizeGeometry::Image { rect: image.rect },
-                    Renderable::Stroke(_) => return None,
+                    Renderable::Stroke(stroke) => ResizeGeometry::Stroke {
+                        points: stroke.points.clone(),
+                        brush_size: stroke.brush_size,
+                    },
                 };
                 Some(ResizeChange {
                     key,
+                    after: geometry.clone(),
                     before: geometry,
-                    after: geometry,
                 })
             })
             .collect()
     }
 
     pub fn preview_resize(&mut self, changes: &mut [ResizeChange], anchor: Vector2, scale: f32) {
+        let coordinate = |value: f32, origin: f32| {
+            if scale == 1. {
+                value
+            } else {
+                origin + (value - origin) * scale
+            }
+        };
         for change in changes {
-            change.after = match change.before {
-                ResizeGeometry::Text { position, size } => ResizeGeometry::Text {
-                    position: anchor + (position - anchor) * scale,
-                    size: TextSize(((size.0 as f32 * scale).round() as u32).max(1)),
-                },
-                ResizeGeometry::Image { rect } => ResizeGeometry::Image {
-                    rect: rrect(
-                        anchor.x + (rect.x - anchor.x) * scale,
-                        anchor.y + (rect.y - anchor.y) * scale,
+            match (&change.before, &mut change.after) {
+                (
+                    ResizeGeometry::Text { position, size },
+                    ResizeGeometry::Text {
+                        position: out_position,
+                        size: out_size,
+                    },
+                ) => {
+                    out_position.x = coordinate(position.x, anchor.x);
+                    out_position.y = coordinate(position.y, anchor.y);
+                    *out_size = if scale == 1. {
+                        *size
+                    } else {
+                        TextSize(((size.0 as f32 * scale).round() as u32).max(1))
+                    };
+                }
+                (ResizeGeometry::Image { rect }, ResizeGeometry::Image { rect: out }) => {
+                    *out = rrect(
+                        coordinate(rect.x, anchor.x),
+                        coordinate(rect.y, anchor.y),
                         rect.width * scale,
                         rect.height * scale,
-                    ),
-                },
-            };
-            self.apply_resize(change.key, change.after);
+                    );
+                }
+                (
+                    ResizeGeometry::Stroke { points, brush_size },
+                    ResizeGeometry::Stroke {
+                        points: out_points,
+                        brush_size: out_size,
+                    },
+                ) => {
+                    // Reuse the captured output buffer on each pointer update.
+                    for (point, out) in points.iter().zip(out_points) {
+                        out.x = coordinate(point.x, anchor.x);
+                        out.y = coordinate(point.y, anchor.y);
+                    }
+                    *out_size = brush_size * scale;
+                }
+                _ => unreachable!("resize preserves the geometry type"),
+            }
+            self.apply_resize(change.key, &change.after);
         }
     }
 
@@ -228,16 +264,20 @@ impl Drawing {
         }
     }
 
-    fn apply_resize(&mut self, key: ThingKey, geometry: ResizeGeometry) {
+    fn apply_resize(&mut self, key: ThingKey, geometry: &ResizeGeometry) {
         let Some(thing) = self.thing_mut(key) else {
             return;
         };
         match (&mut thing.kind, geometry) {
             (Renderable::Text(text), ResizeGeometry::Text { position, size }) => {
-                text.position = Some(position);
-                text.size = size;
+                text.position = Some(*position);
+                text.size = *size;
             }
-            (Renderable::Image(image), ResizeGeometry::Image { rect }) => image.rect = rect,
+            (Renderable::Image(image), ResizeGeometry::Image { rect }) => image.rect = *rect,
+            (Renderable::Stroke(stroke), ResizeGeometry::Stroke { points, brush_size }) => {
+                stroke.points.clone_from(points);
+                stroke.brush_size = *brush_size;
+            }
             _ => {}
         }
     }
@@ -306,10 +346,12 @@ impl Drawing {
                 }
                 Action::ResizeThings(changes) => {
                     for change in changes {
-                        self.apply_resize(
-                            change.key,
-                            if forward { change.after } else { change.before },
-                        );
+                        let geometry = if forward {
+                            &change.after
+                        } else {
+                            &change.before
+                        };
+                        self.apply_resize(change.key, geometry);
                     }
                     true
                 }
@@ -366,7 +408,7 @@ impl Drawing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{CanvasImage, Stroke, TextColor};
+    use crate::document::{CanvasImage, Point, Stroke, TextColor};
     use raylib::math::rvec2;
 
     #[test]
@@ -418,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn resize_redo_uses_the_same_ids_as_the_original_edit() {
+    fn mixed_resize_undoes_as_one_edit_and_redoes_with_the_same_ids() {
         let mut drawing = Drawing::default();
         let text = drawing.add_thing_with_undo(Thing {
             kind: Renderable::Text(Text {
@@ -436,14 +478,28 @@ mod tests {
                 png_data: vec![],
             }),
         });
-        let mut changes = drawing.capture_resize_changes(&[text, image]);
+        let ink = drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Stroke(Stroke {
+                points: vec![Point { x: 2., y: 4. }, Point { x: 6., y: 8. }],
+                brush_size: 3.,
+                color: Color::RED,
+                straight: true,
+            }),
+        });
+        let keys = [text, image, ink];
+        let originals = keys.map(|key| drawing.thing(key).unwrap().clone());
+        let mut changes = drawing.capture_resize_changes(&keys);
         drawing.preview_resize(&mut changes, Vector2::zero(), 2.0);
         drawing.commit_resize_with_undo(changes);
-        for _ in 0..3 {
+        drawing.undo();
+        for (key, original) in keys.into_iter().zip(&originals) {
+            assert_eq!(drawing.thing(key), Some(original));
+        }
+        for _ in keys {
             drawing.undo();
         }
         assert_eq!(drawing.things().count(), 0);
-        for _ in 0..3 {
+        for _ in 0..4 {
             drawing.redo();
         }
         let Renderable::Text(thing) = &drawing.thing(text).unwrap().kind else {
@@ -455,5 +511,15 @@ mod tests {
             panic!("expected image");
         };
         assert_eq!(thing.rect, rrect(60, 80, 200, 100));
+        let Renderable::Stroke(thing) = &drawing.thing(ink).unwrap().kind else {
+            panic!("expected stroke");
+        };
+        assert_eq!(
+            thing.points,
+            [Point { x: 4., y: 8. }, Point { x: 12., y: 16. }]
+        );
+        assert_eq!(thing.brush_size, 6.);
+        assert_eq!(thing.color, Color::RED);
+        assert!(thing.straight);
     }
 }

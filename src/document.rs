@@ -162,6 +162,9 @@ impl Thing {
     pub fn bounding_box(&self, measure_text: &impl Fn(&Text) -> Vector2) -> Option<BoundingBox2D> {
         match &self.kind {
             Renderable::Stroke(stroke) => {
+                if stroke.points.is_empty() {
+                    return None;
+                }
                 let (min_x, max_x, min_y, max_y) = stroke.points.iter().fold(
                     (
                         f32::INFINITY,
@@ -179,10 +182,11 @@ impl Thing {
                     },
                 );
 
-                return Some(BoundingBox2D {
-                    min: rvec2(min_x, min_y),
-                    max: rvec2(max_x, max_y),
-                });
+                let radius = stroke.brush_size * 0.5;
+                Some(BoundingBox2D {
+                    min: rvec2(min_x - radius, min_y - radius),
+                    max: rvec2(max_x + radius, max_y + radius),
+                })
             }
             Renderable::Text(text) => {
                 if let Some(position) = text.position {
@@ -245,13 +249,14 @@ impl Stroke {
 
 new_key_type! { pub(crate) struct ThingKey; }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub(crate) enum ResizeGeometry {
     Text { position: Vector2, size: TextSize },
     Image { rect: Rectangle },
+    Stroke { points: Vec<Point>, brush_size: f32 },
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub(crate) struct ResizeChange {
     pub key: ThingKey,
     pub before: ResizeGeometry,

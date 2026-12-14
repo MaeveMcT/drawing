@@ -547,9 +547,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     Some(Effect::FitAll) => {
                         navigation.fit(
                             state.drawing.things().filter_map(|(_, thing)| {
-                                crate::spatial::bounds(thing, &|text| {
-                                    measure_drawn_text(&font, text)
-                                })
+                                thing
+                                    .bounding_box(&|text| measure_drawn_text(&font, text))
+                                    .map(|bounds| bounds.rect())
                             }),
                             rvec2(screen_width, screen_height),
                         );

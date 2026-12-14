@@ -1,0 +1,13 @@
+# Select a freehand stroke and a box together, then double their size.
+drag 400 300 450 300 500 300 550 300 600 300
+key F
+key F
+key F
+drag 450 400 550 450
+key G
+drag 380 280 620 470
+drag 605 455 710 535 815 615
+
+# The whole resize should undo and redo as one edit.
+key Z
+key R

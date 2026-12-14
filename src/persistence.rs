@@ -306,6 +306,30 @@ mod tests {
     }
 
     #[test]
+    fn resized_stroke_keeps_its_original_and_resized_geometry_after_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resize.draw");
+        let mut state = State::default();
+        let original = stroke(rvec2(2, 3));
+        let key = state.drawing.add_thing_with_undo(original.clone());
+        let mut changes = state.drawing.capture_resize_changes(&[key]);
+        state.drawing.preview_resize(&mut changes, rvec2(1, 1), 2.);
+        state.drawing.commit_resize_with_undo(changes);
+        save(&state, &path).unwrap();
+        let mut drawing = load(&path).unwrap().drawing;
+        let resized = drawing.thing(key).unwrap().clone();
+        assert_eq!(point(&drawing, key), rvec2(3, 5));
+        let Renderable::Stroke(ink) = &resized.kind else {
+            panic!("expected stroke");
+        };
+        assert_eq!(ink.brush_size, 24.);
+        drawing.undo();
+        assert_eq!(drawing.thing(key), Some(&original));
+        drawing.redo();
+        assert_eq!(drawing.thing(key), Some(&resized));
+    }
+
+    #[test]
     fn opening_a_drawing_preserves_live_input_and_replay_but_clears_selection() {
         let mut current = State::default();
         let key = current.drawing.add_thing_with_undo(stroke(rvec2(0, 0)));
