@@ -28,12 +28,19 @@ def compile_replay(path):
             if not words:
                 continue
             op, *args = words
-            if op == 'key':
-                chord, = args
+            if op in ('key', 'hold'):
+                if op == 'hold':
+                    chord, count = args
+                    duration = int(count)
+                    if duration < 1:
+                        raise ValueError('hold needs at least one frame')
+                else:
+                    chord, = args
+                    duration = 1
                 keys = [key(k) for k in chord.split('+')]
                 for k in keys:
                     emit(2, k)
-                frame += 1
+                frame += duration
                 for k in reversed(keys):
                     emit(1, k)
             elif op == 'wheel':
@@ -69,8 +76,9 @@ def compile_replay(path):
         except (KeyError, ValueError) as error:
             raise SystemExit(f'{path}:{line}: {error}') from error
     emit(0)
-    return '\n'.join([f'c {len(events)}', *events])
+    # Raylib 5.5 skips the last event if its line isn't terminated.
+    return '\n'.join([f'c {len(events)}', *events, ''])
 
 
 if __name__ == '__main__':
-    print(compile_replay(Path(sys.argv[1])))
+    sys.stdout.write(compile_replay(Path(sys.argv[1])))

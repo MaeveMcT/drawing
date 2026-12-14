@@ -133,7 +133,7 @@ impl Monitor {
         replay: bool,
     ) {
         let width = 330.;
-        let height = 174.;
+        let height = 194.;
         let y = d.get_screen_height() as f32 - height - if replay { 134. } else { 16. };
         // Keep the passive HUD away from the pointer on the canvas.
         let mouse = info.screen_pointer;
@@ -146,11 +146,16 @@ impl Monitor {
         surface(d, b);
         let (mean, peak) = self.timings();
         let r = &info.render;
+        let stock = r.inventory;
         let lines = [
             format!("{fps} FPS    Work {mean:.2} ms    Peak {peak:.2} ms"),
             format!(
                 "View {}/{}    Textures {}    Scene {}",
                 r.visible, r.indexed, r.textures, r.scene
+            ),
+            format!(
+                "Strokes {}    Shapes {}    Labels {}    Images {}",
+                stock.strokes, stock.shapes, stock.labels, stock.images
             ),
             format!(
                 "{}   Selected {}   Undo {}   Redo {}",

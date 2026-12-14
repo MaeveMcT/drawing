@@ -1,0 +1,12 @@
+# Exercise the overlays and compare dense vs. culled scenes at deep zoom.
+key M
+key Shift+M
+move 640 360
+wheel 40
+hold H 3
+wait 2
+hold Shift+H 2
+wait 2
+key N
+key Shift+M
+key M

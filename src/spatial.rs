@@ -34,9 +34,35 @@ pub(crate) fn bounds(thing: &Thing, measure: &impl Fn(&Text) -> Vector2) -> Opti
     Some(rect)
 }
 
+#[derive(Default, Clone, Copy, serde::Serialize)]
+pub(crate) struct Inventory {
+    pub strokes: usize,
+    pub shapes: usize,
+    pub labels: usize,
+    pub images: usize,
+}
+#[derive(Clone, Copy)]
+enum Kind {
+    Stroke,
+    Shape,
+    Label,
+    Image,
+}
+impl Inventory {
+    fn count(&mut self, kind: Kind) -> &mut usize {
+        match kind {
+            Kind::Stroke => &mut self.strokes,
+            Kind::Shape => &mut self.shapes,
+            Kind::Label => &mut self.labels,
+            Kind::Image => &mut self.images,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SpatialIndex {
-    bounds: slotmap::SecondaryMap<ThingKey, Rectangle>,
+    inventory: Inventory,
+    bounds: slotmap::SecondaryMap<ThingKey, (Rectangle, Kind)>,
     grid: HashMap<Cell, HashSet<ThingKey>>,
     large: HashSet<ThingKey>,
 }
@@ -45,7 +71,10 @@ impl SpatialIndex {
         self.bounds.len()
     }
     pub fn get(&self, key: ThingKey) -> Option<Rectangle> {
-        self.bounds.get(key).copied()
+        self.bounds.get(key).map(|entry| entry.0)
+    }
+    pub fn inventory(&self) -> Inventory {
+        self.inventory
     }
 
     pub fn update(
@@ -54,7 +83,8 @@ impl SpatialIndex {
         thing: Option<&Thing>,
         measure: &impl Fn(&Text) -> Vector2,
     ) {
-        if let Some(old) = self.bounds.remove(key) {
+        if let Some((old, kind)) = self.bounds.remove(key) {
+            *self.inventory.count(kind) -= 1;
             if let Some(range) = cells(old, 64) {
                 for cell in range {
                     if let Some(bucket) = self.grid.get_mut(&cell) {
@@ -68,10 +98,20 @@ impl SpatialIndex {
                 self.large.remove(&key);
             }
         }
-        let Some(b) = thing.and_then(|thing| bounds(thing, measure)) else {
+        let Some(thing) = thing else {
             return;
         };
-        self.bounds.insert(key, b);
+        let Some(b) = bounds(thing, measure) else {
+            return;
+        };
+        let kind = match &thing.kind {
+            Renderable::Stroke(s) if s.straight => Kind::Shape,
+            Renderable::Stroke(_) => Kind::Stroke,
+            Renderable::Text(_) => Kind::Label,
+            Renderable::Image(_) => Kind::Image,
+        };
+        *self.inventory.count(kind) += 1;
+        self.bounds.insert(key, (b, kind));
         if let Some(range) = cells(b, 64) {
             for cell in range {
                 self.grid.entry(cell).or_default().insert(key);
@@ -89,7 +129,7 @@ impl SpatialIndex {
             out.extend(
                 self.bounds
                     .iter()
-                    .filter_map(|(k, b)| view.check_collision_recs(b).then_some(k)),
+                    .filter_map(|(k, (b, _))| view.check_collision_recs(b).then_some(k)),
             );
         };
         let Some(range) = cells(view, 4096) else {
@@ -111,7 +151,7 @@ impl SpatialIndex {
         // SlotMap iterates slots in index order. Never draw in hash order.
         keys.sort_unstable();
         keys.dedup();
-        keys.retain(|key| view.check_collision_recs(&self.bounds[*key]));
+        keys.retain(|key| view.check_collision_recs(&self.bounds[*key].0));
     }
 }
 
@@ -154,8 +194,10 @@ mod tests {
         let view = rrect(-20., 4., 40., 40.);
         idx.query(view, &mut keys);
         assert_eq!(keys, [a, b]);
+        assert_eq!(idx.inventory().strokes, 101);
         idx.update(a, None, &|_| unreachable!());
         idx.update(b, Some(&line(1000., 20.)), &|_| unreachable!());
+        assert_eq!(idx.inventory().strokes, 100);
         idx.query(view, &mut keys);
         assert!(keys.is_empty());
     }

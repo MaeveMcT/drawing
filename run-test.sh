@@ -65,6 +65,12 @@ for expected in tests/*/expected-state.json; do
     fi
 done
 
+if python3 -B tests/check_debug.py; then
+    echo "PASS - normal and debugger traces agree"
+else
+    record_failure "debug tools: trace comparison"
+fi
+
 if [ "$failure_count" -ne 0 ]; then
     echo
     echo "$failure_count test failure(s):"

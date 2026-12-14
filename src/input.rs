@@ -138,7 +138,12 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
     (
         "Stress test (hold)",
         Chord(KEY_H, 0),
-        Hold(SpawnBrushStrokes),
+        Hold(SpawnBrushStrokes(crate::commands::StressArea::Visible)),
+    ),
+    (
+        "Stress offscreen (hold)",
+        Chord(KEY_H, SHIFT),
+        Hold(SpawnBrushStrokes(crate::commands::StressArea::Offscreen)),
     ),
 ];
 pub const COUNT: usize = DEFAULTS.len();

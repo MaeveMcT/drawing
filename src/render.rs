@@ -206,6 +206,7 @@ struct SurfaceKey {
 
 #[derive(serde::Serialize)]
 pub(crate) struct RenderStats {
+    pub inventory: crate::spatial::Inventory,
     pub indexed: usize,
     pub visible: usize,
     pub textures: usize,
@@ -227,6 +228,7 @@ pub(crate) struct CanvasRenderer {
 impl CanvasRenderer {
     pub fn stats(&self) -> RenderStats {
         RenderStats {
+            inventory: self.index.inventory(),
             indexed: self.index.len(),
             visible: self.visible.len(),
             textures: self.textures.len(),

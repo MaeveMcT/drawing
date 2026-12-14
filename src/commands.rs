@@ -35,7 +35,13 @@ pub(crate) enum HoldCommand {
     PanCameraHorizontal(i32),
     PanCameraVertical(i32),
     ChangeToolSize(i32),
-    SpawnBrushStrokes,
+    SpawnBrushStrokes(StressArea),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StressArea {
+    Visible,
+    Offscreen,
 }
 
 pub(crate) enum Effect {
@@ -152,14 +158,14 @@ impl CommandQueue {
 }
 
 impl HoldCommand {
-    /// Returns true when the desktop adapter needs to generate benchmark strokes.
+    /// Benchmark placement requires the desktop adapter's screen transform.
     pub(crate) fn apply(
         self,
         state: &mut State,
         brush: &mut Brush,
         nav: &mut crate::navigation::Navigation,
         elapsed: f32,
-    ) -> bool {
+    ) -> Option<StressArea> {
         use raylib::math::Vector2;
         match self {
             Self::CameraZoom(rate) => {
@@ -180,8 +186,8 @@ impl HoldCommand {
                 }
                 _ => {}
             },
-            Self::SpawnBrushStrokes => return true,
+            Self::SpawnBrushStrokes(area) => return Some(area),
         }
-        false
+        None
     }
 }

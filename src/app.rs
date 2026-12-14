@@ -604,10 +604,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
             if !opened && state.mode != Mode::TypingText {
                 for command in keys.held {
-                    if command.apply(&mut state, &mut brush, &mut navigation, delta_time)
-                        && !canvas_left_down
+                    if let Some(area) = command
+                        .apply(&mut state, &mut brush, &mut navigation, delta_time)
+                        .filter(|_| !canvas_left_down)
                     {
-                        spawn_benchmark_strokes(&mut state, &rl, screen_width, screen_height);
+                        spawn_benchmark_strokes(&mut state, &rl, screen_width, screen_height, area);
                     }
                 }
             }
@@ -1030,14 +1031,33 @@ fn toggle_recording(rl: &mut RaylibHandle, state: &mut State, events: &Automatio
     }
 }
 
-fn spawn_benchmark_strokes(state: &mut State, rl: &RaylibHandle, width: i32, height: i32) {
+fn spawn_benchmark_strokes(
+    state: &mut State,
+    rl: &RaylibHandle,
+    width: i32,
+    height: i32,
+    area: crate::commands::StressArea,
+) {
+    // Fixed per-batch seed makes repeated fixtures comparable. Generate in
+    // screen coordinates so the workload survives camera jumps and deep zoom.
+    let mut seed = state.drawing.history_depths().0 as u32;
+    let mut sample = |span: i32| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        16. + (seed as f32 / u32::MAX as f32) * (span - 32).max(0) as f32
+    };
+    let offset = if area == crate::commands::StressArea::Offscreen {
+        2. * width as f32
+    } else {
+        0.
+    };
+    let scale = state.units_per_pixel();
     for _ in 0..50 {
-        let x: i32 = rl.get_random_value(0..width);
-        let y: i32 = rl.get_random_value(0..height);
-        let mut stroke = Stroke::new(Color::SKYBLUE, 10.0);
+        let start =
+            rl.get_screen_to_world2D(rvec2(sample(width) + offset, sample(height)), state.camera);
+        let mut stroke = Stroke::new(Color::SKYBLUE, 10.0 * scale);
         stroke.points.extend((1..10).map(|i| Point {
-            x: (x + i) as f32,
-            y: (y + i) as f32,
+            x: start.x + i as f32 * scale,
+            y: start.y + i as f32 * scale,
         }));
         state.drawing.add_thing_with_undo(Thing {
             kind: Renderable::Stroke(stroke),
