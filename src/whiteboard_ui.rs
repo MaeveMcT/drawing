@@ -647,17 +647,19 @@ impl WhiteboardUi {
         }
 
         if self.dock && self.menu && state.mode != Mode::TypingText {
+            let menu_row = ROW.min((height - PADDING - panel_y - 16.) / 6.).floor();
             let menu = rrect(
                 PADDING,
                 panel_y,
                 if compact { 112.0 } else { 184.0 },
-                ROW * 5.0 + 20.0,
+                menu_row * 6.0 + 16.0,
             );
             layout.add_surface(SurfaceId::Menu, menu, menu.width, 12.0);
             for (i, (command, label)) in [
                 (Save, "Save"),
                 (SaveAs, "Save as..."),
                 (Load, "Open..."),
+                (PressCommand::NextArea, "Next area"),
                 (PickBackgroundColor, "Background..."),
                 (PressCommand::CycleUiScale, "Interface size"),
             ]
@@ -667,9 +669,9 @@ impl WhiteboardUi {
                 layout.add(
                     rrect(
                         menu.x + 4.0,
-                        menu.y + 16.0 + ROW * i as f32,
+                        menu.y + 16.0 + menu_row * i as f32,
                         menu.width - 8.0,
-                        ROW,
+                        menu_row,
                     ),
                     Command(command),
                     label,
@@ -864,7 +866,11 @@ impl WhiteboardUi {
         matches!(
             target,
             Target::Action(Command(
-                Save | SaveAs | Load | PickBackgroundColor | PressCommand::CycleUiScale
+                Save | SaveAs
+                    | Load
+                    | PressCommand::NextArea
+                    | PickBackgroundColor
+                    | PressCommand::CycleUiScale
             ))
         )
     }

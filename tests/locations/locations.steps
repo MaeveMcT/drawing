@@ -1,0 +1,8 @@
+# Leave two bookmarks while moving across the board.
+key N
+key N
+click 544 40 # open Locations
+click 1152 134 # return to origin
+key U # explicitly mark origin again
+click 1152 170 # jump to second area
+click 1260 90 # close Locations

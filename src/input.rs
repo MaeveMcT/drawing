@@ -82,6 +82,7 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
     ("Save as...", Chord(KEY_S, CTRL | ALT), Press(SaveAs)),
     ("Open drawing", Chord(KEY_O, CTRL), Press(Load)),
     ("Mark location", Chord(KEY_U, 0), Press(RecordLocation)),
+    ("Mark & next area", Chord(KEY_N, 0), Press(NextArea)),
     ("Show locations", Chord(KEY_F3, 0), Press(ToggleLocations)),
     ("Hide/show UI", Chord(KEY_F2, 0), Press(ToggleClean)),
     ("Toggle tools", Chord(KEY_F4, 0), Press(ToggleDock)),

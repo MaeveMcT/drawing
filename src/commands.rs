@@ -18,6 +18,7 @@ pub(crate) enum PressCommand {
     LoadAndPlayRecordedInputs,
     UseSelectionPicker,
     RecordLocation,
+    NextArea,
     Paste,
     ToggleClean,
     ToggleLocations,
@@ -39,6 +40,7 @@ pub(crate) enum Effect {
     ToggleDebugging,
     Save { choose_path: bool },
     Open,
+    NextArea,
     ToggleKeymapWindow,
     ToggleRecording,
     PlayRecording,
@@ -83,6 +85,7 @@ impl PressCommand {
             UseColorPicker => state.mode = Mode::UsingTool(Tool::ColorPicker),
             UseSelectionPicker => state.mode = Mode::UsingTool(Tool::Selection),
             RecordLocation => state.drawing.locations.push(state.camera.target),
+            NextArea => return Some(Effect::NextArea),
             Save | SaveAs => {
                 return Some(Effect::Save {
                     choose_path: self == SaveAs,

@@ -120,7 +120,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         camera,
         ..State::default()
     };
-    state.drawing.locations = vec![rvec2(500, 500), rvec2(1500, 500), rvec2(3500, 500)];
 
     state.drawing.mark_saved();
     let mut ui = WhiteboardUi::default();
@@ -207,8 +206,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         let did_simulate = replay_debugger
             .as_ref()
             .is_none_or(ReplayDebugger::should_simulate);
-        // TODO(reece): Have zoom follow the cursor i.e zoom into where the cursor is rather than
-        // "top left corner"
         // TODO(reece): Improve how the lines look. Make a line renderer or something?
         // TODO(reece): BUG: Brush marker looks like it's a bit off centre from the mouse cursor
         // TODO(reece): Use shaders for line drawing?
@@ -471,6 +468,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
                 match command.apply(&mut state, &mut brush) {
                     Some(Effect::ToggleDebugging) => debugging = !debugging,
+                    Some(Effect::NextArea) => {
+                        next_area(&mut state, screen_width as f32, &measure_text)
+                    }
                     Some(Effect::Save { choose_path }) => {
                         save_drawing(&mut state, choose_path);
                     }
@@ -558,7 +558,13 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 wheel
             };
             if !keys.control {
-                apply_mouse_wheel_zoom(mouse_wheel_diff, &mut state.camera);
+                if mouse_wheel_diff != 0.0 {
+                    let before = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
+                    apply_mouse_wheel_zoom(mouse_wheel_diff, &mut state.camera);
+                    clamp_camera_zoom(&mut state.camera);
+                    state.camera.target +=
+                        before - rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
+                }
             } else {
                 if state.mode == Mode::UsingTool(Tool::Brush) {
                     apply_mouse_wheel_brush_size(mouse_wheel_diff, &mut brush);
@@ -904,6 +910,32 @@ fn spawn_benchmark_strokes(state: &mut State, rl: &RaylibHandle, width: i32, hei
         state.drawing.add_thing_with_undo(Thing {
             kind: Renderable::Stroke(stroke),
         });
+    }
+}
+
+fn next_area(state: &mut State, width: f32, measure: &impl Fn(&Text) -> Vector2) {
+    let current = state.camera.target;
+    let half = width * 0.5 / state.camera.zoom;
+    let right = state
+        .drawing
+        .things()
+        .filter_map(|(_, thing)| {
+            let b = thing.bounding_box(measure)?;
+            let pad = match &thing.kind {
+                Renderable::Stroke(s) => s.brush_size * 0.5,
+                _ => 0.,
+            };
+            Some(b.max.x + pad)
+        })
+        .chain(state.drawing.locations.iter().map(|p| p.x + half))
+        .fold(current.x + half, f32::max);
+    if !state.drawing.locations.contains(&current) {
+        state.drawing.locations.push(current);
+    }
+    state.camera.target.x = right + half * 1.15;
+    state.selected_things.clear();
+    if state.mode == Mode::UsingTool(Tool::Move) {
+        state.mode = Mode::UsingTool(Tool::Selection);
     }
 }
 

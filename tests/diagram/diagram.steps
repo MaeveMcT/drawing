@@ -1,0 +1,15 @@
+key F
+key F
+key F # box
+drag 400 200 520 350
+key T
+click 428 40 # tool details
+click 65 216 # choose Plex
+click 430 230
+type "API"
+key Enter
+key Q
+key F
+key F # arrow
+drag 525 275 650 275
+key N
