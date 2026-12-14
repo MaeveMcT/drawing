@@ -99,6 +99,7 @@ struct SnapshotCamera {
 impl<'a> From<&'a State> for StateSnapshot<'a> {
     fn from(state: &'a State) -> Self {
         let things = state
+            .drawing
             .things
             .values()
             .map(|thing| match &thing.kind {
@@ -110,20 +111,20 @@ impl<'a> From<&'a State> for StateSnapshot<'a> {
 
         Self {
             things,
-            undo_depth: state.undo_actions.len(),
-            redo_depth: state.redo_actions.len(),
-            graveyard_size: state.things_graveyard.len(),
+            undo_depth: state.drawing.undo_actions.len(),
+            redo_depth: state.drawing.redo_actions.len(),
+            graveyard_size: state.drawing.things_graveyard.len(),
             camera: SnapshotCamera {
                 offset: state.camera.offset,
                 target: state.camera.target,
                 rotation: state.camera.rotation,
                 zoom: state.camera.zoom,
             },
-            background_color: state.background_color.0,
+            background_color: state.drawing.background_color.0,
             foreground_color: state.foreground_color.0,
             text_size: state.text_size,
             text_color: state.text_color,
-            locations: &state.locations,
+            locations: &state.drawing.locations,
         }
     }
 }

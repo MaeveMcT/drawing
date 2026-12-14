@@ -2,61 +2,74 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::state::State;
+use raylib::{camera::Camera2D, math::Vector2};
+use serde::{Deserialize, Serialize};
 
-pub fn save_with_file_picker(state: &mut State) {
-    if let Some(path) = get_save_path() {
-        if let Err(err) = save(state, &path) {
-            eprintln!("Could not save {}. Error: {}", &path.to_string_lossy(), err)
-        } else {
-            state.output_path = Some(path);
+use crate::{
+    document::{TextColor, TextSize},
+    state::{Drawing, ForegroundColor, OpenedDrawing, State},
+};
+
+/// The existing unversioned format. The live session is never deserialized.
+#[derive(Deserialize, Serialize)]
+struct DrawingFile<D> {
+    #[serde(flatten)]
+    drawing: D,
+    #[serde(with = "Camera2DDef", default)]
+    camera: Camera2D,
+    #[serde(default)]
+    foreground_color: ForegroundColor,
+    #[serde(default)]
+    text_size: TextSize,
+    #[serde(default)]
+    text_color: TextColor,
+    output_path: Option<PathBuf>,
+    mouse_pos: Vector2,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "Camera2D")]
+struct Camera2DDef {
+    offset: Vector2,
+    target: Vector2,
+    rotation: f32,
+    zoom: f32,
+}
+
+impl<'a> From<&'a State> for DrawingFile<&'a Drawing> {
+    fn from(state: &'a State) -> Self {
+        Self {
+            drawing: &state.drawing,
+            camera: state.camera,
+            foreground_color: state.foreground_color,
+            text_size: state.text_size,
+            text_color: state.text_color,
+            output_path: state.output_path.clone(),
+            mouse_pos: state.mouse_pos,
         }
-    } else {
-        println!("File picker was exited without picking a file. No saving has taken place");
     }
 }
 
 pub fn save(state: &State, path: &Path) -> Result<(), std::io::Error> {
-    // TODO: FIXME: There's no versioning for save files at the moment
-    // so anything new isn't backwards compatible
-    let output = serde_json::to_string(&state)?;
+    let output = serde_json::to_string(&DrawingFile::from(state))?;
     let mut file = File::create(path)?;
     file.write_all(output.as_bytes())?;
     Ok(())
 }
 
-fn get_save_path() -> Option<PathBuf> {
-    return rfd::FileDialog::new().save_file();
+pub fn load(path: &Path) -> Result<OpenedDrawing, std::io::Error> {
+    Ok(decode(&std::fs::read_to_string(path)?)?)
 }
 
-pub fn load(path: &Path) -> Result<State, std::io::Error> {
-    let contents = std::fs::read_to_string(path)?;
-    let state: State = serde_json::from_str(&contents)?;
-    return Ok(state);
-}
-
-pub fn get_load_path() -> Option<PathBuf> {
-    rfd::FileDialog::new().pick_file()
-}
-
-pub fn load_with_file_picker(state: &mut State) {
-    if let Some(path) = get_load_path() {
-        match load(&path) {
-            Ok(loaded_state) => {
-                *state = loaded_state;
-                state.output_path = None;
-            }
-            Err(e) => {
-                eprintln!(
-                    "Could not load {}. File doesn't contain valid drawing data. {}",
-                    path.to_string_lossy(),
-                    e
-                )
-            }
-        }
-    } else {
-        println!("File picker was exited without picking a file. No loading has taken place");
-    }
+fn decode(contents: &str) -> serde_json::Result<OpenedDrawing> {
+    let file: DrawingFile<Drawing> = serde_json::from_str(contents)?;
+    Ok(OpenedDrawing {
+        drawing: file.drawing,
+        camera: file.camera,
+        foreground_color: file.foreground_color,
+        text_size: file.text_size,
+        text_color: file.text_color,
+    })
 }
 
 #[cfg(test)]
@@ -70,12 +83,12 @@ mod tests {
         test_snapshot::StateSnapshot,
     };
 
-    use super::{load, save, State};
+    use super::{decode, load, save, DrawingFile, State};
 
     #[test]
     fn save_and_load_round_trip_preserves_drawing_state() {
         let mut state = State::default();
-        state.add_thing_with_undo(Thing {
+        state.drawing.add_thing_with_undo(Thing {
             kind: Renderable::Stroke(Stroke {
                 points: vec![],
                 color: Color::RED,
@@ -93,10 +106,53 @@ mod tests {
         ));
 
         save(&state, &path).unwrap();
-        let loaded = load(&path).unwrap();
+        let mut loaded = State::default();
+        loaded.open(load(&path).unwrap(), path.clone());
         std::fs::remove_file(path).unwrap();
 
         assert_eq!(StateSnapshot::from(&state), StateSnapshot::from(&loaded));
+    }
+
+    #[test]
+    fn opening_a_drawing_replaces_document_state_without_replacing_the_session() {
+        use crate::state::{Mode, Tool};
+        use raylib::math::rvec2;
+
+        let mut current = State::default();
+        current.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Stroke(Stroke::new(Color::BLACK, 2.0)),
+        });
+        current
+            .selected_things
+            .extend(current.drawing.things.keys());
+        current.mode = Mode::UsingTool(Tool::Move);
+        current.mouse_pos = rvec2(17, 23);
+        current.camera.offset = rvec2(320, 240);
+        current.is_playing_inputs = true;
+        current.play_frame_counter = 37;
+        current.replay_text_input.push(65);
+
+        let mut other = State::default();
+        other.camera.target = rvec2(10, 20);
+        other.output_path = Some("stale-path.sav".into());
+        other.drawing.locations.push(rvec2(50, 60));
+        let file = serde_json::to_string(&DrawingFile::from(&other)).unwrap();
+        current.open(decode(&file).unwrap(), "opened.sav".into());
+
+        assert_eq!(current.mode, Mode::default());
+        assert!(current.selected_things.is_empty());
+        assert!(current.drawing.undo_actions.is_empty());
+        assert_eq!(current.drawing.locations, [rvec2(50, 60)]);
+        assert_eq!(current.camera.target, rvec2(10, 20));
+        assert_eq!(current.camera.offset, rvec2(320, 240));
+        assert_eq!(
+            current.output_path.as_deref(),
+            Some(std::path::Path::new("opened.sav"))
+        );
+        assert_eq!(current.mouse_pos, rvec2(17, 23));
+        assert!(current.is_playing_inputs);
+        assert_eq!(current.play_frame_counter, 37);
+        assert_eq!(current.replay_text_input, [65]);
     }
 
     #[test]
@@ -104,54 +160,58 @@ mod tests {
         use raylib::math::rvec2;
 
         let mut state = State::default();
-        state.add_thing_with_undo(Thing {
+        state.drawing.add_thing_with_undo(Thing {
             kind: Renderable::Stroke(Stroke {
                 points: vec![crate::document::Point { x: 2.0, y: 3.0 }],
                 color: Color::RED,
                 brush_size: 12.0,
             }),
         });
-        let key = state.things.keys().next().unwrap();
-        state.move_things_with_undo(&[key], rvec2(5, 10));
-        state.delete_strokes(vec![key]);
-        assert!(state.things.is_empty());
+        let key = state.drawing.things.keys().next().unwrap();
+        state.drawing.move_things_with_undo(&[key], rvec2(5, 10));
+        state.drawing.delete_strokes(vec![key]);
+        assert!(state.drawing.things.is_empty());
 
-        let mut loaded: State =
-            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        let mut loaded = State::default();
+        let file = serde_json::to_string(&DrawingFile::from(&state)).unwrap();
+        loaded.open(decode(&file).unwrap(), "drawing.sav".into());
         loaded.undo();
         loaded.undo();
-        let Renderable::Stroke(stroke) = &loaded.things.values().next().unwrap().kind else {
+        let Renderable::Stroke(stroke) = &loaded.drawing.things.values().next().unwrap().kind
+        else {
             panic!("expected restored stroke");
         };
         assert_eq!((stroke.points[0].x, stroke.points[0].y), (2.0, 3.0));
         loaded.undo();
-        assert!(loaded.things.is_empty());
+        assert!(loaded.drawing.things.is_empty());
 
         loaded.redo();
         loaded.redo();
-        let Renderable::Stroke(stroke) = &loaded.things.values().next().unwrap().kind else {
+        let Renderable::Stroke(stroke) = &loaded.drawing.things.values().next().unwrap().kind
+        else {
             panic!("expected restored stroke");
         };
         assert_eq!((stroke.points[0].x, stroke.points[0].y), (7.0, 13.0));
         loaded.redo();
-        assert!(loaded.things.is_empty());
+        assert!(loaded.drawing.things.is_empty());
     }
 
     #[test]
     fn drawings_without_removed_key_metadata_can_still_restore_objects() {
         let mut state = State::default();
-        state.add_thing_with_undo(Thing {
+        state.drawing.add_thing_with_undo(Thing {
             kind: Renderable::Stroke(Stroke::new(Color::RED, 12.0)),
         });
-        let key = state.things.keys().next().unwrap();
-        state.delete_strokes(vec![key]);
-        let mut legacy = serde_json::to_value(state).unwrap();
+        let key = state.drawing.things.keys().next().unwrap();
+        state.drawing.delete_strokes(vec![key]);
+        let mut legacy = serde_json::to_value(DrawingFile::from(&state)).unwrap();
         legacy.as_object_mut().unwrap().remove("removed_thing_keys");
 
-        let mut loaded: State = serde_json::from_value(legacy).unwrap();
+        let mut loaded = State::default();
+        loaded.open(decode(&legacy.to_string()).unwrap(), "legacy.sav".into());
         loaded.undo();
-        assert_eq!(loaded.things.len(), 1);
+        assert_eq!(loaded.drawing.things.len(), 1);
         loaded.redo();
-        assert!(loaded.things.is_empty());
+        assert!(loaded.drawing.things.is_empty());
     }
 }

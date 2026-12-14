@@ -82,6 +82,7 @@ pub fn debug_draw_info(
     current_fps: u32,
 ) {
     let number_of_strokes = state
+        .drawing
         .things
         .values()
         .filter(|thing| matches!(thing.kind, Renderable::Stroke(_)))

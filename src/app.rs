@@ -29,7 +29,7 @@ use std::{
 use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
 use crate::gui::debug_draw_info;
 use crate::render::{measure_canvas_text, CanvasRenderer, CanvasView};
-use crate::state::{Brush, BrushType, Mode, State, Tool};
+use crate::state::{Brush, BrushType, Drawing, Mode, State, Tool};
 
 const RECORDING_OUTPUT_PATH: &str = "recording.rae";
 
@@ -113,7 +113,10 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
 
     let mut state = State {
         camera,
-        locations: vec![rvec2(500, 500), rvec2(1500, 500), rvec2(3500, 500)],
+        drawing: Drawing {
+            locations: vec![rvec2(500, 500), rvec2(1500, 500), rvec2(3500, 500)],
+            ..Drawing::default()
+        },
         ..State::default()
     };
 
@@ -349,6 +352,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             if let Some(command) = ui_command.filter(|command| !keys.pressed.contains(command)) {
                 keys.pressed.push(command);
             }
+            let mut opened = false;
             for command in commands.ready(
                 keys.pressed,
                 canvas_left_down,
@@ -366,16 +370,23 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
                 match command.apply(&mut state, &mut brush) {
                     Some(Effect::ToggleDebugging) => debugging = !debugging,
-                    Some(Effect::Save { choose_path }) => {
-                        if let Some(path) = state.output_path.as_deref().filter(|_| !choose_path) {
-                            if let Err(err) = persistence::save(&state, path) {
-                                error!("Could not save {}: {err}", path.display());
+                    Some(Effect::Save { choose_path }) => save_drawing(&mut state, choose_path),
+                    Some(Effect::Open) => {
+                        if let Some(path) = rfd::FileDialog::new().pick_file() {
+                            match persistence::load(&path) {
+                                Ok(drawing) => {
+                                    state.open(drawing, path);
+                                    canvas = Canvas::default();
+                                    ui.drawing_changed();
+                                    color_picker_info = None;
+                                    middle_gesture.canvas_owned = false;
+                                    opened = true;
+                                    break; // Remaining actions target the previous drawing.
+                                }
+                                Err(err) => error!("Could not open {}: {err}", path.display()),
                             }
-                        } else {
-                            persistence::save_with_file_picker(&mut state);
                         }
                     }
-                    Some(Effect::Open) => persistence::load_with_file_picker(&mut state),
                     Some(Effect::ToggleKeymapWindow) => ui.toggle_help(),
                     Some(Effect::ToggleRecording) => {
                         toggle_recording(&mut rl, &mut state, &automation_events_list)
@@ -409,7 +420,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                     None | Some(Effect::PlayRecording) => {}
                 }
             }
-            if state.mode != Mode::TypingText {
+            if !opened && state.mode != Mode::TypingText {
                 for command in keys.held {
                     if command.apply(&mut state, &mut brush, delta_time) && !canvas_left_down {
                         spawn_benchmark_strokes(&mut state, &rl, screen_width, screen_height);
@@ -421,7 +432,11 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 apply_mouse_drag_to_camera(state.mouse_pos, last_mouse_pos, &mut state.camera);
             }
 
-            let wheel = rl.get_mouse_wheel_move();
+            let wheel = if opened {
+                0.0
+            } else {
+                rl.get_mouse_wheel_move()
+            };
             let mouse_wheel_diff = if wheel != 0.0
                 && !canvas_left_down
                 && (picker_is_open || ui.scroll(&layout, simulated_mouse_pos, wheel))
@@ -442,9 +457,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
 
-            match ui_action {
+            match ui_action.filter(|_| !opened) {
                 Some(UiAction::JumpLocation(index)) => {
-                    if let Some(location) = state.locations.get(index) {
+                    if let Some(location) = state.drawing.locations.get(index) {
                         state.camera.target = *location;
                     }
                 }
@@ -494,7 +509,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             last_mouse_pos = state.mouse_pos;
         }
 
-        renderer.sync_textures(&state.things, &mut rl, &rl_thread);
+        renderer.sync_textures(&state.drawing.things, &mut rl, &rl_thread);
 
         {
             let mut drawing = rl.begin_drawing(&rl_thread);
@@ -544,12 +559,12 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 drawing.gui_lock();
             }
             if let Some(picker) = background_picker {
-                state.background_color.0 = draw_color_picker(
+                state.drawing.background_color.0 = draw_color_picker(
                     &mut drawing,
                     &ui_font,
                     picker,
                     "Canvas color",
-                    state.background_color.0,
+                    state.drawing.background_color.0,
                 );
             } else if let Some(picker) = color_picker_info {
                 if state.using_text_tool_or_typing() {
@@ -630,6 +645,16 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
     }
 }
 
+fn save_drawing(state: &mut State, choose_path: bool) {
+    let current = state.output_path.clone().filter(|_| !choose_path);
+    if let Some(path) = current.or_else(|| rfd::FileDialog::new().save_file()) {
+        match persistence::save(state, &path) {
+            Ok(()) => state.output_path = Some(path),
+            Err(err) => error!("Could not save {}: {err}", path.display()),
+        }
+    }
+}
+
 fn toggle_recording(rl: &mut RaylibHandle, state: &mut State, events: &AutomationEventList) {
     if state.is_playing_inputs {
         return;
@@ -658,7 +683,7 @@ fn spawn_benchmark_strokes(state: &mut State, rl: &RaylibHandle, width: i32, hei
             x: (x + i) as f32,
             y: (y + i) as f32,
         }));
-        state.add_thing_with_undo(Thing {
+        state.drawing.add_thing_with_undo(Thing {
             kind: Renderable::Stroke(stroke),
         });
     }

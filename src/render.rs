@@ -207,12 +207,12 @@ impl CanvasRenderer {
 
         let mut drawing_camera = drawing.begin_mode2D(state.camera);
 
-        drawing_camera.clear_background(state.background_color.0);
+        drawing_camera.clear_background(state.drawing.background_color.0);
 
         // Render from back to front. Each pass preserves insertion order within its layer
         // and avoids allocating or sorting a render list every frame.
         for layer in RENDER_LAYERS {
-            for (thing_key, thing) in &state.things {
+            for (thing_key, thing) in &state.drawing.things {
                 if thing.kind.render_layer() != layer {
                     continue;
                 }
@@ -232,11 +232,11 @@ impl CanvasRenderer {
 
         // Debug and selection decoration are overlays and should not be covered by content.
         if cursor.debugging {
-            draw_bounding_boxes(&state.things, &mut drawing_camera, font);
+            draw_bounding_boxes(&state.drawing.things, &mut drawing_camera, font);
         }
         if move_offset.is_none() {
             for selected_key in &state.selected_things {
-                if let Some(thing) = state.things.get(*selected_key) {
+                if let Some(thing) = state.drawing.things.get(*selected_key) {
                     if let Some(bounds) = thing.bounding_box(&measure_text) {
                         drawing_camera.draw_rectangle_lines_ex(bounds.rect(), 1.0, Color::DARKRED);
                     }
@@ -254,7 +254,7 @@ impl CanvasRenderer {
                 // Keep the same back-to-front ordering in the move preview.
                 for layer in RENDER_LAYERS {
                     for selected_key in &state.selected_things {
-                        if let Some(thing) = state.things.get(*selected_key) {
+                        if let Some(thing) = state.drawing.things.get(*selected_key) {
                             if thing.kind.render_layer() == layer {
                                 draw_thing_at_offset(
                                     &mut drawing_camera,
@@ -269,7 +269,7 @@ impl CanvasRenderer {
 
                 // Draw bounding boxes for the preview
                 for selected_key in &state.selected_things {
-                    if let Some(thing) = state.things.get(*selected_key) {
+                    if let Some(thing) = state.drawing.things.get(*selected_key) {
                         if let Some(mut bbox) = thing.bounding_box(&measure_text) {
                             // Offset the bounding box to show preview position
                             bbox.min.x += move_diff.x;

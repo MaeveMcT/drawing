@@ -262,6 +262,13 @@ impl WhiteboardUi {
         }
     }
 
+    pub(crate) fn drawing_changed(&mut self) {
+        self.location_scroll = 0.0;
+        self.menu = false;
+        self.details = false;
+        self.clear_focus_if(|_| true);
+    }
+
     pub(crate) fn is_clean(&self) -> bool {
         self.clean
     }
@@ -529,7 +536,7 @@ impl WhiteboardUi {
         let mut right = width - PADDING;
         if self.locations {
             let panel_width = if compact { 152.0 } else { 240.0 };
-            let count = state.locations.len();
+            let count = state.drawing.locations.len();
             let rows = (count.max(1))
                 .min(((height - PADDING - panel_y - HEADER) / ROW).max(0.0) as usize)
                 .min(8);
@@ -888,7 +895,7 @@ impl WhiteboardUi {
                     color,
                 ),
                 Face::Location(index) => {
-                    let location = state.locations[index];
+                    let location = state.drawing.locations[index];
                     let coordinate = |n: f32| {
                         if n.abs() < 100_000.0 {
                             format!("{n:.0}")
@@ -1129,7 +1136,10 @@ mod tests {
     fn locations_scroll_and_keep_replay_rows_stable() {
         let mut ui = WhiteboardUi::default();
         let state = State {
-            locations: vec![rvec2(0.0, 0.0); 50],
+            drawing: crate::state::Drawing {
+                locations: vec![rvec2(0.0, 0.0); 50],
+                ..Default::default()
+            },
             ..State::default()
         };
         assert!(ui.layout(1280, 720, &state, &brush()).locations.is_none());
@@ -1154,7 +1164,7 @@ mod tests {
         );
         assert!(ui.scroll(&scrolled, row, -100.0));
         let end = ui.layout(1280, 720, &state, &brush()).locations.unwrap();
-        assert_eq!(end.first + end.rows, state.locations.len());
+        assert_eq!(end.first + end.rows, state.drawing.locations.len());
     }
 
     #[test]
@@ -1164,7 +1174,10 @@ mod tests {
         ui.toggle_locations();
         ui.menu = true;
         let state = State {
-            locations: vec![rvec2(0.0, 0.0); 20],
+            drawing: crate::state::Drawing {
+                locations: vec![rvec2(0.0, 0.0); 20],
+                ..Default::default()
+            },
             is_recording_inputs: true,
             ..State::default()
         };

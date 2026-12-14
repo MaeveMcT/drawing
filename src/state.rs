@@ -53,7 +53,7 @@ impl Default for BackgroundColor {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct ForegroundColor(pub Color);
 
 impl Default for ForegroundColor {
@@ -62,50 +62,79 @@ impl Default for ForegroundColor {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default)]
 pub struct State {
+    pub drawing: Drawing,
+    pub output_path: Option<PathBuf>,
+    pub camera: Camera2D,
+    pub foreground_color: ForegroundColor,
+    pub mode: Mode,
+    pub mouse_pos: Vector2,
+    pub text_size: TextSize,
+    pub text_color: TextColor,
+    pub is_recording_inputs: bool,
+    pub is_playing_inputs: bool,
+    pub current_play_frame: usize,
+    pub play_frame_counter: usize,
+    pub selected_things: Vec<ThingKey>,
+    pub mouse_drag_box: Option<BoundingBox2D>,
+    /// Unicode code points queued by app-specific replay text events.
+    pub replay_text_input: Vec<u32>,
+}
+
+pub struct OpenedDrawing {
+    pub drawing: Drawing,
+    pub camera: Camera2D,
+    pub foreground_color: ForegroundColor,
+    pub text_size: TextSize,
+    pub text_color: TextColor,
+}
+
+impl State {
+    /// Install the loaded drawing and its view/style defaults. Input and replay
+    /// belong to the running session; selection and previews do not survive Open.
+    pub(crate) fn open(&mut self, loaded: OpenedDrawing, path: PathBuf) {
+        self.drawing = loaded.drawing;
+        self.camera.target = loaded.camera.target;
+        self.camera.rotation = loaded.camera.rotation;
+        self.camera.zoom = loaded.camera.zoom;
+        self.foreground_color = loaded.foreground_color;
+        self.text_size = loaded.text_size;
+        self.text_color = loaded.text_color;
+        self.output_path = Some(path);
+        self.mode = Mode::default();
+        self.selected_things.clear();
+        self.mouse_drag_box = None;
+    }
+
+    pub fn using_text_tool_or_typing(&self) -> bool {
+        self.mode == Mode::UsingTool(Tool::Text) || self.mode == Mode::TypingText
+    }
+
+    pub fn undo(&mut self) {
+        self.drawing.undo(&mut self.selected_things);
+    }
+
+    pub fn redo(&mut self) {
+        self.drawing.redo(&mut self.selected_things);
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct Drawing {
     pub things: Things,
     pub undo_actions: Vec<Action>,
     pub redo_actions: Vec<Action>,
     pub things_graveyard: Things,
     #[serde(default, skip_serializing_if = "SecondaryMap::is_empty")]
     pub(crate) removed_thing_keys: SecondaryMap<ThingKey, ThingKey>,
-    pub output_path: Option<PathBuf>,
-    #[serde(with = "Camera2DDef")]
-    #[serde(default)]
-    pub camera: Camera2D,
     #[serde(default)]
     pub background_color: BackgroundColor,
-    #[serde(default)]
-    pub foreground_color: ForegroundColor,
-    #[serde(skip)] // Don't think we want to save mode yet
-    pub mode: Mode,
-    pub mouse_pos: Vector2,
-    #[serde(default)]
-    pub text_size: TextSize,
-    #[serde(default)]
-    pub text_color: TextColor,
-    #[serde(skip)]
-    pub is_recording_inputs: bool,
-    #[serde(skip)]
-    pub is_playing_inputs: bool,
-    // Not sure if frame related things belong here...
-    #[serde(skip)]
-    pub current_play_frame: usize,
-    #[serde(skip)]
-    pub play_frame_counter: usize,
-    #[serde(skip)]
-    pub selected_things: Vec<ThingKey>,
-    #[serde(skip)]
-    pub mouse_drag_box: Option<BoundingBox2D>,
-    /// Unicode code points queued by app-specific replay text events.
-    #[serde(skip)]
-    pub replay_text_input: Vec<u32>,
     #[serde(default)]
     pub locations: Vec<Vector2>,
 }
 
-impl State {
+impl Drawing {
     pub fn add_thing_with_undo(&mut self, thing: Thing) {
         let key = self.add_thing(thing);
         self.undo_actions.push(Action::AddThing(key));
@@ -229,7 +258,11 @@ impl State {
         }
     }
 
-    fn restore_thing(&mut self, removed_key: ThingKey) -> Option<ThingKey> {
+    fn restore_thing(
+        &mut self,
+        removed_key: ThingKey,
+        selected: &mut [ThingKey],
+    ) -> Option<ThingKey> {
         let thing = self.things_graveyard.remove(removed_key)?;
         let restored_key = self.things.insert(thing);
         if let Some(previous_key) = self.removed_thing_keys.remove(removed_key) {
@@ -239,7 +272,7 @@ impl State {
             for action in &mut self.redo_actions {
                 retarget_live_key(action, HistoryStack::Redo, previous_key, restored_key);
             }
-            for key in &mut self.selected_things {
+            for key in selected {
                 if *key == previous_key {
                     *key = restored_key;
                 }
@@ -248,7 +281,7 @@ impl State {
         Some(restored_key)
     }
 
-    pub fn undo(&mut self) {
+    fn undo(&mut self, selected: &mut [ThingKey]) {
         loop {
             if let Some(action) = self.undo_actions.pop() {
                 match action {
@@ -259,7 +292,7 @@ impl State {
                         }
                     }
                     Action::RemoveThing(key) => {
-                        if let Some(new_key) = self.restore_thing(key) {
+                        if let Some(new_key) = self.restore_thing(key, selected) {
                             self.redo_actions.push(Action::RemoveThing(new_key));
                             break;
                         }
@@ -287,12 +320,12 @@ impl State {
         }
     }
 
-    pub fn redo(&mut self) {
+    fn redo(&mut self, selected: &mut [ThingKey]) {
         loop {
             if let Some(action) = self.redo_actions.pop() {
                 match action {
                     Action::AddThing(key) => {
-                        if let Some(new_key) = self.restore_thing(key) {
+                        if let Some(new_key) = self.restore_thing(key, selected) {
                             self.undo_actions.push(Action::AddThing(new_key));
                             break;
                         }
@@ -355,10 +388,6 @@ impl State {
             }
         }
     }
-
-    pub fn using_text_tool_or_typing(&self) -> bool {
-        return self.mode == Mode::UsingTool(Tool::Text) || self.mode == Mode::TypingText;
-    }
 }
 
 enum HistoryStack {
@@ -388,16 +417,6 @@ fn retarget_live_key(
         }
         _ => {}
     }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(remote = "Camera2D")]
-/// Exists so we can serialize the raylib camera
-struct Camera2DDef {
-    offset: Vector2,
-    target: Vector2,
-    rotation: f32,
-    zoom: f32,
 }
 
 #[cfg(test)]
@@ -430,29 +449,29 @@ mod tests {
         let text = Thing {
             kind: Renderable::Text(text),
         };
-        state.add_thing_with_undo(stroke);
-        assert_eq!(state.things.len(), 1);
-        assert_eq!(state.things_graveyard.len(), 0);
+        state.drawing.add_thing_with_undo(stroke);
+        assert_eq!(state.drawing.things.len(), 1);
+        assert_eq!(state.drawing.things_graveyard.len(), 0);
 
         state.undo();
-        assert_eq!(state.things.len(), 0);
-        assert_eq!(state.things_graveyard.len(), 1);
+        assert_eq!(state.drawing.things.len(), 0);
+        assert_eq!(state.drawing.things_graveyard.len(), 1);
 
-        state.add_thing_with_undo(text);
+        state.drawing.add_thing_with_undo(text);
 
         state.redo();
-        assert_eq!(state.things.len(), 2);
-        assert_eq!(state.things_graveyard.len(), 0);
+        assert_eq!(state.drawing.things.len(), 2);
+        assert_eq!(state.drawing.things_graveyard.len(), 0);
 
         state.undo();
-        assert_eq!(state.things.len(), 1);
-        assert_eq!(state.things_graveyard.len(), 1);
+        assert_eq!(state.drawing.things.len(), 1);
+        assert_eq!(state.drawing.things_graveyard.len(), 1);
         assert!(matches!(
-            state.things.values().next().unwrap().kind,
+            state.drawing.things.values().next().unwrap().kind,
             Renderable::Text(_)
         ));
         assert!(matches!(
-            state.things_graveyard.values().next().unwrap().kind,
+            state.drawing.things_graveyard.values().next().unwrap().kind,
             Renderable::Stroke(_)
         ));
     }
@@ -469,23 +488,23 @@ mod tests {
         let stroke = Thing {
             kind: Renderable::Stroke(stroke),
         };
-        state.add_thing_with_undo(stroke);
-        assert_eq!(state.things.len(), 1);
-        assert_eq!(state.things_graveyard.len(), 0);
+        state.drawing.add_thing_with_undo(stroke);
+        assert_eq!(state.drawing.things.len(), 1);
+        assert_eq!(state.drawing.things_graveyard.len(), 0);
 
         state.undo();
-        assert_eq!(state.things.len(), 0);
-        assert_eq!(state.things_graveyard.len(), 1);
+        assert_eq!(state.drawing.things.len(), 0);
+        assert_eq!(state.drawing.things_graveyard.len(), 1);
 
         state.redo();
-        assert_eq!(state.things.len(), 1);
-        assert_eq!(state.things_graveyard.len(), 0);
+        assert_eq!(state.drawing.things.len(), 1);
+        assert_eq!(state.drawing.things_graveyard.len(), 0);
     }
 
     #[test]
     fn it_resizes_text_and_images_with_undo() {
         let mut state = State::default();
-        let text_key = state.add_thing(Thing {
+        let text_key = state.drawing.add_thing(Thing {
             kind: Renderable::Text(Text {
                 content: "Stuff".to_string(),
                 position: Some(raylib::math::rvec2(10, 20)),
@@ -493,36 +512,38 @@ mod tests {
                 color: TextColor(Color::BLACK),
             }),
         });
-        let image_key = state.add_thing(Thing {
+        let image_key = state.drawing.add_thing(Thing {
             kind: Renderable::Image(CanvasImage {
                 rect: raylib::math::rrect(30, 40, 100, 50),
                 png_data: vec![],
             }),
         });
 
-        let mut changes = state.capture_resize_changes(&[text_key, image_key]);
-        state.preview_resize(&mut changes, raylib::math::rvec2(0, 0), 2.0);
-        state.commit_resize_with_undo(changes);
+        let mut changes = state.drawing.capture_resize_changes(&[text_key, image_key]);
+        state
+            .drawing
+            .preview_resize(&mut changes, raylib::math::rvec2(0, 0), 2.0);
+        state.drawing.commit_resize_with_undo(changes);
 
-        let Renderable::Text(text) = &state.things[text_key].kind else {
+        let Renderable::Text(text) = &state.drawing.things[text_key].kind else {
             panic!("expected text")
         };
         assert_eq!(text.position, Some(raylib::math::rvec2(20, 40)));
         assert_eq!(text.size, TextSize(40));
-        let Renderable::Image(image) = &state.things[image_key].kind else {
+        let Renderable::Image(image) = &state.drawing.things[image_key].kind else {
             panic!("expected image")
         };
         assert_eq!(image.rect, raylib::math::rrect(60, 80, 200, 100));
 
         state.undo();
-        let Renderable::Text(text) = &state.things[text_key].kind else {
+        let Renderable::Text(text) = &state.drawing.things[text_key].kind else {
             panic!("expected text")
         };
         assert_eq!(text.position, Some(raylib::math::rvec2(10, 20)));
         assert_eq!(text.size, TextSize(20));
 
         state.redo();
-        let Renderable::Image(image) = &state.things[image_key].kind else {
+        let Renderable::Image(image) = &state.drawing.things[image_key].kind else {
             panic!("expected image")
         };
         assert_eq!(image.rect, raylib::math::rrect(60, 80, 200, 100));
@@ -533,7 +554,7 @@ mod tests {
         use raylib::math::rvec2;
 
         let mut state = State::default();
-        state.add_thing_with_undo(Thing {
+        state.drawing.add_thing_with_undo(Thing {
             kind: Renderable::Text(Text {
                 content: "text".into(),
                 position: Some(rvec2(10, 20)),
@@ -541,17 +562,17 @@ mod tests {
                 color: TextColor::default(),
             }),
         });
-        let key = state.things.keys().next().unwrap();
-        let mut changes = state.capture_resize_changes(&[key]);
-        state.preview_resize(&mut changes, rvec2(0, 0), 2.0);
-        state.commit_resize_with_undo(changes);
+        let key = state.drawing.things.keys().next().unwrap();
+        let mut changes = state.drawing.capture_resize_changes(&[key]);
+        state.drawing.preview_resize(&mut changes, rvec2(0, 0), 2.0);
+        state.drawing.commit_resize_with_undo(changes);
         state.undo();
         state.undo();
-        assert!(state.things.is_empty());
+        assert!(state.drawing.things.is_empty());
 
         state.redo();
         state.redo();
-        let Renderable::Text(text) = &state.things.values().next().unwrap().kind else {
+        let Renderable::Text(text) = &state.drawing.things.values().next().unwrap().kind else {
             panic!("expected restored text");
         };
         assert_eq!(text.position, Some(rvec2(20, 40)));
@@ -571,16 +592,16 @@ mod tests {
         let text = Thing {
             kind: Renderable::Text(text),
         };
-        state.add_thing_with_undo(text);
-        assert_eq!(state.things.len(), 1);
-        assert_eq!(state.things_graveyard.len(), 0);
+        state.drawing.add_thing_with_undo(text);
+        assert_eq!(state.drawing.things.len(), 1);
+        assert_eq!(state.drawing.things_graveyard.len(), 0);
 
         state.undo();
-        assert_eq!(state.things.len(), 0);
-        assert_eq!(state.things_graveyard.len(), 1);
+        assert_eq!(state.drawing.things.len(), 0);
+        assert_eq!(state.drawing.things_graveyard.len(), 1);
 
         state.redo();
-        assert_eq!(state.things.len(), 1);
-        assert_eq!(state.things_graveyard.len(), 0);
+        assert_eq!(state.drawing.things.len(), 1);
+        assert_eq!(state.drawing.things_graveyard.len(), 0);
     }
 }

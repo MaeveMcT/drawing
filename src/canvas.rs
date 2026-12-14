@@ -58,8 +58,10 @@ impl Canvas {
             Tool::Brush => {
                 if pointer.down && !pointer.tool_color_open_or_closed {
                     if brush.brush_type == BrushType::Deleting {
-                        let strokes = state.strokes_within_point(position, brush.brush_size);
-                        state.delete_strokes(strokes);
+                        let strokes = state
+                            .drawing
+                            .strokes_within_point(position, brush.brush_size);
+                        state.drawing.delete_strokes(strokes);
                     } else {
                         let stroke = self.stroke.get_or_insert_with(|| {
                             Stroke::new(state.foreground_color.0, brush.brush_size)
@@ -72,7 +74,7 @@ impl Canvas {
                 }
                 if released {
                     if let Some(stroke) = self.stroke.take() {
-                        state.add_thing_with_undo(Thing {
+                        state.drawing.add_thing_with_undo(Thing {
                             kind: Renderable::Stroke(stroke),
                         });
                     }
@@ -114,6 +116,7 @@ impl Canvas {
         } else if let Some(bounds) = state.mouse_drag_box.take() {
             let selection = bounds.rect();
             state.selected_things = state
+                .drawing
                 .things
                 .iter()
                 .filter(|(_, thing)| {
@@ -145,7 +148,7 @@ impl Canvas {
             self.resize = Some(Resize {
                 anchor,
                 diagonal: position - anchor,
-                changes: state.capture_resize_changes(&state.selected_things),
+                changes: state.drawing.capture_resize_changes(&state.selected_things),
             });
         } else {
             self.moving = Some((position, position));
@@ -156,11 +159,11 @@ impl Canvas {
         let move_offset = self.move_offset();
         if let Some(mut resize) = self.resize.take() {
             resize.preview(state, position);
-            state.commit_resize_with_undo(resize.changes);
+            state.drawing.commit_resize_with_undo(resize.changes);
         } else if let Some(offset) = move_offset {
             if offset != Vector2::zero() {
                 let selected = std::mem::take(&mut state.selected_things);
-                state.move_things_with_undo(&selected, offset);
+                state.drawing.move_things_with_undo(&selected, offset);
             }
         }
         self.moving = None;
@@ -185,7 +188,7 @@ impl Canvas {
             if let Some(mut text) = self.text.take().filter(|text| !text.content.is_empty()) {
                 text.color = state.text_color;
                 text.size = state.text_size;
-                state.add_thing_with_undo(Thing {
+                state.drawing.add_thing_with_undo(Thing {
                     kind: Renderable::Text(text),
                 });
             }
@@ -220,7 +223,7 @@ impl Canvas {
                 png_data,
             }),
         };
-        state.add_thing_with_undo(Thing { kind });
+        state.drawing.add_thing_with_undo(Thing { kind });
     }
 
     pub(crate) fn pointer_down(&self) -> bool {
@@ -256,7 +259,7 @@ pub(crate) fn selection_handle(
     let bounds = state
         .selected_things
         .iter()
-        .filter_map(|key| state.things.get(*key))
+        .filter_map(|key| state.drawing.things.get(*key))
         .filter(|thing| matches!(thing.kind, Renderable::Text(_) | Renderable::Image(_)))
         .filter_map(|thing| thing.bounding_box(measure_text))
         .reduce(|combined, bounds| BoundingBox2D {
@@ -288,7 +291,9 @@ impl Resize {
         } else {
             ((current.x * self.diagonal.x + current.y * self.diagonal.y) / denominator).max(0.05)
         };
-        state.preview_resize(&mut self.changes, self.anchor, scale);
+        state
+            .drawing
+            .preview_resize(&mut self.changes, self.anchor, scale);
     }
 }
 
@@ -327,12 +332,12 @@ mod tests {
         pointer(&mut canvas, &mut state, rvec2(10, 20), true);
         state.foreground_color.0 = Color::BLUE;
         pointer(&mut canvas, &mut state, rvec2(20, 30), true);
-        assert!(state.things.is_empty());
+        assert!(state.drawing.things.is_empty());
         assert_eq!(canvas.stroke().unwrap().points.len(), 2);
 
         pointer(&mut canvas, &mut state, rvec2(30, 40), false);
         assert!(canvas.stroke().is_none());
-        let Renderable::Stroke(stroke) = &state.things.values().next().unwrap().kind else {
+        let Renderable::Stroke(stroke) = &state.drawing.things.values().next().unwrap().kind else {
             panic!("expected stroke");
         };
         assert_eq!(stroke.color, Color::RED);
@@ -341,7 +346,7 @@ mod tests {
             [Point { x: 10.0, y: 20.0 }, Point { x: 20.0, y: 30.0 }]
         );
         state.undo();
-        assert!(state.things.is_empty());
+        assert!(state.drawing.things.is_empty());
     }
 
     #[test]
@@ -367,10 +372,10 @@ mod tests {
         }
         assert!(canvas.stroke().is_none());
         assert_eq!(state.mode, Mode::UsingTool(Tool::Text));
-        assert_eq!(state.things.len(), 1);
+        assert_eq!(state.drawing.things.len(), 1);
         assert!(commands.ready([], false, false).is_empty());
         state.undo();
-        assert!(state.things.is_empty());
+        assert!(state.drawing.things.is_empty());
     }
 
     #[test]
@@ -386,7 +391,7 @@ mod tests {
         canvas.paste(&mut state, rvec2(100, 200), Paste::Text("π!".into()));
         canvas.edit_text(&mut state, true, false, None);
         assert_eq!(canvas.text().unwrap().content, "éπ");
-        assert!(state.things.is_empty());
+        assert!(state.drawing.things.is_empty());
 
         state.text_size = TextSize(24);
         state.text_color = TextColor(Color::BLUE);
@@ -398,7 +403,7 @@ mod tests {
         assert_eq!(only_text(&state).size, TextSize(24));
         assert_eq!(only_text(&state).color, TextColor(Color::BLUE));
         state.undo();
-        assert!(state.things.is_empty());
+        assert!(state.drawing.things.is_empty());
     }
 
     #[test]
@@ -425,7 +430,7 @@ mod tests {
         pointer(&mut canvas, &mut state, rvec2(45, 50), true);
         pointer(&mut canvas, &mut state, rvec2(70, 70), true);
         assert_eq!(only_text(&state).size, TextSize(40));
-        assert_eq!(state.undo_actions.len(), 1);
+        assert_eq!(state.drawing.undo_actions.len(), 1);
 
         pointer(&mut canvas, &mut state, rvec2(95, 90), false);
         assert_eq!(only_text(&state).size, TextSize(60));
@@ -452,8 +457,8 @@ mod tests {
     }
 
     fn only_text(state: &State) -> &Text {
-        assert_eq!(state.things.len(), 1);
-        let Renderable::Text(text) = &state.things.values().next().unwrap().kind else {
+        assert_eq!(state.drawing.things.len(), 1);
+        let Renderable::Text(text) = &state.drawing.things.values().next().unwrap().kind else {
             panic!("expected text");
         };
         text

@@ -67,7 +67,7 @@ impl PressCommand {
             PickBackgroundColor => state.mode = Mode::PickingBackgroundColor,
             UseColorPicker => state.mode = Mode::UsingTool(Tool::ColorPicker),
             UseSelectionPicker => state.mode = Mode::UsingTool(Tool::Selection),
-            RecordLocation => state.locations.push(state.camera.target),
+            RecordLocation => state.drawing.locations.push(state.camera.target),
             Save | SaveAs => {
                 return Some(Effect::Save {
                     choose_path: self == SaveAs,
