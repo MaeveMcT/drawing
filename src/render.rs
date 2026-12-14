@@ -335,6 +335,16 @@ use crate::document::RenderLayer;
 const RENDER_LAYERS: [RenderLayer; 3] =
     [RenderLayer::Image, RenderLayer::Text, RenderLayer::Stroke];
 
+fn debug_kind(kind: &Renderable) -> &'static str {
+    match kind {
+        Renderable::Stroke(stroke) if stroke.straight => "Shape",
+        Renderable::Stroke(_) => "Stroke",
+        Renderable::Text(_) => "Text",
+        Renderable::Image(_) => "Image",
+        Renderable::Card(card) => card.target.kind_label(),
+    }
+}
+
 pub(crate) struct CanvasView<'a> {
     pub position: Vector2,
     pub media: Option<crate::media::MediaView<'a>>,
@@ -454,17 +464,6 @@ impl CanvasRenderer {
 
         // Debug and selection decoration are overlays and should not be covered by content.
         let pixel = state.units_per_pixel();
-        if cursor.show_bounds {
-            // Show the exact culling rectangles, not a second full-document
-            // measurement pass. Move previews already have their own outline.
-            for &key in &self.visible {
-                if !self.moving.contains(&key) {
-                    if let Some(rect) = self.index.get(key) {
-                        drawing_camera.draw_rectangle_lines_ex(rect, pixel, Color::PURPLE);
-                    }
-                }
-            }
-        }
         if let Some(drag_box) = state.mouse_drag_box {
             drawing_camera.draw_rectangle_lines_ex(drag_box.rect(), pixel, Color::TEAL);
         }
@@ -513,6 +512,9 @@ impl CanvasRenderer {
             }
         }
 
+        if cursor.show_bounds {
+            self.draw_debug_bounds(&mut drawing_camera, font, state, move_offset);
+        }
         let (offset, outline) = move_offset.map_or((Vector2::zero(), Color::DARKRED), |offset| {
             (offset, Color::LIME)
         });
@@ -556,6 +558,56 @@ impl CanvasRenderer {
 
         if cursor.show_bounds {
             debug_draw_center_crosshair(&mut drawing_camera, state, screen_width, screen_height);
+        }
+    }
+
+    fn draw_debug_bounds(
+        &self,
+        d: &mut impl RaylibDraw,
+        fonts: &CanvasFonts,
+        state: &State,
+        move_offset: Option<Vector2>,
+    ) {
+        let pixel = state.units_per_pixel();
+        let label = Label::new(fonts, Typeface::Plex, 12, pixel);
+        // Use the cached culling rectangles. Apply the same offset as the
+        // move preview, without remeasuring any objects or changing the index.
+        let stationary = self
+            .visible
+            .iter()
+            .copied()
+            .filter(|key| !self.moving.contains(key))
+            .map(|key| (key, Vector2::zero()));
+        let moving = move_offset.into_iter().flat_map(|offset| {
+            state
+                .selected_things
+                .iter()
+                .copied()
+                .filter(|key| self.moving.contains(key))
+                .map(move |key| (key, offset))
+        });
+        for (key, offset) in stationary.chain(moving) {
+            let (Some(thing), Some(mut rect)) = (state.drawing.thing(key), self.index.get(key))
+            else {
+                continue;
+            };
+            rect.x += offset.x;
+            rect.y += offset.y;
+            d.draw_rectangle_lines_ex(rect, pixel, Color::PURPLE);
+            let kind = debug_kind(&thing.kind);
+            let badge = rrect(
+                rect.x,
+                rect.y - 18. * pixel,
+                label.measure(kind).x + 8. * pixel,
+                18. * pixel,
+            );
+            d.draw_rectangle_rec(badge, Color::DARKPURPLE);
+            label.draw(
+                d,
+                kind,
+                rvec2(badge.x + 4. * pixel, badge.y + 2. * pixel),
+                Color::WHITE,
+            );
         }
     }
 

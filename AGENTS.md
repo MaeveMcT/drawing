@@ -14,6 +14,10 @@ Draw-app is a single Rust desktop binary for freehand diagramming on a Raylib ca
 
 Native builds use CMake, a C toolchain, and bindgen/libclang through `raylib-sys`. Cargo warns that `[source.*]` in `Cargo.toml` is unused: normal builds resolve dependencies from crates.io and its cache, not `vendor/`. The vendored Raylib is 3.7; the lockfile uses 5.5.1. When checking Raylib APIs or automation behavior, read the locked version's source.
 
+## Working on an open board
+
+**Live board:** For drawing diagrams, editing a user's selection, or working with pasted content, follow the [agent guide](docs/live-board-agent-guide.md).
+
 ## Where changes belong
 
 - **Frame loop and input:** `src/app.rs::run` routes screen-space input and converts canvas input to world coordinates. `src/input.rs` resolves shortcuts and supplies their chrome labels. `src/commands.rs` applies shared button and keyboard commands; edits wait for active canvas gestures to finish. Clipboard access lives in `src/clipboard.rs`. Raylib automation does not reliably reproduce `is_mouse_button_pressed`; derive gesture edges from polled held state.

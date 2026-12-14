@@ -467,6 +467,38 @@ mod tests {
     }
 
     #[test]
+    fn documented_request_flow_draws_two_labeled_boxes_and_an_arrow_in_one_batch() {
+        let edits =
+            serde_json::from_str(include_str!("../docs/examples/request-flow.json")).unwrap();
+        let mut state = State::default();
+        let mut board = Board::default();
+        let reply = board.respond(
+            &mut state,
+            Request::Apply { revision: 0, edits },
+            false,
+            &measure,
+        );
+        assert!(matches!(reply, Reply::Applied { revision: 1, created } if created.len() == 6));
+        let mut labels = Vec::new();
+        let mut paths = Vec::new();
+        for (_, thing) in state.drawing.things() {
+            match &thing.kind {
+                Renderable::Text(text) => labels.push(text.content.as_str()),
+                Renderable::Stroke(stroke) if stroke.straight => paths.push(&stroke.points),
+                kind => panic!("unexpected diagram object: {kind:?}"),
+            }
+        }
+        assert_eq!(labels, ["Request", "Response"]);
+        assert_eq!(
+            paths.iter().map(|path| path.len()).collect::<Vec<_>>(),
+            [5, 5, 2, 3]
+        );
+        assert!(paths[..2].iter().all(|path| path.first() == path.last()));
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 0);
+    }
+
+    #[test]
     fn agent_batch_is_one_undoable_edit_and_stale_writes_do_not_overwrite_human_work() {
         let mut state = State::default();
         Canvas::default().paste(

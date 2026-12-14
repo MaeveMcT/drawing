@@ -1,0 +1,8 @@
+[
+  {"op":"add_stroke","points":[[-300,-50],[-80,-50],[-80,50],[-300,50],[-300,-50]],"width":3,"color":[15,98,254,255]},
+  {"op":"add_stroke","points":[[80,-50],[300,-50],[300,50],[80,50],[80,-50]],"width":3,"color":[15,98,254,255]},
+  {"op":"add_text","at":[-275,-14],"text":"Request","size":24},
+  {"op":"add_text","at":[105,-14],"text":"Response","size":24},
+  {"op":"add_stroke","points":[[-64,0],[64,0]],"width":3},
+  {"op":"add_stroke","points":[[48,-10],[64,0],[48,10]],"width":3}
+]

@@ -123,7 +123,7 @@ cargo run --locked
 
 ### Debugging a live canvas
 
-- **M** toggles statistics independently of **Shift+M**, which outlines the visible objects' indexed bounds and draws center axes. Clean mode hides both. Both bindings are editable in **/**.
+- **M** toggles statistics independently of **Shift+M**, which outlines and labels visible object bounds and draws center axes. Clean mode hides both. Both bindings are editable in **/**.
 - **View** shows visible vs. indexed objects. The inventory breaks the drawing down by type. **Textures** counts uploaded image textures. **Scene** shows whether the renderer drew directly, rebuilt its dense-scene texture or reused it.
 - The chart shows up to 90 simulation updates. **Work** and **Peak** are the mean and maximum elapsed milliseconds from frame processing through drawing commands, before the overlay, buffer swap, native event wait and frame cap. Red bars exceed the 16.7 ms budget. This is not GPU execution time. Paused replay redraws don't advance the chart.
 - Camera center and pointer coordinates are in world units, with more precision as you zoom in. **Screen** is the pointer in window pixels, useful for authoring scenarios.
@@ -145,7 +145,7 @@ printf '%s\n' '[{"op":"add_text","at":[-100,20],"text":"Agent note"}]' \
   | cargo run --locked -- board apply --revision 0
 ```
 
-An agent can add text or strokes, edit text, move objects, and delete them. The whole batch is undoable in one step. Stale batches are rejected, and editing waits until the user's gesture or text draft is finished. This works from an existing terminal; Draw-app does not embed a terminal or run commands from board content. See the [live board guide](docs/interactive-cards-and-collaboration.md#editing-a-live-board-with-an-agent) for the edit shapes.
+An agent can add text or strokes, edit text, move objects, and delete them. The whole batch is undoable in one step. Stale batches are rejected, and editing waits until the user's gesture or text draft is finished. This works from an existing terminal; Draw-app does not embed a terminal or run commands from board content. See the [live board guide for agents](docs/live-board-agent-guide.md) for the edit reference, a box-and-arrow diagram, and clipboard workflows.
 
 ### Testing
 
