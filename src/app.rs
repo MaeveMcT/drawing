@@ -337,9 +337,27 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 keys.pressed.clear();
                 keys.held.clear();
             }
+            // File chords finish the draft first; a bare key rebound to a file
+            // action must still type a character rather than open a dialog.
+            let command_modifier = keys.control
+                || rl.is_key_down(KeyboardKey::KEY_LEFT_SUPER)
+                || rl.is_key_down(KeyboardKey::KEY_RIGHT_SUPER);
+            if state.mode == Mode::TypingText
+                && command_modifier
+                && keys.pressed.iter().any(|cmd| {
+                    matches!(
+                        cmd,
+                        PressCommand::Save | PressCommand::SaveAs | PressCommand::Load
+                    )
+                })
+            {
+                canvas.edit_text(&mut state, TextInput::Commit);
+                color_picker_info = None;
+            }
             let typing = state.mode == Mode::TypingText;
             if typing {
-                keys.pressed.retain(|cmd| *cmd == PressCommand::Paste);
+                keys.pressed
+                    .retain(|cmd| command_modifier && *cmd == PressCommand::Paste);
                 keys.held.clear();
             }
             let mut text_key = overlay_keys.text_input(&rl);
@@ -484,7 +502,6 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                             match persistence::load(&path) {
                                 Ok(drawing) => {
                                     state.open(drawing, path);
-                                    state.drawing.mark_saved();
                                     renderer = CanvasRenderer::default();
                                     canvas = Canvas::default();
                                     ui.drawing_changed();

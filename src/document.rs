@@ -154,7 +154,11 @@ impl Thing {
                     // Add a proportional buffer to the measured dimensions. Bounding box is too
                     // small in longer strings otherwise.
                     // This scales with the actual text size, not a fixed amount
-                    let width_buffer = text_dimensions.x * 0.25;
+                    let width_buffer = if text.font == Typeface::Pixel {
+                        text_dimensions.x * 0.25
+                    } else {
+                        0.
+                    };
 
                     return Some(BoundingBox2D {
                         min: position,

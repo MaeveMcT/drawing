@@ -598,7 +598,11 @@ impl WhiteboardUi {
                 layout.add(
                     rrect(396.0, 28.0, 64.0, HIT),
                     Target::Details,
-                    "Tool details and size",
+                    if state.using_text_tool_or_typing() {
+                        "Font and text size"
+                    } else {
+                        "Shapes and brush size"
+                    },
                     Face::Size,
                     self.details,
                 );
@@ -614,7 +618,13 @@ impl WhiteboardUi {
                 layout.add(
                     rrect(b.x + 4., b.y + 124., 104., HIT),
                     Command(PressCommand::CycleShape),
-                    "Shape: next",
+                    match brush.brush_type.next() {
+                        BrushType::Line => "Next: Line",
+                        BrushType::Arrow => "Next: Arrow",
+                        BrushType::Box => "Next: Box",
+                        BrushType::Oval => "Next: Oval",
+                        _ => "Freehand",
+                    },
                     Face::Label,
                     false,
                 );
@@ -1134,7 +1144,7 @@ impl WhiteboardUi {
             drawing.draw_rectangle_lines_ex(swatch, 1.0, MUTED);
             text(drawing, font, &hex, b.x + 30.0, y, 14.0, INK);
             let metadata = if text_tool {
-                "Raylib default"
+                "Text size (px)"
             } else {
                 "Brush size (px)"
             };
@@ -1308,9 +1318,11 @@ impl WhiteboardUi {
                 .find(|c| c.enabled && self.focus == Some(c.target))
         };
         let tooltip = focused.or(hovered);
-        if let Some(control) =
-            tooltip.filter(|c| !c.label.is_empty() && !matches!(c.face, Face::Label))
-        {
+        if let Some(control) = tooltip.filter(|c| {
+            !c.label.is_empty()
+                && (!matches!(c.face, Face::Label)
+                    || matches!(c.target, Target::Action(Command(_))))
+        }) {
             let b = control.bounds;
             let shortcut = control.target.shortcut(&self.keys);
             let label = if shortcut.is_empty() {

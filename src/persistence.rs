@@ -26,6 +26,8 @@ struct DrawingFile<D> {
 
 #[derive(Deserialize, Serialize)]
 struct SavedView {
+    #[serde(default)]
+    font: crate::document::Typeface,
     target: Vector2,
     rotation: f32,
     zoom: f32,
@@ -38,6 +40,7 @@ impl SavedView {
     fn open(self, drawing: Drawing) -> OpenedDrawing {
         OpenedDrawing {
             drawing,
+            font: self.font,
             camera: Camera2D {
                 target: self.target,
                 zoom: self.zoom,
@@ -139,6 +142,7 @@ impl LegacyFile {
         OpenedDrawing {
             drawing,
             camera: self.camera,
+            font: Default::default(),
             foreground_color: self.foreground_color,
             text_size: self.text_size,
             text_color: self.text_color,
@@ -160,6 +164,7 @@ pub fn save(state: &State, path: &Path) -> io::Result<()> {
         version: VERSION,
         drawing: &state.drawing,
         view: SavedView {
+            font: state.font,
             target: state.camera.target,
             rotation: state.camera.rotation,
             zoom: state.camera.zoom,
@@ -279,7 +284,10 @@ mod tests {
         current.play_frame_counter = 37;
         current.replay_text_input.push(65);
 
-        let mut other = State::default();
+        let mut other = State {
+            font: crate::document::Typeface::Plex,
+            ..State::default()
+        };
         other.camera.target = rvec2(10, 20);
         other.drawing.locations.push(rvec2(50, 60));
         let dir = tempfile::tempdir().unwrap();
@@ -288,6 +296,8 @@ mod tests {
         current.open(load(&path).unwrap(), path.clone());
 
         assert_eq!(current.mode, Mode::default());
+        assert_eq!(current.font, crate::document::Typeface::Plex);
+        assert!(!current.drawing.dirty());
         assert!(current.selected_things.is_empty());
         assert_eq!(current.drawing.history_counts(), (0, 0, 0));
         assert_eq!(current.drawing.locations, [rvec2(50, 60)]);

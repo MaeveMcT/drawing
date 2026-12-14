@@ -99,6 +99,7 @@ pub struct State {
 
 pub struct OpenedDrawing {
     pub drawing: Drawing,
+    pub font: crate::document::Typeface,
     pub camera: Camera2D,
     pub foreground_color: ForegroundColor,
     pub text_size: TextSize,
@@ -110,6 +111,8 @@ impl State {
     /// belong to the running session; selection and previews do not survive Open.
     pub(crate) fn open(&mut self, loaded: OpenedDrawing, path: PathBuf) {
         self.drawing = loaded.drawing;
+        self.drawing.mark_saved();
+        self.font = loaded.font;
         self.camera.target = loaded.camera.target;
         self.camera.rotation = loaded.camera.rotation;
         self.camera.zoom = loaded.camera.zoom;

@@ -1,0 +1,8 @@
+key /
+click 1130 242 # Write or edit text
+key Ctrl+D
+key /
+key Ctrl+D
+click 640 360
+type "Rebound"
+key Enter

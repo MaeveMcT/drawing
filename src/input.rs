@@ -174,10 +174,16 @@ fn primary(code: i32) -> Option<KeyboardKey> {
 }
 impl Shortcuts {
     pub fn load() -> Self {
-        let mut keys = Self::default();
-        keys.path = std::env::var_os("HOME")
+        let path = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(|home| PathBuf::from(home).join(".draw-app-keys.json"));
+        Self::from_path(path)
+    }
+    fn from_path(path: Option<PathBuf>) -> Self {
+        let mut keys = Self {
+            path,
+            ..Self::default()
+        };
         if let Some(path) = &keys.path {
             if let Ok(bytes) = std::fs::read(path) {
                 if let Ok(config) = serde_json::from_slice::<Config>(&bytes) {
@@ -337,9 +343,31 @@ mod tests {
         assert_eq!(keys.resolve(|k| k == KEY_V).pressed, [ToggleRecording]);
     }
     #[test]
+    fn custom_hold_key_survives_restart_and_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Some(dir.path().join("keys.json"));
+        let mut keys = Shortcuts::from_path(path.clone());
+        keys.capture = DEFAULTS
+            .iter()
+            .position(|row| row.2 == Hold(PanCameraVertical(-250)));
+        let down = |k| [KEY_LEFT_SHIFT, KEY_LEFT_CONTROL, KEY_J].contains(&k);
+        keys.capture_key(KEY_J, down);
+        let mut keys = Shortcuts::from_path(path.clone());
+        for _ in 0..2 {
+            assert_eq!(keys.resolve(down).held, [PanCameraVertical(-250)]);
+        }
+        keys.reset();
+        assert_eq!(
+            Shortcuts::from_path(path).bindings,
+            Shortcuts::default().bindings
+        );
+    }
+    #[test]
     fn capture_refuses_collisions_and_latches_chords() {
-        let mut keys = Shortcuts::default();
-        keys.capture = Some(0);
+        let mut keys = Shortcuts {
+            capture: Some(0),
+            ..Default::default()
+        };
         keys.capture_key(KEY_T, |_| false);
         assert!(keys.message.is_some());
         let down = |k| [KEY_D, KEY_LEFT_CONTROL].contains(&k);
