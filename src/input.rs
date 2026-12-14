@@ -34,6 +34,7 @@ impl Chord {
             }
         }
         match self.0 {
+            KEY_ZERO => s.push('0'),
             KEY_SLASH => s.push('/'),
             KEY_APOSTROPHE => s.push('\''),
             KEY_LEFT_BRACKET => s.push('['),
@@ -113,8 +114,9 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
         Chord(KEY_D, 0),
         Hold(PanCameraHorizontal(250)),
     ),
-    ("Zoom in (hold)", Chord(KEY_K, 0), Hold(CameraZoom(5))),
-    ("Zoom out (hold)", Chord(KEY_L, 0), Hold(CameraZoom(-5))),
+    ("Fit all content", Chord(KEY_ZERO, 0), Press(FitAll)),
+    ("Zoom in (hold)", Chord(KEY_K, 0), Hold(CameraZoom(15))),
+    ("Zoom out (hold)", Chord(KEY_L, 0), Hold(CameraZoom(-15))),
     (
         "Smaller (hold)",
         Chord(KEY_LEFT_BRACKET, 0),

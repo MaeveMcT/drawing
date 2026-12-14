@@ -29,6 +29,7 @@ use std::{
 
 use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
 use crate::gui::debug_draw_info;
+use crate::navigation::Navigation;
 use crate::render::{measure_canvas_text, measure_drawn_text, CanvasRenderer, CanvasView};
 use crate::state::{Brush, BrushType, Mode, State, Tool};
 
@@ -144,6 +145,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
         }
     }
 
+    let mut navigation = Navigation::from_camera(&state.camera);
     let mut canvas = Canvas::default();
     let mut renderer = CanvasRenderer::default();
     let mut last_mouse_pos = if replay_debugger.is_some() {
@@ -486,8 +488,20 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
                 match command.apply(&mut state, &mut brush) {
                     Some(Effect::ToggleDebugging) => debugging = !debugging,
+                    Some(Effect::FitAll) => {
+                        navigation.fit(
+                            state.drawing.things().filter_map(|(_, thing)| {
+                                crate::spatial::bounds(thing, &|text| {
+                                    measure_drawn_text(&font, text)
+                                })
+                            }),
+                            rvec2(screen_width, screen_height),
+                        );
+                        navigation.project(&mut state.camera);
+                    }
                     Some(Effect::NextArea) => {
-                        next_area(&mut state, screen_width as f32, &measure_text)
+                        next_area(&mut state, screen_width as f32, &measure_text);
+                        navigation.jump(state.camera.target);
                     }
                     Some(Effect::Save { choose_path }) => {
                         save_drawing(&mut state, choose_path);
@@ -502,6 +516,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                             match persistence::load(&path) {
                                 Ok(drawing) => {
                                     state.open(drawing, path);
+                                    navigation = Navigation::from_camera(&state.camera);
                                     renderer = CanvasRenderer::default();
                                     canvas = Canvas::default();
                                     ui.drawing_changed();
@@ -563,7 +578,9 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
             if !opened && state.mode != Mode::TypingText {
                 for command in keys.held {
-                    if command.apply(&mut state, &mut brush, delta_time) && !canvas_left_down {
+                    if command.apply(&mut state, &mut brush, &mut navigation, delta_time)
+                        && !canvas_left_down
+                    {
                         spawn_benchmark_strokes(&mut state, &rl, screen_width, screen_height);
                     }
                 }
@@ -588,7 +605,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                 }
             }
             if middle_gesture.canvas_owned {
-                apply_mouse_drag_to_camera(state.mouse_pos, last_mouse_pos, &mut state.camera);
+                navigation.pan(last_mouse_pos - state.mouse_pos);
             }
 
             let wheel = if opened {
@@ -606,11 +623,10 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             };
             if !keys.control {
                 if mouse_wheel_diff != 0.0 {
-                    let before = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
-                    apply_mouse_wheel_zoom(mouse_wheel_diff, &mut state.camera);
-                    clamp_camera_zoom(&mut state.camera);
-                    state.camera.target +=
-                        before - rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
+                    navigation.zoom(
+                        f64::from(mouse_wheel_diff),
+                        simulated_mouse_pos - state.camera.offset,
+                    );
                 }
             } else {
                 if state.mode == Mode::UsingTool(Tool::Brush) {
@@ -625,7 +641,7 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             match ui_action.filter(|_| !opened) {
                 Some(UiAction::JumpLocation(index)) => {
                     if let Some(location) = state.drawing.locations.get(index) {
-                        state.camera.target = *location;
+                        navigation.jump(*location);
                     }
                 }
                 Some(UiAction::OpenToolColor) => {
@@ -658,8 +674,8 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
                         brush.brush_size += delta;
                     }
                 }
-                Some(UiAction::Zoom(delta)) => apply_mouse_wheel_zoom(delta, &mut state.camera),
-                Some(UiAction::ResetZoom) => state.camera.zoom = 1.0,
+                Some(UiAction::Zoom(delta)) => navigation.zoom(f64::from(delta), Vector2::zero()),
+                Some(UiAction::ResetZoom) => navigation.reset_zoom(),
                 _ => {}
             }
             if state.mode == Mode::PickingBackgroundColor {
@@ -681,11 +697,14 @@ pub fn run(replay_path: Option<PathBuf>, test_options: Option<TestSettings>) {
             }
 
             clamp_brush_size(&mut brush);
-            clamp_camera_zoom(&mut state.camera);
+            navigation.project(&mut state.camera);
 
             last_mouse_pos = state.mouse_pos;
         }
 
+        // Camera input runs after the canvas update. Draw the cursor against
+        // the final view, not the previous frame's world coordinates.
+        let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
         renderer.prepare(&mut state, &canvas, &font, &mut rl, &rl_thread);
 
         {
@@ -998,20 +1017,6 @@ fn next_area(state: &mut State, width: f32, measure: &impl Fn(&Text) -> Vector2)
     }
 }
 
-fn apply_mouse_drag_to_camera(mouse_pos: Vector2, last_mouse_pos: Vector2, camera: &mut Camera2D) {
-    // TODO(reece): Dragging and drawing can be done together at the moment, but it's very jaggy
-    let mouse_diff = mouse_pos - last_mouse_pos;
-    camera.target.x -= mouse_diff.x / camera.zoom;
-    camera.target.y -= mouse_diff.y / camera.zoom;
-}
-
-fn apply_mouse_wheel_zoom(mouse_wheel_diff: f32, camera: &mut Camera2D) {
-    let mouse_wheel_zoom_dampening = 0.065;
-    // TODO: FIXME: This stuff "works" but it's an awful experience. Seems way worse when the window is a
-    // smaller portion of the overall screen size due to scaling
-    camera.zoom += mouse_wheel_diff * mouse_wheel_zoom_dampening;
-}
-
 fn apply_mouse_wheel_brush_size(mouse_wheel_diff: f32, brush: &mut Brush) {
     let mouse_wheel_amplifying = 3.50;
     brush.brush_size += mouse_wheel_diff * mouse_wheel_amplifying;
@@ -1035,10 +1040,6 @@ fn apply_mouse_wheel_text_size(mouse_wheel_diff: f32, current_text_size: &mut Te
     } else {
         current_text_size.0 = current_text_size.0.saturating_sub(new_size_diff)
     }
-}
-
-fn clamp_camera_zoom(camera: &mut Camera2D) {
-    camera.zoom = camera.zoom.clamp(0.1, 10.0);
 }
 
 fn clamp_brush_size(brush: &mut Brush) {

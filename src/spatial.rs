@@ -17,7 +17,7 @@ fn cells(rect: Rectangle, limit: i64) -> Option<impl Iterator<Item = Cell>> {
     Some((x..=right).flat_map(move |col| (y..=bottom).map(move |row| (col, row))))
 }
 
-fn bounds(thing: &Thing, measure: &impl Fn(&Text) -> Vector2) -> Option<Rectangle> {
+pub(crate) fn bounds(thing: &Thing, measure: &impl Fn(&Text) -> Vector2) -> Option<Rectangle> {
     let mut rect = thing.bounding_box(measure)?.rect();
     if let Renderable::Stroke(s) = &thing.kind {
         if s.points.is_empty() {

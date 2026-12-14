@@ -12,6 +12,7 @@ mod drawing;
 mod gui;
 mod icons;
 mod input;
+mod navigation;
 mod persistence;
 mod render;
 mod replay;

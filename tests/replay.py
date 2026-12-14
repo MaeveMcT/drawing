@@ -36,6 +36,9 @@ def compile_replay(path):
                 frame += 1
                 for k in reversed(keys):
                     emit(1, k)
+            elif op == 'wheel':
+                delta, = args
+                emit(8, 0, int(delta))
             elif op == 'type':
                 text, = args
                 for ch in text:

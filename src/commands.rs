@@ -18,6 +18,7 @@ pub(crate) enum PressCommand {
     LoadAndPlayRecordedInputs,
     UseSelectionPicker,
     RecordLocation,
+    FitAll,
     NextArea,
     Paste,
     ToggleClean,
@@ -40,6 +41,7 @@ pub(crate) enum Effect {
     ToggleDebugging,
     Save { choose_path: bool },
     Open,
+    FitAll,
     NextArea,
     ToggleKeymapWindow,
     ToggleRecording,
@@ -85,6 +87,7 @@ impl PressCommand {
             UseColorPicker => state.mode = Mode::UsingTool(Tool::ColorPicker),
             UseSelectionPicker => state.mode = Mode::UsingTool(Tool::Selection),
             RecordLocation => state.drawing.locations.push(state.camera.target),
+            FitAll => return Some(Effect::FitAll),
             NextArea => return Some(Effect::NextArea),
             Save | SaveAs => {
                 return Some(Effect::Save {
@@ -143,11 +146,20 @@ impl CommandQueue {
 
 impl HoldCommand {
     /// Returns true when the desktop adapter needs to generate benchmark strokes.
-    pub(crate) fn apply(self, state: &mut State, brush: &mut Brush, elapsed: f32) -> bool {
+    pub(crate) fn apply(
+        self,
+        state: &mut State,
+        brush: &mut Brush,
+        nav: &mut crate::navigation::Navigation,
+        elapsed: f32,
+    ) -> bool {
+        use raylib::math::Vector2;
         match self {
-            Self::CameraZoom(delta) => state.camera.zoom += delta as f32 / 100.0,
-            Self::PanCameraHorizontal(rate) => state.camera.target.x += rate as f32 * elapsed,
-            Self::PanCameraVertical(rate) => state.camera.target.y += rate as f32 * elapsed,
+            Self::CameraZoom(rate) => {
+                nav.zoom(f64::from(rate) * f64::from(elapsed), Vector2::zero())
+            }
+            Self::PanCameraHorizontal(rate) => nav.pan(Vector2::new(rate as f32 * elapsed, 0.)),
+            Self::PanCameraVertical(rate) => nav.pan(Vector2::new(0., rate as f32 * elapsed)),
             Self::ChangeToolSize(rate) => match state.mode {
                 Mode::UsingTool(Tool::Brush) => brush.brush_size += rate as f32 * elapsed,
                 Mode::UsingTool(Tool::Text) => {

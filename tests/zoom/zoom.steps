@@ -1,0 +1,11 @@
+# The point 256 pixels right of center should stay under the pointer.
+move 896 360
+wheel 60
+key U
+wheel -120
+key U
+wheel 60
+# An empty board should recover its origin with Fit all.
+key 0
+# Four doublings already pass the old upper limit.
+wheel 20

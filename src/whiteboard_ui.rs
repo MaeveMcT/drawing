@@ -657,12 +657,12 @@ impl WhiteboardUi {
         }
 
         if self.dock && self.menu && state.mode != Mode::TypingText {
-            let menu_row = ROW.min((height - PADDING - panel_y - 16.) / 6.).floor();
+            let menu_row = ROW.min((height - PADDING - panel_y - 16.) / 7.).floor();
             let menu = rrect(
                 PADDING,
                 panel_y,
                 if compact { 112.0 } else { 184.0 },
-                menu_row * 6.0 + 16.0,
+                menu_row * 7.0 + 16.0,
             );
             layout.add_surface(SurfaceId::Menu, menu, menu.width, 12.0);
             for (i, (command, label)) in [
@@ -670,6 +670,7 @@ impl WhiteboardUi {
                 (SaveAs, "Save as..."),
                 (Load, "Open..."),
                 (PressCommand::NextArea, "Next area"),
+                (PressCommand::FitAll, "Fit all content"),
                 (PickBackgroundColor, "Background..."),
                 (PressCommand::CycleUiScale, "Interface size"),
             ]
@@ -879,6 +880,7 @@ impl WhiteboardUi {
                 Save | SaveAs
                     | Load
                     | PressCommand::NextArea
+                    | PressCommand::FitAll
                     | PickBackgroundColor
                     | PressCommand::CycleUiScale
             ))
@@ -1236,7 +1238,7 @@ impl WhiteboardUi {
                             brush.brush_type.label().into()
                         }
                         Face::Size => format!("{:.0} px", brush.brush_size),
-                        _ => format!("{:.0}%", state.camera.zoom * 100.0),
+                        _ => crate::navigation::label(state.camera.zoom),
                     };
                     let x = cx - font.measure_text(&label, 15.0, 0.0).x / 2.0;
                     text(drawing, font, &label, x, cy - 8.0, 15.0, color);
