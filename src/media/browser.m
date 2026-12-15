@@ -7,9 +7,17 @@
 @property(nonatomic, strong) WKWebView *web;
 @property(nonatomic, strong) NSURL *readRoot;
 @property(nonatomic, strong) NSURL *entry;
+@property(nonatomic) BOOL measure;
+@property(nonatomic) CGFloat fit;
+@property(nonatomic) NSUInteger generation;
 @end
 
 @implementation DrawBrowser
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    self.generation++;
+    self.fit = 1;
+    self.measure = self.readRoot != nil;
+}
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     NSURL *url = action.request.URL;
@@ -33,6 +41,7 @@ void *draw_browser_create(const char *address, const char *read_root) {
     DrawBrowser *b = [DrawBrowser new];
     b.readRoot = root;
     b.entry = url;
+    b.fit = 1;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     if (root) config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     b.web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 632, 400) configuration:config];
@@ -57,23 +66,37 @@ static void returnFocus(WKWebView *web) {
 }
 
 void draw_browser_position(void *handle, void *parent, bool visible, float x, float y,
-                           float w, float h, float zoom, bool boardClick) {
+                           float w, float h, float zoom, bool boardClick, const char *fitScript) {
     DrawBrowser *b = (__bridge DrawBrowser *)handle;
     NSWindow *window = (__bridge NSWindow *)parent;
     WKWebView *web = b.web;
     if (boardClick || !visible) returnFocus(web);
     if (!visible) {
-        web.hidden = YES;
+        if (!web.hidden) web.hidden = YES;
         return;
     }
     NSView *view = window.contentView;
     NSRect rect = NSMakeRect(x, view.isFlipped ? y : view.bounds.size.height-y-h, w, h);
     if (!NSEqualRects(rect, web.frame)) web.frame = rect;
     if (@available(macOS 11.0, *)) {
-        if (web.pageZoom != zoom) web.pageZoom = zoom;
+        CGFloat scale = MAX(0.25, zoom * (fitScript ? b.fit : 1));
+        if (web.pageZoom != scale) web.pageZoom = scale;
     }
     if (!web.superview) [view addSubview:web];
-    web.hidden = NO;
+    if (web.hidden) web.hidden = NO;
+    if (fitScript && b.measure && !web.loading) {
+        b.measure = NO;
+        NSUInteger generation = b.generation;
+        __weak DrawBrowser *weakBrowser = b;
+        [web evaluateJavaScript:[NSString stringWithUTF8String:fitScript]
+              completionHandler:^(id result, NSError *error) {
+            DrawBrowser *browser = weakBrowser;
+            if (!error && generation == browser.generation && [result isKindOfClass:NSNumber.class]) {
+                CGFloat factor = [result doubleValue];
+                if (factor >= 0.4 && factor <= 1) browser.fit = factor;
+            }
+        }];
+    }
 }
 
 void draw_browser_destroy(void *handle) {

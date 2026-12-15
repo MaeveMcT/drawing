@@ -211,7 +211,14 @@ fn draw_card(
     label.draw(drawing, card.target.kind_label(), padded, FOCUS);
     let mut chars = card.target.title().chars().filter(|ch| !ch.is_control());
     let mut title: String = chars.by_ref().take(80).collect();
-    let max_width = rect.width - 28. * scale;
+    let mut max_width = rect.width - 28. * scale;
+    if let Some(mut button) = card.fullscreen_button().filter(|_| crate::media::HTML_PREVIEW_AVAILABLE) {
+        button.x += offset.x;
+        button.y += offset.y;
+        drawing.draw_rectangle_lines_ex(button, scale, FOCUS);
+        label.draw(drawing, "Fullscreen", rvec2(button.x + 20. * scale, button.y + 12. * scale), FOCUS);
+        max_width -= 128. * scale;
+    }
     if chars.next().is_some() || title_font.measure(&title).x > max_width {
         let ellipsis = "...";
         let available = max_width - title_font.measure(ellipsis).x;

@@ -210,6 +210,8 @@ pub(crate) enum Details {
     Card {
         target_kind: String,
         target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<String>,
     },
 }
 
@@ -337,6 +339,7 @@ impl Board {
         scope: Scope,
         offset: usize,
         measure: &impl Fn(&Text) -> Vector2,
+        media: &crate::media::Media,
     ) -> Result<Reply, String> {
         let region = if let Scope::Near(id) = &scope {
             let key = self.key(state, id)?;
@@ -421,7 +424,7 @@ impl Board {
                     bounds,
                     text: text.map(|text| excerpt(text, if detailed { 8192 } else { 160 })),
                     group: groups.get(&key).map(|&group| self.id(group)),
-                    details: detailed.then(|| object_details(&thing.kind)),
+                    details: detailed.then(|| object_details(&thing.kind, key, media)),
                 }
             })
             .collect();
@@ -487,7 +490,7 @@ impl Board {
             },
             Request::Inspect { .. } => self.inspect(state, measure),
             Request::Query { scope, offset, .. } => self
-                .query(state, scope, offset, measure)
+                .query(state, scope, offset, measure, media)
                 .unwrap_or_else(|err| Reply::error(Some(self.revision), ErrorCode::Invalid, err)),
             Request::Apply { revision, .. } | Request::ReloadHtml { revision, .. }
                 if revision != self.revision => Reply::error(
@@ -640,7 +643,7 @@ fn excerpt(text: &str, limit: usize) -> String {
     }
 }
 
-fn object_details(renderable: &Renderable) -> Details {
+fn object_details(renderable: &Renderable, key: ThingKey, media: &crate::media::Media) -> Details {
     match renderable {
         Renderable::Text(text) => Details::Text {
             at: text.position.map(|p| [p.x, p.y]),
@@ -670,6 +673,8 @@ fn object_details(renderable: &Renderable) -> Details {
             embedded_bytes: image.png_data.len(),
         },
         Renderable::Card(card) => Details::Card {
+            preview: (card.target.html_path().is_some() || matches!(card.target, crate::card::CardTarget::Web(_)))
+                .then(|| media.preview_status(key).into()),
             target_kind: match card.target {
                 crate::card::CardTarget::Web(_) => "url",
                 crate::card::CardTarget::File(_) => "file",
@@ -1007,7 +1012,7 @@ mod tests {
         else { panic!("missing card") };
         assert_eq!(objects[0].bounds, Some(Rectangle::new(12., 34., 320., 240.)));
         assert!(matches!(&objects[0].details, Some(Details::Card {
-            target_kind, target: Some(target)
+            target_kind, target: Some(target), ..
         }) if target_kind == "url" && target == url));
         state.drawing.undo();
         assert_eq!(state.drawing.things().count(), 0);
@@ -1059,8 +1064,8 @@ mod tests {
         else {
             panic!("HTML card not inspectable")
         };
-        assert!(matches!(&objects[0].details, Some(Details::Card { target_kind, target: Some(target) })
-            if target_kind == "file" && Some(target.as_str()) == path.to_str()));
+        assert!(matches!(&objects[0].details, Some(Details::Card { target_kind, target: Some(target), preview: Some(status) })
+            if status == "closed" && target_kind == "file" && Some(target.as_str()) == path.to_str()));
         state.drawing.undo();
         assert_eq!(state.drawing.things().count(), 0);
         state.drawing.redo();

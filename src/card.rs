@@ -15,6 +15,13 @@ impl Card {
     pub const PREVIEW_WIDTH: f32 = 640.;
     pub const PREVIEW_HEIGHT: f32 = 480.;
 
+    pub fn fullscreen_button(&self) -> Option<Rectangle> {
+        self.preview_rect()?;
+        let s = self.rect.width / Self::PREVIEW_WIDTH;
+        Some(Rectangle::new(self.rect.x + self.rect.width - 128. * s,
+            self.rect.y + 12. * s, 116. * s, 40. * s))
+    }
+
     // Old file cards and pasted bookmarks are short. Keep their compact geometry
     // and below-card preview; full-size cards reserve space for notes around them.
     pub fn preview_rect(&self) -> Option<Rectangle> {

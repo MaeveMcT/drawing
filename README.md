@@ -146,6 +146,10 @@ cargo run --locked
 3. Click back on the canvas. Use **T** and **Enter** to leave notes beside the page and draw arrows toward it. Native pages sit above the canvas, so keep annotations outside the page. To review one of several prototypes, select its header with **G**.
 4. Press **Cmd/Ctrl+K** and ask: “Update this prototype using my notes on the right, then refresh it.” Pi can read nearby notes and stroke geometry, edit the linked files and reload the already approved page. Refresh resets page state. Your annotations and card stay in place. Board undo does **not** undo file edits; use version control for those.
 
+Click **Fullscreen** in a preview header to temporarily show just that page on your display. Click **Back to board** in the strip at the top to return. This uses the same browser without reloading or changing the saved card. Other previews hide until you return.
+
+Local HTML is measured on load and reload. The card tries to fit the entire page, shrinking to 40% at normal zoom if necessary. Long pages still scroll rather than getting clipped or becoming unreadable. For best results, ask Pi for a responsive layout that works at **632 × 400 CSS pixels** and expands in fullscreen. External websites retain their own scrolling behavior. With a visible preview the focused editor pumps events at up to 120 Hz. WebKit/WebView2 and the display determine the page's actual animation rate.
+
 The page may hide while the prompt is open or at extreme zoom. Opening a drawing or redoing the card never executes HTML. Reapprove by double-clicking the header. While a page is open, a connected Live Board client can request a reload, including updated scripts. Approval is not a sandbox: trust the folder and the agent. No page DOM or screenshot is sent to Pi by the board.
 
 On macOS, check local JS loading, scaling and refresh without contacting a website:

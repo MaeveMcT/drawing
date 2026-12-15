@@ -8,7 +8,10 @@ use std::{
     io::Read,
     num::NonZeroIsize,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        Arc,
+    },
 };
 use url::Url;
 use wry::{
@@ -35,6 +38,8 @@ pub(super) struct Browser {
     web: WebView,
     frame: Option<Rectangle>,
     zoom: f32,
+    measure: Arc<AtomicBool>,
+    fit: Arc<AtomicU32>,
 }
 
 impl Browser {
@@ -61,6 +66,7 @@ impl Browser {
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_permission_handler(|_| PermissionResponse::Deny)
             .with_download_started_handler(|_, _| false);
+        let measure = Arc::new(AtomicBool::new(false));
         let builder = match source {
             Source::Web(address) => {
                 let url = crate::card::CardTarget::web_url(address).ok_or("Invalid link")?;
@@ -83,7 +89,14 @@ impl Browser {
                             .and_then(|name| name.to_str())
                             .ok_or("Invalid HTML filename")?,
                     );
+                let loaded = measure.clone();
                 builder
+                    .with_on_page_load_handler(move |event, _| {
+                        loaded.store(
+                            matches!(event, wry::PageLoadEvent::Finished),
+                            Ordering::Relaxed,
+                        );
+                    })
                     .with_navigation_handler(move |url| {
                         Url::parse(&url).is_ok_and(|url| {
                             url.scheme() == "https"
@@ -103,6 +116,8 @@ impl Browser {
             web,
             frame: None,
             zoom: 1.,
+            measure,
+            fit: Arc::new(AtomicU32::new(1f32.to_bits())),
         })
     }
 
@@ -117,17 +132,26 @@ impl Browser {
         _rl: &mut RaylibHandle,
         frame: Option<Rectangle>,
         zoom: f32,
+        fit: bool,
     ) -> bool {
+        let measure = fit && frame.is_some() && self.measure.swap(false, Ordering::Relaxed);
+        if measure {
+            self.fit = Arc::new(AtomicU32::new(1f32.to_bits()));
+        }
+        let zoom = if fit {
+            (zoom * f32::from_bits(self.fit.load(Ordering::Relaxed))).max(0.25)
+        } else {
+            zoom
+        };
         if frame.is_some() && self.zoom != zoom {
             if self.web.zoom(zoom as f64).is_err() {
                 return false;
             }
             self.zoom = zoom;
         }
-        if self.frame == frame {
-            return true;
-        }
-        let result = if let Some(rect) = frame {
+        let result = if self.frame == frame {
+            Ok(())
+        } else if let Some(rect) = frame {
             self.web
                 .set_bounds(wry::Rect {
                     position: PhysicalPosition::new(rect.x as i32, rect.y as i32).into(),
@@ -138,6 +162,18 @@ impl Browser {
             self.web.set_visible(false)
         };
         self.frame = frame;
+        if measure {
+            let factor = self.fit.clone();
+            let _ = self
+                .web
+                .evaluate_script_with_callback(include_str!("fit.js"), move |value| {
+                    if let Ok(scale) = value.parse::<f32>() {
+                        if (0.4..=1.).contains(&scale) {
+                            factor.store(scale.to_bits(), Ordering::Relaxed);
+                        }
+                    }
+                });
+        }
         result.is_ok()
     }
 }

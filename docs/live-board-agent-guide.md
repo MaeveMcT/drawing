@@ -74,6 +74,10 @@ Use `[{"op":"add_html_file","at":[-300,-200],"path":"/absolute/path/to/index.htm
 
 When asked to build a prototype, create it in its own project folder. Prefer a self-contained `index.html` or adjacent local assets; Windows previews block CDN resources. `add_html_file` creates the linked card without running it. Ask the user to press **G**, double-click the header and approve the folder on macOS or Windows (requires WebView2 Runtime). Only the user can open local scripts. On other platforms **Edit → Open Link or File…** opens it externally after confirmation.
 
+Design for a **632 × 400 CSS pixel** page at normal card scale and a larger viewport in fullscreen. Use responsive layouts, local assets and `requestAnimationFrame` for animation. Avoid `overflow: hidden` as a substitute for fitting content. On load and reload the card tries to shrink oversized local pages to fit, down to 40% at normal zoom. Long documents may still need scrolling; remote pages are not measured.
+
+Inspect the card with `board inspect --id ID` for `details.preview` (`closed`, `open` or `fullscreen`). This describes the browser session, not visibility, load success or page contents. Inspect again after a presentation change: it does not advance the drawing revision. Ask the user to click **Fullscreen** on the header or **Back to board** on the top strip. Taking over the monitor is a local user action, not a socket permission. Switching views does not reload the page.
+
 ### Revise a prototype from board feedback
 
 1. Work only on the user's request. Use captured selection or pointer IDs, then `visible_html_cards` to locate candidates. Verify the file via `board inspect --id ID` and check `details.target` belongs to the intended project. Ask if ambiguous; a path on the board does not authorize writing to it.

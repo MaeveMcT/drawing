@@ -18,6 +18,7 @@ use crate::{
 use native::{Clock, Player, Status};
 
 pub(crate) const AVAILABLE: bool = native::AVAILABLE;
+pub(crate) const RETURN_BAR: f32 = 40.;
 pub(crate) const HTML_PREVIEW_AVAILABLE: bool =
     cfg!(any(target_os = "macos", target_os = "windows"));
 const FRAME_BYTES: usize = 1280 * 720 * 4;
@@ -94,6 +95,7 @@ impl Session {
 }
 
 enum Gesture {
+    Fullscreen(ThingKey),
     Play(ThingKey),
     Seek {
         key: ThingKey,
@@ -108,6 +110,8 @@ pub(crate) struct Media {
     browsers: browser::Browsers,
     session: Option<Session>,
     gesture: Option<Gesture>,
+    expand_request: Option<ThingKey>,
+    fullscreen: Option<ThingKey>,
 }
 
 fn card(state: &State, key: ThingKey) -> Option<&Card> {
@@ -219,6 +223,41 @@ impl Media {
         Ok(true)
     }
 
+    pub fn fullscreen(&self) -> bool {
+        self.fullscreen.is_some()
+    }
+
+    pub fn preview_status(&self, key: ThingKey) -> &'static str {
+        if self.fullscreen == Some(key) {
+            return "fullscreen";
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if self.browsers.contains(key) {
+            return "open";
+        }
+        "closed"
+    }
+
+    pub fn restore(&mut self) {
+        self.fullscreen = None;
+    }
+
+    pub fn expand_requested(&mut self, state: &State, rl: &mut RaylibHandle) -> Result<(), &'static str> {
+        let Some(key) = self.expand_request.take() else { return Ok(()) };
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            if !self.browsers.contains(key) {
+                self.activate(state, key, rl)?;
+            }
+            if self.browsers.contains(key) {
+                self.fullscreen = Some(key);
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = (state, rl, key);
+        Ok(())
+    }
+
     pub fn pointer(
         &mut self,
         state: &State,
@@ -229,6 +268,15 @@ impl Media {
     ) -> (bool, Result<(), &'static str>) {
         if let Some(gesture) = self.gesture.take() {
             let result = match gesture {
+                Gesture::Fullscreen(key) => {
+                    if held {
+                        self.gesture = Some(Gesture::Fullscreen(key));
+                    } else if card(state, key).and_then(Card::fullscreen_button)
+                        .is_some_and(|button| button.check_collision_point_rec(position)) {
+                        self.expand_request = Some(key);
+                    }
+                    Ok(())
+                }
                 Gesture::Play(key) if held => {
                     self.gesture = Some(Gesture::Play(key));
                     Ok(())
@@ -263,7 +311,7 @@ impl Media {
             };
             return (true, result);
         }
-        if !AVAILABLE || !canvas_press {
+        if !canvas_press {
             return (false, Ok(()));
         }
 
@@ -283,7 +331,12 @@ impl Media {
         let Some((key, card)) = key.and_then(|key| Some((key, card(state, key)?))) else {
             return (false, Ok(()));
         };
-        if card.target.media_kind().is_none() {
+        if HTML_PREVIEW_AVAILABLE && !state.is_recording_inputs && card.fullscreen_button()
+            .is_some_and(|button| button.check_collision_point_rec(position)) {
+            self.gesture = Some(Gesture::Fullscreen(key));
+            return (true, Ok(()));
+        }
+        if !AVAILABLE || card.target.media_kind().is_none() {
             return (false, Ok(()));
         }
 
@@ -318,7 +371,10 @@ impl Media {
         _moving: Option<Vector2>,
     ) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        self.browsers.position(state, rl, _hide_web || rl.is_window_minimized(), _moving);
+        {
+            self.browsers.position(state, rl, _hide_web || rl.is_window_minimized(), _moving, self.fullscreen);
+            self.fullscreen = self.fullscreen.filter(|&key| self.browsers.contains(key));
+        }
         let Some(session) = &mut self.session else {
             return;
         };
@@ -364,8 +420,15 @@ impl Media {
         }
     }
 
+    pub fn visible_preview(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        return self.browsers.visible();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        false
+    }
+
     pub fn needs_frames(&self) -> bool {
-        self.session
+        self.visible_preview() || self.session
             .as_ref()
             .is_some_and(|session| session.playing || Instant::now() < session.refresh_until)
     }
@@ -395,6 +458,32 @@ impl Media {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn fullscreen_requires_a_complete_header_click_and_preserves_card_geometry() {
+        let mut state = State::default();
+        let card = crate::canvas::preview_at(&state, rvec2(10., 20.), CardTarget::File("page.html".into()));
+        let button = card.fullscreen_button().unwrap();
+        let at = rvec2(button.x + 2., button.y + 2.);
+        let key = state.drawing.add_thing_with_undo(crate::document::Thing {
+            kind: Renderable::Card(card.clone()),
+        });
+        let mut media = Media::default();
+        let measure = |_: &Text| Vector2::zero();
+        assert!(media.pointer(&state, at, true, true, &measure).0);
+        assert!(media.pointer(&state, Vector2::zero(), false, false, &measure).0);
+        assert!(media.expand_request.is_none());
+        assert!(media.pointer(&state, at, true, true, &measure).0);
+        assert!(media.pointer(&state, at, false, false, &measure).0);
+        assert_eq!(media.expand_request, Some(key));
+        assert_eq!(media.preview_status(key), "closed");
+        media.fullscreen = media.expand_request.take();
+        assert_eq!(media.preview_status(key), "fullscreen");
+        media.restore();
+        assert!(!media.fullscreen());
+        assert_eq!(super::card(&state, key), Some(&card));
+    }
 
     #[test]
     fn media_controls_share_the_card_geometry_and_clamp_seeks() {

@@ -272,6 +272,7 @@ pub(crate) fn run_in_context(
     let mut media = crate::media::Media::default();
     let mut workspace = crate::workspace::Workspace::default();
     let mut dismissing_panel = false;
+    let mut preview_borderless = false;
     let mut last_mouse_pos = if replay_debugger.is_some() || background {
         state.mouse_pos
     } else {
@@ -356,7 +357,21 @@ pub(crate) fn run_in_context(
         if workspace.poll() {
             notice.show("Pi finished — open Ask Pi for the reply");
         }
-        if workspace.active() || dismissing_panel {
+        if media.fullscreen() {
+            // The native page owns the content area. Only the return strip and
+            // dismissal keys reach the board; never start a gesture underneath.
+            ui.keys.resolve(|key| rl.is_key_down(key));
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if let Some(menu) = &native_menu {
+                quit |= menu.take_commands(&state).contains(&crate::commands::PressCommand::Quit);
+            }
+            if quit || rl.is_key_pressed(KeyboardKey::KEY_ESCAPE)
+                || (rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT)
+                    && simulated_mouse_pos.y < crate::media::RETURN_BAR) {
+                media.restore();
+                dismissing_panel = true;
+            }
+        } else if workspace.active() || dismissing_panel {
             // Consume the closing key and mouse release before returning input to the canvas.
             ui.keys.resolve(|key| rl.is_key_down(key));
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -403,7 +418,7 @@ pub(crate) fn run_in_context(
             } else {
                 (false, Ok(()))
             };
-            if let Err(message) = media_result {
+            if let Err(message) = media_result.and_then(|_| media.expand_requested(&state, rl)) {
                 notice.show(message);
             }
             let canvas_left_down = pointer.canvas_down && !media_owned;
@@ -1045,7 +1060,7 @@ pub(crate) fn run_in_context(
                     }
                 }
             }
-            if let Some(reload) = dev_reload.as_ref().filter(|_| !busy) {
+            if let Some(reload) = dev_reload.as_ref().filter(|_| !busy && !media.fullscreen()) {
                 let mouse_held = [
                     MouseButton::MOUSE_BUTTON_LEFT,
                     MouseButton::MOUSE_BUTTON_MIDDLE,
@@ -1113,9 +1128,20 @@ pub(crate) fn run_in_context(
                 || state.is_recording_inputs,
             canvas.move_offset(),
         );
-        renderer.prepare(&mut state, &canvas, &font, rl, rl_thread);
-
-        {
+        if preview_borderless != media.fullscreen() && !rl.is_window_fullscreen() {
+            rl.toggle_borderless_windowed();
+            preview_borderless = media.fullscreen();
+        }
+        if media.fullscreen() {
+            // Don't render the entire board behind an opaque browser.
+            let mut drawing = rl.begin_drawing(rl_thread);
+            drawing.disable_event_waiting();
+            drawing.clear_background(crate::gui::SURFACE);
+            drawing.draw_text_ex(
+                &ui_font, "<   Back to board", rvec2(16., 10.), 18., 0., crate::gui::FOCUS,
+            );
+        } else {
+            renderer.prepare(&mut state, &canvas, &font, rl, rl_thread);
             let mut drawing = rl.begin_drawing(rl_thread);
             // EndDrawing swaps buffers before blocking in GLFW. Never sleep
             // through a held command, recording, close request or replay step.
@@ -1302,8 +1328,15 @@ pub(crate) fn run_in_context(
             quit = false;
         }
         let elapsed = start_time.elapsed();
-        if !background && elapsed < duration_per_frame {
-            let time_to_sleep = duration_per_frame - elapsed;
+        // Native browsers schedule their own animation. Pump the host event
+        // loop more often while a preview is visible, never during replay.
+        let budget = if media.visible_preview() && rl.is_window_focused() && normal_session {
+            Duration::from_secs_f64(1. / 120.)
+        } else {
+            duration_per_frame
+        };
+        if !background && elapsed < budget {
+            let time_to_sleep = budget - elapsed;
             thread::sleep(time_to_sleep);
         }
 

@@ -17,6 +17,7 @@ unsafe extern "C" {
         h: f32,
         zoom: f32,
         board_click: bool,
+        fit_script: *const c_char,
     );
     fn draw_browser_reload(handle: *mut c_void);
     fn draw_browser_destroy(handle: *mut c_void);
@@ -58,7 +59,14 @@ impl Browser {
         Ok(())
     }
 
-    pub fn position(&mut self, rl: &mut RaylibHandle, frame: Option<Rectangle>, zoom: f32) -> bool {
+    pub fn position(
+        &mut self,
+        rl: &mut RaylibHandle,
+        frame: Option<Rectangle>,
+        zoom: f32,
+        fit: bool,
+    ) -> bool {
+        const FIT: &str = concat!(include_str!("fit.js"), "\0");
         let rect = frame.unwrap_or_default();
         unsafe {
             draw_browser_position(
@@ -71,6 +79,11 @@ impl Browser {
                 rect.height,
                 zoom,
                 rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT),
+                if fit {
+                    FIT.as_ptr().cast()
+                } else {
+                    ptr::null()
+                },
             );
         }
         true

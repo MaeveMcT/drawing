@@ -18,12 +18,21 @@ struct Page {
     key: ThingKey,
     browser: native::Browser,
     approved_file: Option<PathBuf>,
+    visible: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Browsers(Vec<Page>);
 
 impl Browsers {
+    pub fn visible(&self) -> bool {
+        self.0.iter().any(|page| page.visible)
+    }
+
+    pub fn contains(&self, key: ThingKey) -> bool {
+        self.0.iter().any(|page| page.key == key)
+    }
+
     pub fn close(&mut self, key: ThingKey) -> bool {
         let len = self.0.len();
         self.0.retain(|p| p.key != key);
@@ -45,6 +54,7 @@ impl Browsers {
             key,
             browser,
             approved_file,
+            visible: false,
         });
         Ok(())
     }
@@ -67,6 +77,7 @@ impl Browsers {
         rl: &mut RaylibHandle,
         hidden: bool,
         moving: Option<Vector2>,
+        fullscreen: Option<ThingKey>,
     ) {
         let screen = Vector2::new(rl.get_screen_width() as f32, rl.get_screen_height() as f32);
         self.0.retain_mut(|page| {
@@ -79,7 +90,19 @@ impl Browsers {
             let screen_at =
                 |x, y| rl.get_world_to_screen2D(Vector2::new(x, y) + offset, state.camera);
             let width = card.rect.width * state.camera.zoom;
-            let (bounds, scale) = if hidden || state.camera.rotation != 0. {
+            let (bounds, scale) = if hidden || fullscreen.is_some_and(|key| key != page.key) {
+                (None, 1.)
+            } else if fullscreen.is_some() {
+                (
+                    Some(Rectangle::new(
+                        0.,
+                        super::RETURN_BAR,
+                        screen.x,
+                        (screen.y - super::RETURN_BAR).max(1.),
+                    )),
+                    1.,
+                )
+            } else if state.camera.rotation != 0. {
                 (None, 1.)
             } else if let Some(body) = card.preview_rect() {
                 let scale = width / crate::card::Card::PREVIEW_WIDTH;
@@ -95,7 +118,11 @@ impl Browsers {
                 let r = card.rect;
                 (frame(screen_at(r.x, r.y + r.height), width, screen), 1.)
             };
-            page.browser.position(rl, bounds, scale)
+            page.visible = bounds.is_some();
+            let fit = page.approved_file.is_some()
+                && fullscreen.is_none()
+                && card.preview_rect().is_some();
+            page.browser.position(rl, bounds, scale, fit)
         });
     }
 }
