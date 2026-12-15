@@ -72,7 +72,7 @@ pub(crate) fn enabled(command: PressCommand, state: &State) -> bool {
     let selected = &state.selected_things;
     let (undo, redo) = state.drawing.history_depths();
     match command {
-        LiveBoard | AskPi => cfg!(unix),
+        LiveBoard | AskPi => cfg!(any(unix, windows)),
         Undo => undo > 0,
         Redo => redo > 0,
         CutSelection | CopySelection | DuplicateSelection | DeleteSelection => !selected.is_empty(),

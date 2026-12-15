@@ -865,7 +865,7 @@ pub(crate) fn run_in_context(
                         }
                     }
                     Some(Effect::LiveBoard)
-                        if cfg!(unix) && normal_session && !state.is_playing_inputs =>
+                        if cfg!(any(unix, windows)) && normal_session && !state.is_playing_inputs =>
                     {
                         let dev_endpoint = dev_reload.as_ref().map(|reload| reload.board_endpoint());
                         crate::live_board_ui::show(
