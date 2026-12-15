@@ -690,6 +690,9 @@ pub(crate) fn thing_at<'a>(
 
 pub(crate) fn card_at(state: &State, position: Vector2, target: CardTarget) -> Card {
     use crate::card::MediaKind;
+    if target.html_path().is_some() {
+        return preview_at(state, position, target);
+    }
     let pixel = state.units_per_pixel();
     let (width, height) = match target.media_kind() {
         Some(MediaKind::Audio) => (320., 93.),
@@ -698,6 +701,14 @@ pub(crate) fn card_at(state: &State, position: Vector2, target: CardTarget) -> C
     };
     Card {
         rect: rrect(position.x, position.y, width * pixel, height * pixel),
+        target,
+    }
+}
+
+pub(crate) fn preview_at(state: &State, position: Vector2, target: CardTarget) -> Card {
+    let pixel = state.units_per_pixel();
+    Card {
+        rect: rrect(position.x, position.y, Card::PREVIEW_WIDTH * pixel, Card::PREVIEW_HEIGHT * pixel),
         target,
     }
 }

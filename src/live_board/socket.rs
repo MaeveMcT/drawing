@@ -8,17 +8,14 @@ pub(super) struct Exchange {
     pub reply: mpsc::Sender<Reply>,
 }
 
-#[cfg(unix)]
-mod unix {
+#[cfg(any(unix, windows))]
+mod local {
     use super::*;
     use crate::live_board::{ErrorCode, MAX_REPLY, MAX_REQUEST};
+    #[cfg(unix)]
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::{
-        fs::Permissions,
         io::{BufRead, BufReader, Read, Write},
-        os::unix::{
-            fs::PermissionsExt,
-            net::{UnixListener, UnixStream},
-        },
         path::PathBuf,
         sync::{
             atomic::{AtomicBool, Ordering},
@@ -27,6 +24,8 @@ mod unix {
         thread,
         time::Duration,
     };
+    #[cfg(windows)]
+    use uds_windows::{UnixListener, UnixStream};
 
     const IO_TIMEOUT: Duration = Duration::from_secs(2);
     const UI_TIMEOUT: Duration = Duration::from_secs(2);
@@ -42,10 +41,20 @@ mod unix {
         pub fn bind() -> io::Result<Self> {
             // Unix-domain socket paths are short on macOS. Keep the entire
             // socket in a private, randomly named directory under /tmp.
+            #[cfg(unix)]
+            use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+            #[cfg(unix)]
             let directory = tempfile::Builder::new()
                 .prefix("draw-board-")
                 .permissions(Permissions::from_mode(0o700))
                 .tempdir_in("/tmp")?;
+            // Inherit the user's profile ACL, not a system-wide temporary directory.
+            #[cfg(windows)]
+            let directory = {
+                let local = std::env::var_os("LOCALAPPDATA")
+                    .ok_or_else(|| io::Error::other("Live Board requires LOCALAPPDATA"))?;
+                tempfile::Builder::new().prefix("draw-").tempdir_in(local)?
+            };
             Self::listen(directory.path().join("board.sock"), Some(directory))
         }
 
@@ -185,10 +194,10 @@ mod unix {
     }
 }
 
-#[cfg(unix)]
-pub(crate) use unix::{request, Inbox};
+#[cfg(any(unix, windows))]
+pub(crate) use local::{request, Inbox};
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod unsupported {
     use super::*;
 
@@ -222,5 +231,5 @@ mod unsupported {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) use unsupported::{request, Inbox};

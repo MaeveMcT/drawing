@@ -34,37 +34,23 @@ impl HasWindowHandle for Parent {
 pub(super) struct Browser {
     web: WebView,
     frame: Option<Rectangle>,
+    zoom: f32,
 }
 
 impl Browser {
-    pub fn open(
-        Source::Html(file): Source<'_>,
-        rl: &mut RaylibHandle,
-    ) -> Result<Self, &'static str> {
+    pub fn open(source: Source<'_>, rl: &mut RaylibHandle) -> Result<Self, &'static str> {
         let hwnd = NonZeroIsize::new(unsafe { rl.get_window_handle() } as isize)
             .ok_or("The whiteboard window is not available")?;
         let parent = Parent(Win32WindowHandle::new(hwnd));
-        let root = file.parent().ok_or("Invalid HTML folder")?.to_owned();
-        let id = NEXT_ORIGIN.fetch_add(1, Ordering::Relaxed);
-        let scheme = format!("draw-preview-{}-{id}", std::process::id());
-        let host = format!("{scheme}.localhost");
-        let mut url = Url::parse(&format!("{scheme}://localhost/")).expect("valid preview URL");
-        url.path_segments_mut()
-            .expect("preview URL has a path")
-            .pop_if_empty()
-            .push(
-                file.file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or("Invalid HTML filename")?,
-            );
+        let local = matches!(source, Source::Html(_));
         let profile = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join("Draw-app")
-            .join("HtmlPreview");
+            .join(if local { "HtmlPreview" } else { "WebViews" });
         let mut context = WebContext::new(Some(profile));
-        let web = WebViewBuilder::new_with_web_context(&mut context)
-            .with_incognito(true)
+        let builder = WebViewBuilder::new_with_web_context(&mut context)
+            .with_incognito(local)
             // Keep WebView2's default security features enabled.
             .with_additional_browser_args("")
             .with_https_scheme(true)
@@ -74,25 +60,50 @@ impl Browser {
             .with_autoplay(false)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_permission_handler(|_| PermissionResponse::Deny)
-            .with_download_started_handler(|_, _| false)
-            .with_navigation_handler(move |url| {
-                Url::parse(&url).is_ok_and(|url| {
-                    url.scheme() == "https" && url.host_str() == Some(host.as_str()) && url.port().is_none()
-                })
-            })
-            .with_custom_protocol(scheme, move |_, req| serve(&root, req))
-            .with_url(url.as_str())
-            .build_as_child(&parent)
-            .map_err(|error| {
-                log::warn!("Could not start WebView2: {error}");
-                "Could not start the HTML preview. Check that Microsoft Edge WebView2 Runtime is installed."
-            })?;
-        Ok(Self { web, frame: None })
-    }
-
-    pub fn closed(&self) -> bool {
-        // The board card owns this child window; it has no separate close button.
-        false
+            .with_download_started_handler(|_, _| false);
+        let builder = match source {
+            Source::Web(address) => {
+                let url = crate::card::CardTarget::web_url(address).ok_or("Invalid link")?;
+                builder
+                    .with_navigation_handler(|url| crate::card::CardTarget::web_url(&url).is_some())
+                    .with_url(url.as_str())
+            }
+            Source::Html(file) => {
+                let root = file.parent().ok_or("Invalid HTML folder")?.to_owned();
+                let id = NEXT_ORIGIN.fetch_add(1, Ordering::Relaxed);
+                let scheme = format!("draw-preview-{}-{id}", std::process::id());
+                let host = format!("{scheme}.localhost");
+                let mut url =
+                    Url::parse(&format!("{scheme}://localhost/")).expect("valid preview URL");
+                url.path_segments_mut()
+                    .expect("preview URL has a path")
+                    .pop_if_empty()
+                    .push(
+                        file.file_name()
+                            .and_then(|name| name.to_str())
+                            .ok_or("Invalid HTML filename")?,
+                    );
+                builder
+                    .with_navigation_handler(move |url| {
+                        Url::parse(&url).is_ok_and(|url| {
+                            url.scheme() == "https"
+                                && url.host_str() == Some(host.as_str())
+                                && url.port().is_none()
+                        })
+                    })
+                    .with_custom_protocol(scheme, move |_, req| serve(&root, req))
+                    .with_url(url.as_str())
+            }
+        };
+        let web = builder.build_as_child(&parent).map_err(|error| {
+            log::warn!("Could not start WebView2: {error}");
+            "Could not start the preview. Check that Microsoft Edge WebView2 Runtime is installed."
+        })?;
+        Ok(Self {
+            web,
+            frame: None,
+            zoom: 1.,
+        })
     }
 
     pub fn reload(&mut self) -> Result<(), &'static str> {
@@ -101,7 +112,18 @@ impl Browser {
             .map_err(|_| "Could not reload the HTML preview")
     }
 
-    pub fn position(&mut self, _rl: &mut RaylibHandle, frame: Option<Rectangle>) -> bool {
+    pub fn position(
+        &mut self,
+        _rl: &mut RaylibHandle,
+        frame: Option<Rectangle>,
+        zoom: f32,
+    ) -> bool {
+        if frame.is_some() && self.zoom != zoom {
+            if self.web.zoom(zoom as f64).is_err() {
+                return false;
+            }
+            self.zoom = zoom;
+        }
         if self.frame == frame {
             return true;
         }

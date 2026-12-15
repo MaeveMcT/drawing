@@ -132,7 +132,7 @@ impl Media {
         let Some(card) = card(state, key) else {
             return Ok(false);
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let CardTarget::Web(url) = &card.target {
             if !self.browsers.close(key) {
                 self.browsers.open(key, browser::Source::Web(url), _rl)?;
@@ -147,7 +147,7 @@ impl Media {
                 let confirmed = rfd::MessageDialog::new()
                     .set_title("Open HTML preview?")
                     .set_description(format!(
-                        "This runs the page’s scripts and allows it to load files from this folder. Only open HTML you trust.\n\nPage: {}\nFolder: {}",
+                        "This runs scripts and grants access to the folder below. While open, Live Board can reload the page including updated scripts. Only approve trusted projects.\n\nPage: {}\nFolder: {}",
                         path.display(), root.display(),
                     ))
                     .set_buttons(rfd::MessageButtons::OkCancel)
@@ -165,15 +165,14 @@ impl Media {
         let &[key] = state.selected_things.as_slice() else {
             return Err("Select one HTML card to reload");
         };
-        if state
-            .card_target(key)
-            .and_then(CardTarget::html_path)
-            .is_none()
-        {
-            return Err("Select one HTML card to reload");
-        }
+        self.reload_html_card(state, key)
+    }
+
+    pub fn reload_html_card(&mut self, state: &State, key: ThingKey) -> Result<(), &'static str> {
+        let _path = state.card_target(key).and_then(CardTarget::html_path)
+            .ok_or("Select one HTML card to reload")?;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        return self.browsers.reload(key);
+        return self.browsers.reload(key, _path);
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         Err("HTML previews are available on macOS and Windows")
     }
@@ -316,9 +315,10 @@ impl Media {
         rl: &mut RaylibHandle,
         thread: &RaylibThread,
         _hide_web: bool,
+        _moving: Option<Vector2>,
     ) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        self.browsers.position(state, rl, _hide_web || rl.is_window_minimized());
+        self.browsers.position(state, rl, _hide_web || rl.is_window_minimized(), _moving);
         let Some(session) = &mut self.session else {
             return;
         };

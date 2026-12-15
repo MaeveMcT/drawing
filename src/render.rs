@@ -194,6 +194,8 @@ fn draw_card(
     let media = crate::media::AVAILABLE && card.target.media_kind().is_some();
     let scale = if media {
         crate::media::Controls::new(rect).scale
+    } else if card.preview_rect().is_some() {
+        rect.width / crate::card::Card::PREVIEW_WIDTH
     } else {
         rect.height / 64.
     };
@@ -219,6 +221,13 @@ fn draw_card(
         title.push_str(ellipsis);
     }
     title_font.draw(drawing, &title, padded + rvec2(0., 22. * scale), TEXT);
+    if let Some(mut body) = card.preview_rect() {
+        body.x += offset.x;
+        body.y += offset.y;
+        drawing.draw_rectangle_lines_ex(body, scale, BORDER);
+        label.draw(drawing, "Select tool: double-click header to toggle preview",
+            rvec2(body.x + 16. * scale, body.y + 16. * scale), TEXT);
+    }
     if media {
         draw_transport(
             drawing,

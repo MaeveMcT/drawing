@@ -34,6 +34,7 @@ muda = { version = "0.22.2", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 mime_guess = "2.0.5"
+uds_windows = "1.2"
 raw-window-handle = "0.6.2"
 wry = { version = "0.57.3", default-features = false }
 

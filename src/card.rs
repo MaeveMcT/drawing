@@ -11,6 +11,25 @@ pub(crate) struct Card {
     pub target: CardTarget,
 }
 
+impl Card {
+    pub const PREVIEW_WIDTH: f32 = 640.;
+    pub const PREVIEW_HEIGHT: f32 = 480.;
+
+    // Old file cards and pasted bookmarks are short. Keep their compact geometry
+    // and below-card preview; full-size cards reserve space for notes around them.
+    pub fn preview_rect(&self) -> Option<Rectangle> {
+        let r = self.rect;
+        if !(matches!(self.target, CardTarget::Web(_)) || self.target.html_path().is_some())
+            || r.height < r.width * 0.5
+        {
+            return None;
+        }
+        let unit = r.width / Self::PREVIEW_WIDTH;
+        Some(Rectangle::new(r.x + 4. * unit, r.y + 64. * unit,
+            r.width - 8. * unit, r.height - 80. * unit))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) enum CardTarget {
     Web(String),

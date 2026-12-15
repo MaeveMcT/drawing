@@ -115,12 +115,22 @@ enum BoardCommand {
         /// Inspect objects intersecting a named region, with details.
         #[arg(long, conflicts_with = "id")]
         region: Option<String>,
+        /// Inspect an object and nearby notes and marks with details.
+        #[arg(long, conflicts_with_all = ["details", "selection", "region", "id"])]
+        near: Option<String>,
         /// Inspect this object with details; repeat for multiple IDs.
         #[arg(long)]
         id: Vec<String>,
         /// Continue from context.next_offset to read the next page.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+    },
+    /// Refresh an already approved, open HTML preview. Never opens a page.
+    ReloadHtml {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        revision: u64,
     },
     /// Submit an atomic JSON array of edits on stdin.
     Apply {
@@ -318,7 +328,9 @@ fn board_command(socket: Option<PathBuf>, command: BoardCommand) -> io::Result<b
         })?;
     let mut stdout = io::stdout().lock();
     let request = match command {
+        BoardCommand::ReloadHtml { id, revision } => Request::ReloadHtml { id, revision },
         BoardCommand::Inspect {
+            near,
             details,
             selection,
             region,
@@ -328,6 +340,8 @@ fn board_command(socket: Option<PathBuf>, command: BoardCommand) -> io::Result<b
             since: None,
             scope: if let Some(region) = region {
                 Scope::Region(region)
+            } else if let Some(id) = near {
+                Scope::Near(id)
             } else if !id.is_empty() {
                 Scope::Ids(id)
             } else if selection {

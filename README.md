@@ -24,10 +24,10 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 ### Ticket workspaces and Pi
 
 - **Shift+U** or **View → Name this location…** saves a named view. If there’s already a bookmark at this center and zoom, it renames it. Otherwise the nearest visible text label is suggested, e.g. `PROD-1234`. Edit the name and press **Enter**. Jump back with **F3**. These are bookmarks on one shared canvas, not separate documents.
-- On macOS, paste a Jira or PR URL, switch to **G**, then double-click the link card to toggle a live WebKit panel below it. Leave space under the card. Multiple panels can stay open; panning away or zooming far out hides them. Click back on the board to use canvas shortcuts. Pages are loaded only on activation, not when opening a drawing. They are independent of your browser tabs and may need a separate login. Only the original URL and card geometry are saved. Use **Edit → Open Link or File…** for your regular browser.
-- With a configured `pi` on `PATH` (Unix), select objects or point at an area, press **Cmd/Ctrl+K**, and type a request such as “Draw the retry path below this note.” **Enter** enables Live Board if necessary and sends the request to Pi. **Esc** dismisses the input. Keep working while Pi runs; reopen **Ask Pi** to read its reply or follow up. One temporary conversation follows you across locations until you stop sharing, open another drawing or close the window.
-- Ask Pi to “Open `https://jira.example.com/browse/PROD-1234` here as a live view.” Agents can use the [Live Board `add_web_view` edit](docs/live-board-agent-guide.md#create-a-browser-view) to create a URL card and load its panel on macOS. On other platforms this creates a link card only. Undo removes the card and closes its panel; redo restores just the card.
-- Pi receives the pointer, viewport, visible bookmarks, selection IDs and candidate objects under the pointer. It can inspect and edit the **whole board** over the local socket. It doesn't receive browser page contents or screenshots. Pi runs with its configured tools, including shell access, in the project directory (otherwise the launch directory). Board data can go to your configured model provider. Only use this with trusted projects. **View → Live Board… → Stop sharing** disconnects the board and stops the Pi process. Dismissing the prompt does not revoke sharing.
+- On macOS or Windows, paste a Jira or PR URL, switch to **G**, then double-click the compact link card to toggle a live browser below it. Leave space under the card. Multiple panels can stay open; panning away or zooming far out hides them. Click back on the board to use canvas shortcuts. Pages are loaded only on activation, not when opening a drawing. They are independent of your browser tabs and may need a separate login. Only the original URL and card geometry are saved. Use **Edit → Open Link or File…** for your regular browser.
+- With a configured `pi` on `PATH` (`pi.cmd` on Windows), select objects or point at an area, press **Cmd/Ctrl+K**, and type a request such as “Draw the retry path below this note.” **Enter** enables Live Board if necessary and sends the request to Pi. **Esc** dismisses the input. Keep working while Pi runs; reopen **Ask Pi** to read its reply or follow up. One temporary conversation follows you across locations until you stop sharing, open another drawing or close the window.
+- Ask Pi to “Open `https://jira.example.com/browse/PROD-1234` here as a live view.” Agents can use the [Live Board `add_web_view` edit](docs/live-board-agent-guide.md#create-a-browser-view) to create a 640 × 480 inline browser on macOS or Windows. Other platforms show the link without a live browser. Undo removes the card and closes its panel; redo restores just the card.
+- Pi receives the pointer, viewport, visible bookmarks and HTML card IDs, selection IDs and candidate objects under the pointer. It can inspect and edit the **whole board** over the local socket. It doesn't receive browser page contents or screenshots. Pi runs with its configured tools, including shell access, in the project directory (otherwise the launch directory). Board data can go to your configured model provider. Only use this with trusted projects. **View → Live Board… → Stop sharing** disconnects the board and stops the Pi process. Dismissing the prompt does not revoke sharing.
 
 ### Selecting and pasting
 
@@ -37,7 +37,7 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 - **Ctrl/Cmd+V** pastes at the pointer and selects the result immediately. Use **T** and click a label to edit it. While typing, paste inserts text into the draft instead.
 - A standalone `http://` or `https://` URL becomes a link card. Pasting into a text draft keeps the URL as text. Double-click a card in Select/Move mode to activate it. To open it outside Draw-app, select it and use **Edit → Open Link or File…** (Ctrl/Cmd+Shift+O).
 - Paste or drop multiple files at once. Linked file cards keep the original paths, not copies of the files, so moving or deleting the source can break the link. On macOS, local audio and video cards supported by AVFoundation play inline with play/pause and a seek bar. Double-click the card or click **Play**; only one card plays at a time. Other platforms and unsupported media can use **Open Link or File…**. Playback does not embed the media bytes in the drawing.
-- On macOS and Windows, drop an `.html` or `.htm` file to create an **HTML File** card. Press **G**, double-click the card, and confirm to run the page in an interactive preview below it. Keep related CSS, JavaScript, and images in the same folder or a subfolder. Windows uses Microsoft Edge WebView2 Runtime and previews local assets without loading CDN resources. Only preview files you trust.
+- On macOS and Windows, drop an `.html` or `.htm` file to create an **HTML File** card. Press **G**, double-click the header, and confirm to run the page inside the card. Keep CSS, JavaScript, and images in the same dedicated folder or a subfolder. Windows uses Microsoft Edge WebView2 Runtime and previews local assets without CDN resources. Only preview files you trust.
 - After editing the source, select the card and use **Edit → Reload HTML Preview** (Ctrl/Cmd+Shift+R). Double-click the card again to close the preview. Dropping, pasting, reopening a drawing, or redoing an edit never runs the page. The card still links to the original file; **Edit → Open Link or File…** opens it outside the board.
 - **Ctrl/Cmd+C** copies, **Ctrl/Cmd+X** cuts, **Ctrl/Cmd+D** duplicates with a small offset, and **Delete** or **Backspace** removes the selection. Group edits undo in one step. The running app keeps object styles and relative positions. Other apps receive a single image, plain label text, or a description for selections without labels or a standalone image.
 
@@ -139,7 +139,22 @@ cargo run --locked
 - Camera center and pointer coordinates are in world units, with more precision as you zoom in. **Screen** is the pointer in window pixels, useful for authoring scenarios.
 - **Use a disposable drawing for stress tests.** Holding **H** adds 50 undoable strokes per update inside the current viewport. **Shift+H** puts the same load two viewport widths to the right. These are real edits. For a reproducible comparison run `./run-test.sh debug_tools`; it compares normal and debugger traces and snapshots using `tests/debug_tools.steps`.
 
-### Live board (macOS and Linux)
+### Iterate on an interactive prototype with Pi
+
+1. Open a trusted project board. Press **Cmd/Ctrl+K** and ask: “Create a self-contained HTML/JS checkout prototype in this project. Put it on the left of this board and leave room for feedback.”
+2. Press **G**, double-click the new card's header and check the folder before approving scripts. Click inside to interact. Drag the header in Select mode to move it, or use the selection resize handle to scale it. The page follows the board as you pan and zoom.
+3. Click back on the canvas. Use **T** and **Enter** to leave notes beside the page and draw arrows toward it. Native pages sit above the canvas, so keep annotations outside the page. To review one of several prototypes, select its header with **G**.
+4. Press **Cmd/Ctrl+K** and ask: “Update this prototype using my notes on the right, then refresh it.” Pi can read nearby notes and stroke geometry, edit the linked files and reload the already approved page. Refresh resets page state. Your annotations and card stay in place. Board undo does **not** undo file edits; use version control for those.
+
+The page may hide while the prompt is open or at extreme zoom. Opening a drawing or redoing the card never executes HTML. Reapprove by double-clicking the header. While a page is open, a connected Live Board client can request a reload, including updated scripts. Approval is not a sandbox: trust the folder and the agent. No page DOM or screenshot is sent to Pi by the board.
+
+On macOS, check local JS loading, scaling and refresh without contacting a website:
+
+```sh
+clang -fobjc-arc -framework AppKit -framework WebKit examples/inline_html_smoke.m src/media/browser.m -o target/inline-html-smoke && target/inline-html-smoke
+```
+
+### Live board (macOS, Windows with Unix-domain sockets, and Linux)
 
 Open **View → Live Board…** in the native menu bar or the in-app View menu. Confirm **Enable**, then choose **Copy prompt**. Paste it into a coding agent running under your account on the same machine and add your drawing task. Without a task, the prompt asks the agent to confirm the connection without editing.
 
@@ -152,7 +167,7 @@ cargo run --locked -- board inspect
 cargo run --locked -- board watch
 ```
 
-`inspect` shows board context (title, purpose, links, named regions, viewport), selected IDs, and a bounded page of objects. Use `inspect --selection`, `inspect --region NAME`, `inspect --id ID`, or `inspect --details` for geometry and styles. `watch` streams updated overviews as JSON lines. Apply edits from stdin against the revision you inspected (replace `0` if the board has changed):
+`inspect` shows board context (title, purpose, links, named regions, viewport), selected IDs, and a bounded page of objects. Use `inspect --selection`, `inspect --region NAME`, `inspect --near ID`, `inspect --id ID`, or `inspect --details` for geometry and styles. `watch` streams updated overviews as JSON lines. Apply edits from stdin against the revision you inspected (replace `0` if the board has changed):
 
 ```sh
 printf '%s\n' '[{"op":"add_text","at":[-100,20],"text":"Agent note"}]' \

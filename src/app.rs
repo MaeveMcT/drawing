@@ -1037,9 +1037,9 @@ pub(crate) fn run_in_context(
                 || canvas.text().is_some()
                 || state.is_playing_inputs
                 || state.is_recording_inputs;
-            board.poll(&mut state, busy, &measure_text);
+            board.poll(&mut state, busy, &measure_text, &mut media);
             for key in board.take_web_views() {
-                if normal_session && cfg!(target_os = "macos") {
+                if normal_session && crate::media::HTML_PREVIEW_AVAILABLE {
                     if let Err(message) = media.activate(&state, key, rl) {
                         notice.show(message);
                     }
@@ -1111,6 +1111,7 @@ pub(crate) fn run_in_context(
                 || state.mode == Mode::PickingBackgroundColor
                 || state.is_playing_inputs
                 || state.is_recording_inputs,
+            canvas.move_offset(),
         );
         renderer.prepare(&mut state, &canvas, &font, rl, rl_thread);
 

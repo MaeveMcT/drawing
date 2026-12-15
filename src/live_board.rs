@@ -39,6 +39,10 @@ pub(crate) enum Request {
         #[serde(default)]
         offset: usize,
     },
+    ReloadHtml {
+        revision: u64,
+        id: String,
+    },
     Apply {
         revision: u64,
         edits: Vec<Edit>,
@@ -52,6 +56,7 @@ pub(crate) enum Scope {
     Details,
     Selection,
     Region(String),
+    Near(String),
     Ids(Vec<String>),
 }
 
@@ -111,6 +116,10 @@ pub(crate) enum Reply {
     },
     Unchanged {
         revision: u64,
+    },
+    ReloadRequested {
+        revision: u64,
+        id: String,
     },
     Applied {
         revision: u64,
@@ -329,7 +338,15 @@ impl Board {
         offset: usize,
         measure: &impl Fn(&Text) -> Vector2,
     ) -> Result<Reply, String> {
-        let region = if let Scope::Region(name) = &scope {
+        let region = if let Scope::Near(id) = &scope {
+            let key = self.key(state, id)?;
+            let r = state.drawing.thing(key).and_then(|thing| thing.bounding_box(measure))
+                .ok_or("object has no bounds")?.rect();
+            // Keep the neighborhood attached to the object, not to today's camera zoom.
+            let margin = r.width.max(r.height).max(320.) * 0.5;
+            Some(Rectangle::new(r.x - margin, r.y - margin,
+                r.width + margin * 2., r.height + margin * 2.))
+        } else if let Scope::Region(name) = &scope {
             Some(
                 state
                     .drawing
@@ -443,12 +460,19 @@ impl Board {
         })
     }
 
-    fn respond(
+    #[cfg(test)]
+    fn respond(&mut self, state: &mut State, request: Request, busy: bool,
+        measure: &impl Fn(&Text) -> Vector2) -> Reply {
+        self.respond_with_media(state, request, busy, measure, &mut crate::media::Media::default())
+    }
+
+    fn respond_with_media(
         &mut self,
         state: &mut State,
         request: Request,
         busy: bool,
         measure: &impl Fn(&Text) -> Vector2,
+        media: &mut crate::media::Media,
     ) -> Reply {
         self.observe(state);
         if busy {
@@ -465,7 +489,8 @@ impl Board {
             Request::Query { scope, offset, .. } => self
                 .query(state, scope, offset, measure)
                 .unwrap_or_else(|err| Reply::error(Some(self.revision), ErrorCode::Invalid, err)),
-            Request::Apply { revision, .. } if revision != self.revision => Reply::error(
+            Request::Apply { revision, .. } | Request::ReloadHtml { revision, .. }
+                if revision != self.revision => Reply::error(
                 Some(self.revision),
                 ErrorCode::Conflict,
                 format!(
@@ -473,6 +498,14 @@ impl Board {
                     self.revision
                 ),
             ),
+            Request::ReloadHtml { revision, id } => {
+                match self.key(state, &id).and_then(|key| {
+                    media.reload_html_card(state, key).map_err(str::to_owned)
+                }) {
+                    Ok(()) => Reply::ReloadRequested { revision, id },
+                    Err(message) => Reply::error(Some(revision), ErrorCode::Invalid, message),
+                }
+            }
             Request::Apply { edits, .. } => match self.prepare(state, edits) {
                 Ok(edits) => {
                     let created = state.drawing.commit_batch(edits);
@@ -697,7 +730,7 @@ fn add_web_view(state: &State, at: [f32; 2], url: String) -> Result<BoardEdit, S
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("web view URLs must not contain credentials".into());
     }
-    let card = crate::canvas::card_at(state, check_vector(at)?, CardTarget::Web(url));
+    let card = crate::canvas::preview_at(state, check_vector(at)?, CardTarget::Web(url));
     Ok(BoardEdit::Add(Thing { kind: Renderable::Card(card) }))
 }
 
@@ -843,7 +876,12 @@ impl LiveBoard {
             })
             .take(32)
             .collect();
-        serde_json::json!({"viewport":view,"pointer_world":[pointer.x,pointer.y],"bounds_at_pointer":under_pointer,"selection":selected,"visible_locations":nearby})
+        let prototypes: Vec<_> = state.drawing.things().filter_map(|(key, thing)| {
+            let Renderable::Card(card) = &thing.kind else { return None };
+            card.target.html_path()?;
+            intersects(card.rect, view.bounds).then(|| self.board.id(key))
+        }).take(16).collect();
+        serde_json::json!({"viewport":view,"pointer_world":[pointer.x,pointer.y],"bounds_at_pointer":under_pointer,"selection":selected,"visible_locations":nearby,"visible_html_cards":prototypes})
     }
 
     pub fn take_web_views(&mut self) -> Vec<ThingKey> {
@@ -854,14 +892,15 @@ impl LiveBoard {
         self.board.replaced();
     }
 
-    pub fn poll(&mut self, state: &mut State, busy: bool, measure: &impl Fn(&Text) -> Vector2) {
+    pub fn poll(&mut self, state: &mut State, busy: bool, measure: &impl Fn(&Text) -> Vector2,
+        media: &mut crate::media::Media) {
         self.board.observe(state);
         for _ in 0..8 {
             match &self.transport {
                 Transport::Socket(socket) => {
                     let Some(exchange) = socket.next() else { break };
                     if Instant::now() <= exchange.deadline {
-                        let reply = self.board.respond(state, exchange.request, busy, measure);
+                        let reply = self.board.respond_with_media(state, exchange.request, busy, measure, media);
                         let _ = exchange.reply.send(reply);
                     }
                 }
@@ -871,7 +910,7 @@ impl LiveBoard {
                     let request = host.request(NEXT_BOARD_REQUEST, &[]);
                     if request.is_empty() { break; }
                     let reply = match serde_json::from_slice(&request) {
-                        Ok(request) => self.board.respond(state, request, busy, measure),
+                        Ok(request) => self.board.respond_with_media(state, request, busy, measure, media),
                         Err(error) => Reply::error(None, ErrorCode::Invalid, error.to_string()),
                     };
                     if let Ok(bytes) = serde_json::to_vec(&reply) {
@@ -966,7 +1005,7 @@ mod tests {
         };
         let Reply::Board { objects, .. } = board.respond(&mut state, query, false, &measure)
         else { panic!("missing card") };
-        assert_eq!(objects[0].bounds, Some(Rectangle::new(12., 34., 130., 32.)));
+        assert_eq!(objects[0].bounds, Some(Rectangle::new(12., 34., 320., 240.)));
         assert!(matches!(&objects[0].details, Some(Details::Card {
             target_kind, target: Some(target)
         }) if target_kind == "url" && target == url));
@@ -1027,6 +1066,50 @@ mod tests {
         state.drawing.redo();
         assert_eq!(state.drawing.things().count(), 1);
         assert!(board.pending_web_views.is_empty());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn pi_can_find_a_prototype_and_its_notes_but_cannot_start_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.html");
+        std::fs::write(&path, "<input>").unwrap();
+        let mut state = State::default();
+        state.camera.zoom = 2.;
+        state.camera.target = Vector2::zero();
+        state.camera.offset = rvec2(640., 360.);
+        let mut live = LiveBoard::start().unwrap();
+        let request = Request::Apply {
+            revision: 0,
+            edits: serde_json::from_value(serde_json::json!([
+                {"op":"add_html_file", "at":[-200,-120], "path":path},
+                {"op":"add_text", "at":[140,-60], "text":"Increase contrast"},
+                {"op":"add_stroke", "points":[[125,-60],[135,-60]]},
+                {"op":"add_text", "at":[1000,1000], "text":"Elsewhere"}
+            ])).unwrap(),
+        };
+        let Reply::Applied { created, revision } = live.board.respond(&mut state, request, false, &measure)
+        else { panic!("creation failed") };
+        let id = created[0].clone();
+        let context = live.prompt_context(&state, Vector2::zero(), &measure);
+        assert_eq!(context["visible_html_cards"], serde_json::json!([id]));
+        assert_eq!(context["bounds_at_pointer"], serde_json::json!([id]));
+        let query = Request::Query { since: None, scope: Scope::Near(id.clone()), offset: 0 };
+        let Reply::Board { objects, .. } = live.board.respond(&mut state, query, false, &measure)
+        else { panic!("near query failed") };
+        assert_eq!(objects.len(), 3);
+        assert_eq!(objects[0].bounds, Some(Rectangle::new(-200., -120., 320., 240.)));
+        assert_eq!(objects[1].text.as_deref(), Some("Increase contrast"));
+        assert_eq!(objects[2].kind, ObjectKind::Stroke);
+        let reload = |revision| Request::ReloadHtml { id: id.clone(), revision };
+        for (request, code) in [(reload(0), ErrorCode::Conflict), (reload(revision), ErrorCode::Invalid)] {
+            assert!(matches!(live.board.respond(&mut state, request, false, &measure),
+                Reply::Error { code: actual, .. } if actual == code));
+        }
+        assert_eq!(live.board.revision, revision);
+        assert!(live.board.pending_web_views.is_empty());
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 0);
     }
 
     #[test]
@@ -1413,13 +1496,16 @@ mod tests {
         assert_eq!(state.drawing.things().count(), 1);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn local_socket_round_trip_reads_applies_and_watches_without_a_window() {
-        use std::{os::unix::fs::PermissionsExt, thread, time::Duration};
+        use std::{thread, time::Duration};
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
 
         let mut live = LiveBoard::start().unwrap();
         let endpoint = live.endpoint().to_owned();
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(endpoint.parent().unwrap())
                 .unwrap()
@@ -1459,7 +1545,7 @@ mod tests {
             });
             let deadline = Instant::now() + Duration::from_secs(4);
             while !client.is_finished() && Instant::now() < deadline {
-                live.poll(&mut state, false, &measure);
+                live.poll(&mut state, false, &measure, &mut crate::media::Media::default());
                 thread::sleep(Duration::from_millis(5));
             }
             client.join().unwrap();

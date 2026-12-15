@@ -15,8 +15,9 @@ unsafe extern "C" {
         y: f32,
         w: f32,
         h: f32,
-    ) -> bool;
-    fn draw_browser_closed(handle: *mut c_void) -> bool;
+        zoom: f32,
+        board_click: bool,
+    );
     fn draw_browser_reload(handle: *mut c_void);
     fn draw_browser_destroy(handle: *mut c_void);
 }
@@ -52,16 +53,12 @@ impl Browser {
         Ok(Self(handle))
     }
 
-    pub fn closed(&self) -> bool {
-        unsafe { draw_browser_closed(self.0) }
-    }
-
     pub fn reload(&mut self) -> Result<(), &'static str> {
         unsafe { draw_browser_reload(self.0) }
         Ok(())
     }
 
-    pub fn position(&mut self, rl: &mut RaylibHandle, frame: Option<Rectangle>) -> bool {
+    pub fn position(&mut self, rl: &mut RaylibHandle, frame: Option<Rectangle>, zoom: f32) -> bool {
         let rect = frame.unwrap_or_default();
         unsafe {
             draw_browser_position(
@@ -72,8 +69,11 @@ impl Browser {
                 rect.y,
                 rect.width,
                 rect.height,
-            )
+                zoom,
+                rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT),
+            );
         }
+        true
     }
 }
 
