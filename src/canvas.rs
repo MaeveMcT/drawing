@@ -573,9 +573,11 @@ impl Canvas {
                     }
                 }
                 state.mode = if let Some((size, color, font)) = draft.previous_style {
-                    state.font = font;
-                    state.text_size = size;
-                    state.text_color = color;
+                    if matches!(input, Cancel) {
+                        state.font = font;
+                        state.text_size = size;
+                        state.text_color = color;
+                    }
                     Mode::UsingTool(Tool::Text)
                 } else {
                     Mode::default()
@@ -1043,6 +1045,83 @@ mod tests {
         canvas.edit_text(&mut state, TextInput::Cancel);
         assert_eq!(content(&state, back), "back");
         assert_eq!(state.drawing.history_counts(), (3, 0, 0));
+    }
+
+    #[test]
+    fn committing_an_edit_reuses_the_label_style_but_cancel_restores_it() {
+        use crate::document::Typeface;
+
+        let mut state = State {
+            mode: Mode::UsingTool(Tool::Text),
+            ..State::default()
+        };
+        let mut canvas = Canvas::default();
+        let at = rvec2(20, 30);
+        state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Text(Text {
+                font: Typeface::Plex,
+                size: TextSize(28),
+                color: TextColor(Color::BLUE),
+                ..text_at(&state, at, "Label".into())
+            }),
+        });
+        let original_style = (state.font, state.text_size, state.text_color);
+        pointer(&mut canvas, &mut state, at + rvec2(5, 5), true);
+        pointer(&mut canvas, &mut state, at + rvec2(5, 5), false);
+        state.text_color = TextColor(Color::RED);
+        canvas.edit_text(&mut state, TextInput::Cancel);
+        assert_eq!(
+            (state.font, state.text_size, state.text_color),
+            original_style
+        );
+        assert_eq!(only_text(&state).color, TextColor(Color::BLUE));
+
+        pointer(&mut canvas, &mut state, at + rvec2(5, 5), true);
+        pointer(&mut canvas, &mut state, at + rvec2(5, 5), false);
+        state.text_size = TextSize(34);
+        canvas.edit_text(&mut state, TextInput::Commit);
+        pointer(&mut canvas, &mut state, rvec2(200, 200), true);
+        let draft = &canvas.text().unwrap().text;
+        assert_eq!(draft.font, Typeface::Plex);
+        assert_eq!(draft.size, TextSize(34));
+        assert_eq!(draft.color, TextColor(Color::BLUE));
+    }
+
+    #[test]
+    fn selecting_a_label_transfers_its_style_to_new_text() {
+        use crate::{commands::PressCommand, document::Typeface};
+
+        let mut state = State {
+            mode: Mode::UsingTool(Tool::Selection),
+            ..State::default()
+        };
+        let mut canvas = Canvas::default();
+        let at = rvec2(20, 30);
+        let key = state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Text(Text {
+                font: Typeface::Plex,
+                size: TextSize(32),
+                color: TextColor(Color::RED),
+                scale: 2.,
+                ..text_at(&state, at, "Label".into())
+            }),
+        });
+        pointer(&mut canvas, &mut state, at + rvec2(5, 5), true);
+        pointer(&mut canvas, &mut state, at + rvec2(5, 5), false);
+        assert_eq!(state.selected_things, [key]);
+        PressCommand::UseTextTool.apply(
+            &mut state,
+            &mut Brush {
+                brush_type: BrushType::Drawing,
+                brush_size: 10.,
+            },
+        );
+        pointer(&mut canvas, &mut state, rvec2(200, 200), true);
+        let draft = &canvas.text().unwrap().text;
+        assert_eq!(draft.font, Typeface::Plex);
+        assert_eq!(draft.size, TextSize(32));
+        assert_eq!(draft.color, TextColor(Color::RED));
+        assert_eq!(draft.scale, 1.);
     }
 
     #[test]

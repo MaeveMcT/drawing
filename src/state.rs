@@ -111,6 +111,13 @@ pub struct OpenedDrawing {
 impl State {
     pub(crate) fn select(&mut self, keys: Vec<ThingKey>) {
         let keys = self.drawing.expand_selection(keys);
+        if let [key] = keys.as_slice() {
+            if let Some(Renderable::Text(text)) = self.drawing.thing(*key).map(|thing| &thing.kind) {
+                self.font = text.font;
+                self.text_size = text.size;
+                self.text_color = text.color;
+            }
+        }
         self.mode = Mode::UsingTool(if keys.is_empty() {
             Tool::Selection
         } else {
