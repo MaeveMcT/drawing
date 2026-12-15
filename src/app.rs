@@ -1,3 +1,4 @@
+use crate::autosave::{Autosave, Launch, Status as SaveStatus};
 use crate::canvas::{Canvas, CanvasPointer, TextInput};
 use crate::clipboard::{BoardClipboard, ClipboardItems};
 use crate::commands::{CommandQueue, Effect, PressCommand};
@@ -68,16 +69,32 @@ impl DebugTools {
     }
 }
 
+#[derive(Default)]
+pub(crate) enum Startup {
+    #[default]
+    Standard,
+    Board(Launch),
+    Reload(crate::dev_reload::DevReload),
+}
+
 pub fn run(
     window: &mut crate::desktop::DesktopWindow,
     replay_path: Option<PathBuf>,
     test_options: Option<TestSettings>,
     clipboard: BoardClipboard,
     live_board: Option<&mut crate::live_board::LiveBoard>,
-    dev_reload: Option<crate::dev_reload::DevReload>,
+    startup: Startup,
 ) -> bool {
     let (rl, thread) = window.context();
-    run_in_context(rl, thread, replay_path, test_options, clipboard, live_board, dev_reload)
+    run_in_context(
+        rl,
+        thread,
+        replay_path,
+        test_options,
+        clipboard,
+        live_board,
+        startup,
+    )
 }
 
 pub(crate) fn run_in_context(
@@ -87,8 +104,13 @@ pub(crate) fn run_in_context(
     test_options: Option<TestSettings>,
     mut clipboard: BoardClipboard,
     mut live_board: Option<&mut crate::live_board::LiveBoard>,
-    mut dev_reload: Option<crate::dev_reload::DevReload>,
+    startup: Startup,
 ) -> bool {
+    let (mut dev_reload, launch) = match startup {
+        Startup::Standard => (None, None),
+        Startup::Board(launch) => (None, Some(launch)),
+        Startup::Reload(reload) => (Some(reload), None),
+    };
     let background = test_options
         .as_ref()
         .is_some_and(|options| options.background);
@@ -197,6 +219,14 @@ pub(crate) fn run_in_context(
     };
 
     state.drawing.mark_saved();
+    let project = launch.and_then(|launch| {
+        launch.install(&mut state).unwrap_or_else(|error| {
+            eprintln!("Could not open board: {error}");
+            std::process::exit(1);
+        })
+    });
+    let mut autosave =
+        (custom_keys && dev_reload.is_none()).then(|| Autosave::new(project, &state));
     if let Some(reload) = &mut dev_reload {
         reload.restore(&mut state, &mut brush);
     }
@@ -276,21 +306,6 @@ pub(crate) fn run_in_context(
             trace = None;
         }
         quit |= rl.window_should_close();
-        let dirty = state.drawing.dirty() || canvas.text().is_some();
-        if title
-            .as_ref()
-            .is_none_or(|(path, modified)| path != &state.output_path || *modified != dirty)
-        {
-            rl.set_window_title(
-                rl_thread,
-                &format!(
-                    "{}{} — Draw",
-                    if dirty { "* " } else { "" },
-                    document_name(&state)
-                ),
-            );
-            title = Some((state.output_path.clone(), dirty));
-        }
         let delta_time = if state.is_playing_inputs {
             seconds_per_frame
         } else {
@@ -704,10 +719,20 @@ pub(crate) fn run_in_context(
                         navigation.jump(state.camera.target);
                     }
                     Some(Effect::Save { choose_path }) => {
-                        save_drawing(&mut state, choose_path);
+                        if let Some(save) = &mut autosave {
+                            save.flush_project(&mut state);
+                        }
+                        if save_drawing(&mut state, choose_path) {
+                            if let Some(save) = &mut autosave {
+                                save.manual_saved(&mut state);
+                            }
+                        }
                     }
                     Some(Effect::Quit) => quit = true,
                     Some(Effect::Open) => {
+                        if let Some(save) = &mut autosave {
+                            save.flush_project(&mut state);
+                        }
                         if !confirm_leave(&mut state, "opening another drawing") {
                             continue;
                         }
@@ -716,6 +741,9 @@ pub(crate) fn run_in_context(
                         {
                             match persistence::load(&path) {
                                 Ok(drawing) => {
+                                    if let Some(save) = &mut autosave {
+                                        save.detach(&mut state);
+                                    }
                                     state.open(drawing, path);
                                     if let Some(board) = &mut live_board {
                                         board.replaced_drawing();
@@ -960,6 +988,34 @@ pub(crate) fn run_in_context(
             menu.update(&state);
         }
 
+        if let Some(save) = &mut autosave {
+            let committed = !canvas.pointer_down() && !state.is_playing_inputs;
+            save.tick(&mut state, committed);
+        }
+        let dirty = state.drawing.dirty() || canvas.text().is_some();
+        let save_status = autosave
+            .as_ref()
+            .map_or(SaveStatus::Manual, |save| save.status(&state));
+        if title.as_ref().is_none_or(|(path, modified, status)| {
+            path != &state.output_path || *modified != dirty || *status != save_status
+        }) {
+            let suffix = match save_status {
+                SaveStatus::Manual => "",
+                SaveStatus::Saving => " · Saving…",
+                SaveStatus::Saved => " · Saved",
+                SaveStatus::Failed => " · Autosave failed",
+            };
+            rl.set_window_title(
+                rl_thread,
+                &format!(
+                    "{}{}{suffix} — Draw",
+                    if dirty { "* " } else { "" },
+                    document_name(&state)
+                ),
+            );
+            title = Some((state.output_path.clone(), dirty, save_status));
+        }
+
         // Camera input runs after the canvas update. Draw the cursor against
         // the final view, not the previous frame's world coordinates.
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
@@ -977,6 +1033,9 @@ pub(crate) fn run_in_context(
                 && !notice.active()
                 && !media.needs_frames()
                 && live_board.is_none()
+                && !autosave
+                    .as_ref()
+                    .is_some_and(|save| save.needs_frames(&state))
                 && last_activity.elapsed() > Duration::from_millis(250)
             {
                 drawing.enable_event_waiting();
@@ -1137,7 +1196,13 @@ pub(crate) fn run_in_context(
             if canvas.text().is_some() {
                 canvas.edit_text(&mut state, TextInput::Commit);
             }
+            if let Some(save) = &mut autosave {
+                save.flush_project(&mut state);
+            }
             if confirm_leave(&mut state, "quitting") {
+                if let Some(save) = &mut autosave {
+                    save.detach(&mut state);
+                }
                 return false;
             }
             quit = false;

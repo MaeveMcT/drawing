@@ -633,7 +633,7 @@ impl Canvas {
                         width as f32 * state.units_per_pixel(),
                         height as f32 * state.units_per_pixel(),
                     ),
-                    png_data,
+                    png_data: png_data.into(),
                 }),
             };
             let pixel = state.units_per_pixel();
@@ -1083,7 +1083,7 @@ mod tests {
             Paste::Image {
                 width: 100,
                 height: 100,
-                png_data: vec![],
+                png_data: Default::default(),
             },
         );
         let image = state.selected_things[0];

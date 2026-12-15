@@ -81,6 +81,7 @@ impl Default for ForegroundColor {
 pub struct State {
     pub drawing: Drawing,
     pub output_path: Option<PathBuf>,
+    pub(crate) project_root: Option<PathBuf>,
     pub camera: Camera2D,
     pub foreground_color: ForegroundColor,
     pub mode: Mode,

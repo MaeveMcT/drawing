@@ -8,11 +8,12 @@ use raylib::{
 use serde::{Deserialize, Serialize};
 use slotmap::SlotMap;
 
+use crate::board_metadata::BoardMetadata;
 use crate::document::{
     Action, Renderable, ResizeChange, ResizeGeometry, Text, TextSize, Thing, ThingKey,
 };
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct BackgroundColor(pub Color);
 
 impl Default for BackgroundColor {
@@ -23,7 +24,7 @@ impl Default for BackgroundColor {
 
 /// An erased or undone object keeps its slot and stacking position. History
 /// and selection can refer to the same key for the life of the drawing.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Object {
     thing: Thing,
     visible: bool,
@@ -31,7 +32,7 @@ struct Object {
 
 pub(crate) type SaveCheckpoint = Option<(usize, Color, usize)>;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Drawing {
     #[serde(skip)]
     pub(crate) checkpoint: SaveCheckpoint,
@@ -47,12 +48,15 @@ pub struct Drawing {
     redo_actions: Vec<Action>,
     pub background_color: BackgroundColor,
     pub locations: Vec<crate::document::Location>,
+    #[serde(default, skip_serializing_if = "BoardMetadata::is_empty")]
+    pub(crate) metadata: BoardMetadata,
 }
 
 /// Edits already checked against the drawing by the command adapter.
 pub(crate) enum BoardEdit {
     Add(Thing),
     SetText(ThingKey, String),
+    SetMetadata(Box<BoardMetadata>),
     Move(Vec<ThingKey>, Vector2),
     Delete(Vec<ThingKey>),
 }
@@ -431,6 +435,11 @@ impl Drawing {
                         after,
                     }
                 }
+                BoardEdit::SetMetadata(after) if *after != self.metadata => Action::BoardMetadata {
+                    before: Box::new(self.metadata.clone()),
+                    after,
+                },
+                BoardEdit::SetMetadata(_) => continue,
                 BoardEdit::Move(keys, delta) if delta != Vector2::zero() => {
                     Action::MoveThings(keys, delta)
                 }
@@ -524,6 +533,10 @@ impl Drawing {
                 } else {
                     false
                 }
+            }
+            Action::BoardMetadata { before, after } => {
+                self.metadata = (**if forward { after } else { before }).clone();
+                true
             }
             Action::ResizeThings(changes) => {
                 for change in changes {
@@ -673,7 +686,7 @@ mod tests {
         let image = drawing.add_thing_with_undo(Thing {
             kind: Renderable::Image(CanvasImage {
                 rect: rrect(30, 40, 100, 50),
-                png_data: vec![],
+                png_data: Default::default(),
             }),
         });
         let ink = drawing.add_thing_with_undo(Thing {

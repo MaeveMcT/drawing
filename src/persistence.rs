@@ -15,8 +15,8 @@ use crate::{
     state::{ForegroundColor, OpenedDrawing, State},
 };
 
-// Version 2 added cards; version 3 adds atomic edit batches to history.
-const VERSION: u32 = 3;
+// Version 2 added cards, 3 added edit batches, and 4 adds undoable board metadata.
+const VERSION: u32 = 4;
 
 #[derive(Deserialize, Serialize)]
 struct DrawingFile<D> {
@@ -125,6 +125,7 @@ impl LegacyFile {
             }
             // These actions were introduced after the legacy format.
             Action::EditText { .. }
+            | Action::BoardMetadata { .. }
             | Action::Batch(_)
             | Action::AddGroup(_)
             | Action::RemoveGroup(_)
@@ -181,7 +182,28 @@ fn capture(state: &State) -> DrawingFile<&Drawing> {
 }
 
 pub fn save(state: &State, path: &Path) -> io::Result<()> {
-    atomic_write(path, |out| Ok(serde_json::to_writer(out, &capture(state))?))
+    write_drawing(path, &capture(state))
+}
+
+fn write_drawing(path: &Path, file: &DrawingFile<impl Serialize>) -> io::Result<()> {
+    atomic_write(path, |out| Ok(serde_json::to_writer(out, file)?))
+}
+
+pub(crate) struct SaveSnapshot(DrawingFile<Drawing>);
+
+impl SaveSnapshot {
+    pub(crate) fn capture(state: &State) -> Self {
+        let file = capture(state);
+        Self(DrawingFile {
+            version: file.version,
+            drawing: file.drawing.clone(),
+            view: file.view,
+        })
+    }
+
+    pub(crate) fn write(self, path: &Path) -> io::Result<()> {
+        write_drawing(path, &self.0)
+    }
 }
 
 #[derive(Serialize, Deserialize)]

@@ -86,7 +86,7 @@ impl Renderable {
 pub(crate) struct CanvasImage {
     pub rect: Rectangle,
     #[serde(with = "base64_bytes")]
-    pub png_data: Vec<u8>,
+    pub png_data: std::sync::Arc<[u8]>,
 }
 
 mod base64_bytes {
@@ -100,12 +100,15 @@ mod base64_bytes {
         serializer.serialize_str(&BASE64.encode(bytes))
     }
 
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<std::sync::Arc<[u8]>, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let encoded = String::deserialize(deserializer)?;
-        BASE64.decode(encoded).map_err(D::Error::custom)
+        BASE64
+            .decode(encoded)
+            .map(Into::into)
+            .map_err(D::Error::custom)
     }
 }
 
@@ -279,7 +282,7 @@ pub(crate) struct ResizeChange {
     pub after: ResizeGeometry,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) enum Action {
     Batch(Vec<Action>),
     AddThing(ThingKey),
@@ -296,6 +299,10 @@ pub(crate) enum Action {
         key: ThingKey,
         before: Text,
         after: Text,
+    },
+    BoardMetadata {
+        before: Box<crate::board_metadata::BoardMetadata>,
+        after: Box<crate::board_metadata::BoardMetadata>,
     },
 }
 

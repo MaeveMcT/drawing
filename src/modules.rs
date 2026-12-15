@@ -1,4 +1,6 @@
 mod app;
+mod autosave;
+mod board_metadata;
 mod canvas;
 mod card;
 mod clipboard;

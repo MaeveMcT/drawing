@@ -68,7 +68,7 @@ mod entry {
             None,
             Default::default(),
             Some(&mut board),
-            Some(reload),
+            app::Startup::Reload(reload),
         ) {
             abi::RELOAD
         } else {

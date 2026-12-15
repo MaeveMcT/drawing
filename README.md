@@ -140,7 +140,7 @@ cargo run --locked -- board inspect
 cargo run --locked -- board watch
 ```
 
-`inspect` shows the revision, selected IDs, and visible objects. `watch` streams changes as JSON lines. Apply edits from stdin against the revision you inspected (replace `0` if the board has changed):
+`inspect` shows board context (title, purpose, links, named regions, viewport), selected IDs, and a bounded page of objects. Use `inspect --selection`, `inspect --region NAME`, `inspect --id ID`, or `inspect --details` for geometry and styles. `watch` streams updated overviews as JSON lines. Apply edits from stdin against the revision you inspected (replace `0` if the board has changed):
 
 ```sh
 printf '%s\n' '[{"op":"add_text","at":[-100,20],"text":"Agent note"}]' \
@@ -148,6 +148,28 @@ printf '%s\n' '[{"op":"add_text","at":[-100,20],"text":"Agent note"}]' \
 ```
 
 An agent can add text or strokes, edit text, move objects, and delete them. The whole batch is undoable in one step. Stale batches are rejected, and editing waits until the user's gesture or text draft is finished. This works from an existing terminal; Draw-app does not embed a terminal or run commands from board content. See the [live board guide for agents](docs/live-board-agent-guide.md) for the edit reference, a box-and-arrow diagram, and clipboard workflows.
+
+### Project boards and recovery
+
+For a board that belongs to another project, point Draw-app at that project's directory:
+
+```sh
+cargo run --locked -- run --project /path/to/project --live-board
+cargo run --locked -- run --project /path/to/project --board PROJ-123 --live-board
+```
+
+The first command opens or creates `/path/to/project/.draw-app/boards/default.draw`; the second uses `PROJ-123.draw`. `--live-board` is optional and is required only to let an agent connect. Project boards are local by default: Draw-app creates a `.draw-app/.gitignore` if one doesn't exist. If you want to share a board in Git, explicitly add its `.draw` file. Only one Draw-app window can open a given board at a time in project mode. **Open** or **Save As** to a different file leaves project mode in that window.
+
+Project boards save automatically after committed edits and undo/redo, including agent batches. The title shows **Saving…**, **Saved**, or **Autosave failed**. Wait for **Saved** before forcibly terminating the process. Geometry previews and text drafts aren't saved. Draw-app writes an atomic replacement off the canvas thread and waits for the latest project save on a normal close.
+
+Ordinary drawings keep a separate recovery snapshot after committed changes; this never overwrites a manually saved file. To recover after a crash:
+
+```sh
+cargo run --locked -- recovery
+cargo run --locked -- run --recover /path/printed/by/recovery/recovery.draw
+```
+
+Recovery opens a copy as an unsaved, untitled drawing. Save it wherever you want and remove the old snapshot when you no longer need it. Recovery files are stored in the user's application state directory, not the system temp directory; `DRAW_APP_RECOVERY_DIR` overrides that location.
 
 ### In-place development reload (macOS)
 

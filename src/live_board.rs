@@ -3,7 +3,7 @@
 mod socket;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     path::Path,
     time::Instant,
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use slotmap::{Key, KeyData};
 
 use crate::{
+    board_metadata::BoardMetadata,
     document::{Point, Renderable, Stroke, Text, TextColor, TextSize, Thing, ThingKey},
     drawing::BoardEdit,
     state::State,
@@ -29,8 +30,29 @@ const MAX_EDITS: usize = 128;
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
-    Inspect { since: Option<u64> },
-    Apply { revision: u64, edits: Vec<Edit> },
+    Inspect {
+        since: Option<u64>,
+    },
+    Query {
+        since: Option<u64>,
+        scope: Scope,
+        #[serde(default)]
+        offset: usize,
+    },
+    Apply {
+        revision: u64,
+        edits: Vec<Edit>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "scope", content = "value", rename_all = "snake_case")]
+pub(crate) enum Scope {
+    Overview,
+    Details,
+    Selection,
+    Region(String),
+    Ids(Vec<String>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,6 +77,9 @@ pub(crate) enum Edit {
         id: String,
         text: String,
     },
+    SetMetadata {
+        metadata: Box<BoardMetadata>,
+    },
     Move {
         id: String,
         by: [f32; 2],
@@ -73,6 +98,8 @@ pub(crate) enum Reply {
         document: u64,
         selection: Vec<String>,
         objects: Vec<Object>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<Box<Context>>,
     },
     Unchanged {
         revision: u64,
@@ -116,9 +143,60 @@ pub(crate) struct Object {
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Details>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Context {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_root: Option<String>,
+    metadata: BoardMetadata,
+    coordinates: String,
+    viewport: Viewport,
+    background_rgba: [u8; 4],
+    bounds: Option<Rectangle>,
+    counts: BTreeMap<ObjectKind, usize>,
+    matched: usize,
+    next_offset: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Viewport {
+    center: [f32; 2],
+    zoom: f32,
+    rotation_degrees: f32,
+    bounds: Rectangle,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Details {
+    Text {
+        at: Option<[f32; 2]>,
+        size: u32,
+        scale: f32,
+        font: String,
+        rgba: [u8; 4],
+    },
+    Stroke {
+        points: Vec<[f32; 2]>,
+        point_count: usize,
+        width: f32,
+        straight: bool,
+        rgba: [u8; 4],
+    },
+    Image {
+        embedded_bytes: usize,
+    },
+    Card {
+        target_kind: String,
+        target: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ObjectKind {
     Text,
@@ -139,6 +217,7 @@ struct Observation {
     drawing_revision: u64,
     background: Color,
     locations: usize,
+    path: Option<std::path::PathBuf>,
     selection: Vec<ThingKey>,
 }
 
@@ -151,6 +230,7 @@ impl Board {
             if before.drawing_revision == drawing_revision
                 && before.background == background
                 && before.locations == locations
+                && before.path == state.output_path
                 && before.selection == state.selected_things
             {
                 return;
@@ -161,6 +241,7 @@ impl Board {
             drawing_revision,
             background,
             locations,
+            path: state.output_path.clone(),
             selection: state.selected_things.clone(),
         });
     }
@@ -213,6 +294,7 @@ impl Board {
                     bounds: thing.bounding_box(measure).map(|bounds| bounds.rect()),
                     text,
                     group: groups.get(&key).map(|&group| self.id(group)),
+                    details: None,
                 }
             })
             .collect();
@@ -226,7 +308,129 @@ impl Board {
                 .map(|&key| self.id(key))
                 .collect(),
             objects,
+            context: None,
         }
+    }
+
+    fn query(
+        &self,
+        state: &State,
+        scope: Scope,
+        offset: usize,
+        measure: &impl Fn(&Text) -> Vector2,
+    ) -> Result<Reply, String> {
+        let region = if let Scope::Region(name) = &scope {
+            Some(
+                state
+                    .drawing
+                    .metadata
+                    .regions
+                    .iter()
+                    .find(|r| &r.name == name)
+                    .ok_or_else(|| format!("no region named {name:?}"))?
+                    .bounds,
+            )
+        } else {
+            None
+        };
+        let ids = if let Scope::Ids(ids) = &scope {
+            Some(
+                ids.iter()
+                    .map(|id| self.key(state, id))
+                    .collect::<Result<HashSet<_>, _>>()?,
+            )
+        } else {
+            None
+        };
+        let detailed = !matches!(scope, Scope::Overview);
+        let groups: HashMap<_, _> = state
+            .drawing
+            .groups()
+            .flat_map(|group| group.iter().map(|&key| (key, group[0])))
+            .collect();
+        let selection: HashSet<_> = state.selected_things.iter().copied().collect();
+        let mut counts = BTreeMap::new();
+        let mut board_bounds = None::<crate::document::BoundingBox2D>;
+        let mut matched = Vec::new();
+        for (key, thing) in state.drawing.things() {
+            let kind = object_kind(&thing.kind);
+            *counts.entry(kind).or_default() += 1;
+            let bounds = thing.bounding_box(measure);
+            if let Some(bounds) = bounds {
+                board_bounds = Some(board_bounds.map_or(bounds, |all| all.union(bounds)));
+            }
+            let rect = bounds.map(|bounds| bounds.rect());
+            if (matches!(scope, Scope::Selection) && !selection.contains(&key))
+                || ids.as_ref().is_some_and(|ids| !ids.contains(&key))
+                || region.is_some_and(|region| !rect.is_some_and(|rect| intersects(rect, region)))
+            {
+                continue;
+            }
+            matched.push((key, thing, kind, rect));
+        }
+        if !detailed {
+            matched.sort_by_key(|(key, _, kind, _)| {
+                (
+                    !selection.contains(key),
+                    !matches!(kind, ObjectKind::Text | ObjectKind::Card),
+                )
+            });
+        }
+        let limit = if detailed { 24 } else { 40 };
+        let object_count = matched.len();
+        let objects = matched
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(key, thing, kind, bounds)| {
+                let text = match &thing.kind {
+                    Renderable::Text(text) => Some(text.content.as_str()),
+                    Renderable::Card(card) => Some(card.target.title()),
+                    _ => None,
+                };
+                Object {
+                    id: self.id(key),
+                    kind,
+                    bounds,
+                    text: text.map(|text| excerpt(text, if detailed { 8192 } else { 160 })),
+                    group: groups.get(&key).map(|&group| self.id(group)),
+                    details: detailed.then(|| object_details(&thing.kind)),
+                }
+            })
+            .collect();
+        Ok(Reply::Board {
+            protocol: 2,
+            revision: self.revision,
+            document: self.document,
+            selection: state
+                .selected_things
+                .iter()
+                .map(|&key| self.id(key))
+                .collect(),
+            objects,
+            context: Some(Box::new(Context {
+                name: state
+                    .output_path
+                    .as_deref()
+                    .and_then(Path::file_stem)
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("Untitled")
+                    .into(),
+                project_root: state
+                    .project_root
+                    .as_deref()
+                    .and_then(Path::to_str)
+                    .map(str::to_owned),
+                metadata: state.drawing.metadata.clone(),
+                coordinates: "world units; +x right, +y down".into(),
+                viewport: viewport(state.camera),
+                background_rgba: rgba(state.drawing.background_color.0),
+                bounds: board_bounds.map(|bounds| bounds.rect()),
+                counts,
+                matched: object_count,
+                next_offset: (offset.saturating_add(limit) < object_count).then(|| offset + limit),
+            })),
+        })
     }
 
     fn respond(
@@ -241,10 +445,16 @@ impl Board {
             return Reply::error(Some(self.revision), ErrorCode::Busy, "board has an active gesture, text draft, recording or replay; retry after it finishes");
         }
         match request {
-            Request::Inspect { since: Some(seen) } if seen == self.revision => Reply::Unchanged {
+            Request::Inspect { since: Some(seen) }
+            | Request::Query {
+                since: Some(seen), ..
+            } if seen == self.revision => Reply::Unchanged {
                 revision: self.revision,
             },
             Request::Inspect { .. } => self.inspect(state, measure),
+            Request::Query { scope, offset, .. } => self
+                .query(state, scope, offset, measure)
+                .unwrap_or_else(|err| Reply::error(Some(self.revision), ErrorCode::Invalid, err)),
             Request::Apply { revision, .. } if revision != self.revision => Reply::error(
                 Some(self.revision),
                 ErrorCode::Conflict,
@@ -320,6 +530,9 @@ impl Board {
                     check_text(&text)?;
                     Ok(BoardEdit::SetText(key, text))
                 }),
+                Edit::SetMetadata { metadata } => metadata
+                    .validate()
+                    .map(|()| BoardEdit::SetMetadata(metadata)),
                 Edit::Move { id, by } => key(&id).and_then(|key| {
                     Ok(BoardEdit::Move(
                         state.drawing.expand_selection(vec![key]),
@@ -337,6 +550,86 @@ impl Board {
             prepared.push(item);
         }
         Ok(prepared)
+    }
+}
+
+fn object_kind(renderable: &Renderable) -> ObjectKind {
+    match renderable {
+        Renderable::Text(_) => ObjectKind::Text,
+        Renderable::Stroke(_) => ObjectKind::Stroke,
+        Renderable::Image(_) => ObjectKind::Image,
+        Renderable::Card(_) => ObjectKind::Card,
+    }
+}
+
+fn rgba(color: Color) -> [u8; 4] {
+    [color.r, color.g, color.b, color.a]
+}
+
+fn excerpt(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.into(),
+    }
+}
+
+fn object_details(renderable: &Renderable) -> Details {
+    match renderable {
+        Renderable::Text(text) => Details::Text {
+            at: text.position.map(|p| [p.x, p.y]),
+            size: text.size.0,
+            scale: text.scale,
+            font: text.font.label().into(),
+            rgba: rgba(text.color.0),
+        },
+        Renderable::Stroke(stroke) => {
+            let count = stroke.points.len();
+            let sample = count.min(512);
+            let points = (0..sample)
+                .map(|i| {
+                    let p = &stroke.points[i * (count - 1) / (sample - 1).max(1)];
+                    [p.x, p.y]
+                })
+                .collect();
+            Details::Stroke {
+                points,
+                point_count: count,
+                width: stroke.brush_size,
+                straight: stroke.straight,
+                rgba: rgba(stroke.color),
+            }
+        }
+        Renderable::Image(image) => Details::Image {
+            embedded_bytes: image.png_data.len(),
+        },
+        Renderable::Card(card) => Details::Card {
+            target_kind: match card.target {
+                crate::card::CardTarget::Web(_) => "url",
+                crate::card::CardTarget::File(_) => "file",
+            }
+            .into(),
+            target: card.target.plain_text().map(|s| excerpt(s, 8192)),
+        },
+    }
+}
+
+fn intersects(a: Rectangle, b: Rectangle) -> bool {
+    a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height
+}
+
+fn viewport(camera: raylib::camera::Camera2D) -> Viewport {
+    // The editor centers camera.offset in the window. Transform its four
+    // corners so the reported bounds also enclose a rotated view.
+    let (sin, cos) = camera.rotation.to_radians().sin_cos();
+    let half_width = camera.offset.x / camera.zoom.max(f32::EPSILON);
+    let half_height = camera.offset.y / camera.zoom.max(f32::EPSILON);
+    let x = cos.abs() * half_width + sin.abs() * half_height;
+    let y = sin.abs() * half_width + cos.abs() * half_height;
+    Viewport {
+        center: [camera.target.x, camera.target.y],
+        zoom: camera.zoom,
+        rotation_degrees: camera.rotation,
+        bounds: Rectangle::new(camera.target.x - x, camera.target.y - y, 2. * x, 2. * y),
     }
 }
 
@@ -550,6 +843,155 @@ mod tests {
             size: None,
             color: None,
         }
+    }
+
+    #[test]
+    fn overview_is_bounded_and_scoped_queries_include_geometry() {
+        let mut state = State::default();
+        let mut board = Board::default();
+        let mut edits = (0..45).map(|_| label(&"é".repeat(200))).collect::<Vec<_>>();
+        edits.push(Edit::AddStroke {
+            points: vec![[120., 120.], [130., 130.]],
+            width: Some(2.),
+            color: None,
+        });
+        edits.push(Edit::SetMetadata { metadata: Box::new(serde_json::from_value(serde_json::json!({
+            "title": "Ticket 123",
+            "regions": [{"name": "Map", "bounds": {"x": 100., "y": 100., "width": 50., "height": 50.}}]
+        })).unwrap()) });
+        let Reply::Applied { created, .. } = board.respond(
+            &mut state,
+            Request::Apply { revision: 0, edits },
+            false,
+            &measure,
+        ) else {
+            panic!("batch not applied");
+        };
+        let query = |scope, offset| Request::Query {
+            since: None,
+            scope,
+            offset,
+        };
+        let Reply::Board {
+            context: Some(context),
+            objects,
+            ..
+        } = board.respond(&mut state, query(Scope::Overview, 0), false, &measure)
+        else {
+            panic!("missing overview");
+        };
+        assert_eq!(context.metadata.title, "Ticket 123");
+        assert_eq!(context.matched, 46);
+        assert_eq!(context.next_offset, Some(40));
+        assert_eq!(context.counts[&ObjectKind::Stroke], 1);
+        assert_eq!(objects.len(), 40);
+        assert!(objects
+            .iter()
+            .all(|o| o.details.is_none() && o.text.as_ref().unwrap().ends_with('…')));
+        let Reply::Board {
+            context: Some(context),
+            objects,
+            ..
+        } = board.respond(&mut state, query(Scope::Overview, 40), false, &measure)
+        else {
+            panic!("missing next page");
+        };
+        assert_eq!(context.next_offset, None);
+        assert_eq!(objects.len(), 6);
+        let Reply::Board { objects, .. } = board.respond(
+            &mut state,
+            query(Scope::Region("Map".into()), 0),
+            false,
+            &measure,
+        ) else {
+            panic!("missing region");
+        };
+        assert_eq!(objects.len(), 1);
+        assert_eq!(&objects[0].id, created.last().unwrap());
+        assert!(
+            matches!(&objects[0].details, Some(Details::Stroke { points, width: 2., .. }) if points.len() == 2)
+        );
+        state.select(vec![board.key(&state, &created[0]).unwrap()]);
+        let Reply::Board { objects, .. } =
+            board.respond(&mut state, query(Scope::Selection, 0), false, &measure)
+        else {
+            panic!("missing selection");
+        };
+        assert_eq!(objects.len(), 1);
+        assert!(matches!(&objects[0].details, Some(Details::Text { .. })));
+        assert!(matches!(
+            board.respond(
+                &mut state,
+                query(Scope::Ids(vec!["not-on-this-board".into()]), 0),
+                false,
+                &measure
+            ),
+            Reply::Error {
+                code: ErrorCode::Invalid,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn metadata_is_validated_atomically_and_round_trips_with_undo_and_redo() {
+        let mut state = State::default();
+        let mut board = Board::default();
+        let edits = vec![
+            label("must not leak"),
+            Edit::SetMetadata {
+                metadata: Box::new(BoardMetadata {
+                    links: vec![crate::board_metadata::BoardLink {
+                        label: "Ticket".into(),
+                        url: "file:///tmp/ticket".into(),
+                    }],
+                    ..BoardMetadata::default()
+                }),
+            },
+        ];
+        assert!(matches!(
+            board.respond(
+                &mut state,
+                Request::Apply { revision: 0, edits },
+                false,
+                &measure
+            ),
+            Reply::Error {
+                code: ErrorCode::Invalid,
+                ..
+            }
+        ));
+        assert_eq!(state.drawing.things().count(), 0);
+        let edits = vec![
+            label("flow"),
+            Edit::SetMetadata {
+                metadata: Box::new(BoardMetadata {
+                    title: "Ticket 123".into(),
+                    purpose: "Decide retry behavior".into(),
+                    ..BoardMetadata::default()
+                }),
+            },
+        ];
+        assert!(matches!(
+            board.respond(
+                &mut state,
+                Request::Apply { revision: 0, edits },
+                false,
+                &measure
+            ),
+            Reply::Applied { revision: 1, .. }
+        ));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ticket.draw");
+        crate::persistence::save(&state, &path).unwrap();
+        let mut drawing = crate::persistence::load(&path).unwrap().drawing;
+        assert_eq!(drawing.metadata.title, "Ticket 123");
+        drawing.undo();
+        assert!(drawing.metadata.is_empty());
+        assert_eq!(drawing.things().count(), 0);
+        drawing.redo();
+        assert_eq!(drawing.metadata.title, "Ticket 123");
+        assert_eq!(drawing.things().count(), 1);
     }
 
     #[test]

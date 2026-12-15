@@ -59,7 +59,18 @@ enum Commands {
         /// Share this window with an agent on a private local socket.
         #[arg(long, conflicts_with = "replay_path")]
         live_board: bool,
+        /// Open/create an autosaved board under this project's .draw-app directory.
+        #[arg(long, conflicts_with_all = ["replay_path", "recover"])]
+        project: Option<PathBuf>,
+        /// A named project board; without this, use "default".
+        #[arg(long, requires = "project")]
+        board: Option<String>,
+        /// Open a crash-recovery snapshot as an untitled drawing.
+        #[arg(long, conflicts_with = "replay_path")]
+        recover: Option<PathBuf>,
     },
+    /// List recovery snapshots that can be opened with run --recover.
+    Recovery,
     #[command(hide = true)]
     DevWorker {
         #[arg(long)]
@@ -93,8 +104,24 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum BoardCommand {
-    /// Read the open board, its selection, object IDs, and revision as JSON.
-    Inspect,
+    /// Read board context, a page of objects, and the revision as JSON.
+    Inspect {
+        /// Include object geometry and style for this page.
+        #[arg(long, conflicts_with_all = ["selection", "region", "id"])]
+        details: bool,
+        /// Inspect only selected objects, with details.
+        #[arg(long, conflicts_with_all = ["region", "id"])]
+        selection: bool,
+        /// Inspect objects intersecting a named region, with details.
+        #[arg(long, conflicts_with = "id")]
+        region: Option<String>,
+        /// Inspect this object with details; repeat for multiple IDs.
+        #[arg(long)]
+        id: Vec<String>,
+        /// Continue from context.next_offset to read the next page.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
     /// Submit an atomic JSON array of edits on stdin.
     Apply {
         #[arg(long)]
@@ -143,13 +170,29 @@ fn main() {
                     }),
                     board,
                     None,
-                    None,
+                    app::Startup::Standard,
                 );
             }
             Commands::Run {
                 replay_path,
                 live_board,
+                project,
+                board: name,
+                recover,
             } => {
+                let launch = if let Some(path) = project {
+                    Some(autosave::Launch::project(
+                        &path,
+                        name.as_deref().unwrap_or("default"),
+                    ))
+                } else {
+                    recover.as_deref().map(autosave::Launch::recovery)
+                }
+                .transpose()
+                .unwrap_or_else(|error| {
+                    eprintln!("Could not open board: {error}");
+                    std::process::exit(1);
+                });
                 let mut board = live_board.then(|| {
                     live_board::LiveBoard::start().unwrap_or_else(|error| {
                         eprintln!("Could not start live board: {error}");
@@ -165,9 +208,20 @@ fn main() {
                     None,
                     Default::default(),
                     board.as_mut(),
-                    None,
+                    launch.map(app::Startup::Board).unwrap_or_default(),
                 );
             }
+            Commands::Recovery => match autosave::recoverable() {
+                Ok(paths) => {
+                    for path in paths {
+                        println!("{}", path.display());
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Could not list recovery snapshots: {error}");
+                    std::process::exit(1);
+                }
+            },
             Commands::DevWorker {
                 directory,
                 open,
@@ -187,7 +241,7 @@ fn main() {
                     None,
                     Default::default(),
                     Some(&mut board),
-                    Some(reload),
+                    app::Startup::Reload(reload),
                 ) {
                     std::process::exit(dev_reload::RELOAD_EXIT);
                 }
@@ -222,7 +276,7 @@ fn main() {
                 None,
                 Default::default(),
                 None,
-                None,
+                app::Startup::Standard,
             );
         }
     }
@@ -245,7 +299,7 @@ fn print_live_board_prompt(endpoint: &std::path::Path) {
 }
 
 fn board_command(socket: Option<PathBuf>, command: BoardCommand) -> io::Result<bool> {
-    use live_board::{ErrorCode, Reply, Request};
+    use live_board::{ErrorCode, Reply, Request, Scope};
 
     let socket = socket
         .or_else(|| std::env::var_os("DRAW_APP_BOARD_SOCKET").map(PathBuf::from))
@@ -257,7 +311,27 @@ fn board_command(socket: Option<PathBuf>, command: BoardCommand) -> io::Result<b
         })?;
     let mut stdout = io::stdout().lock();
     let request = match command {
-        BoardCommand::Inspect => Request::Inspect { since: None },
+        BoardCommand::Inspect {
+            details,
+            selection,
+            region,
+            id,
+            offset,
+        } => Request::Query {
+            since: None,
+            scope: if let Some(region) = region {
+                Scope::Region(region)
+            } else if !id.is_empty() {
+                Scope::Ids(id)
+            } else if selection {
+                Scope::Selection
+            } else if details {
+                Scope::Details
+            } else {
+                Scope::Overview
+            },
+            offset,
+        },
         BoardCommand::Apply { revision } => {
             let mut input = Vec::new();
             io::stdin()
@@ -277,7 +351,14 @@ fn board_command(socket: Option<PathBuf>, command: BoardCommand) -> io::Result<b
         BoardCommand::Watch => {
             let mut seen = None;
             loop {
-                let reply = live_board::request(&socket, &Request::Inspect { since: seen })?;
+                let reply = live_board::request(
+                    &socket,
+                    &Request::Query {
+                        since: seen,
+                        scope: Scope::Overview,
+                        offset: 0,
+                    },
+                )?;
                 match &reply {
                     Reply::Board { revision, .. } => {
                         seen = Some(*revision);
