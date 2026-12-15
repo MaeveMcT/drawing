@@ -1,0 +1,26 @@
+mod app;
+mod canvas;
+mod card;
+mod clipboard;
+mod commands;
+mod desktop;
+mod dev_reload;
+mod diagnostics;
+mod document;
+mod drawing;
+mod gui;
+mod icons;
+mod input;
+mod live_board;
+mod media;
+mod menus;
+mod navigation;
+mod persistence;
+#[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+mod reload_abi;
+mod render;
+mod replay;
+mod spatial;
+mod state;
+mod test_snapshot;
+mod whiteboard_ui;

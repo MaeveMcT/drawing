@@ -32,7 +32,7 @@ mod unix {
     const UI_TIMEOUT: Duration = Duration::from_secs(2);
 
     pub(crate) struct Inbox {
-        _directory: tempfile::TempDir,
+        _directory: Option<tempfile::TempDir>,
         path: PathBuf,
         requests: mpsc::Receiver<Exchange>,
         closing: Arc<AtomicBool>,
@@ -46,7 +46,14 @@ mod unix {
                 .prefix("draw-board-")
                 .permissions(Permissions::from_mode(0o700))
                 .tempdir_in("/tmp")?;
-            let path = directory.path().join("board.sock");
+            Self::listen(directory.path().join("board.sock"), Some(directory))
+        }
+
+        pub fn bind_in(directory: &Path) -> io::Result<Self> {
+            Self::listen(directory.join("board.sock"), None)
+        }
+
+        fn listen(path: PathBuf, directory: Option<tempfile::TempDir>) -> io::Result<Self> {
             let listener = UnixListener::bind(&path)?;
             listener.set_nonblocking(true)?;
             let (send, requests) = mpsc::sync_channel(4);
@@ -114,6 +121,8 @@ mod unix {
     }
 
     fn serve(mut stream: UnixStream, queue: &mpsc::SyncSender<Exchange>) -> io::Result<()> {
+        // Accepted sockets can inherit the nonblocking listener mode (macOS).
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         let request =
@@ -196,6 +205,10 @@ mod unsupported {
         pub fn bind() -> io::Result<Self> {
             Err(unavailable())
         }
+        pub fn bind_in(_directory: &Path) -> io::Result<Self> {
+            Self::bind()
+        }
+
         pub fn path(&self) -> &Path {
             unreachable!("No live-board endpoint on this platform")
         }

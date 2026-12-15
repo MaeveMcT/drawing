@@ -36,6 +36,15 @@ use crate::state::{Brush, BrushType, Mode, State, Tool};
 
 const RECORDING_OUTPUT_PATH: &str = "recording.rae";
 
+struct AutomationBinding;
+
+impl Drop for AutomationBinding {
+    fn drop(&mut self) {
+        // Raylib may outlive this runtime. Stop borrowing the list before it drops.
+        unsafe { raylib::ffi::SetAutomationEventList(std::ptr::null_mut()) };
+    }
+}
+
 #[derive(Debug)]
 pub struct TestSettings {
     pub save_after_replay: bool,
@@ -59,31 +68,27 @@ impl DebugTools {
     }
 }
 
-fn configure_background_window() {
-    // raylib-rs 5.5.1's builder has no hidden/focus hints. Raylib's
-    // SetConfigFlags accumulates flags, including those the builder adds.
-    unsafe {
-        use raylib::ffi::ConfigFlags::*;
-        raylib::ffi::SetConfigFlags(FLAG_WINDOW_HIDDEN as u32 | FLAG_WINDOW_UNFOCUSED as u32);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // The bundled GLFW 3.4 otherwise registers a regular Cocoa app even
-        // for an invisible window. Init hints must precede Raylib's glfwInit.
-        const GLFW_COCOA_MENUBAR: std::ffi::c_int = 0x0005_1002;
-        unsafe extern "C" {
-            fn glfwInitHint(hint: std::ffi::c_int, value: std::ffi::c_int);
-        }
-        unsafe { glfwInitHint(GLFW_COCOA_MENUBAR, 0) };
-    }
+pub fn run(
+    window: &mut crate::desktop::DesktopWindow,
+    replay_path: Option<PathBuf>,
+    test_options: Option<TestSettings>,
+    clipboard: BoardClipboard,
+    live_board: Option<&mut crate::live_board::LiveBoard>,
+    dev_reload: Option<crate::dev_reload::DevReload>,
+) -> bool {
+    let (rl, thread) = window.context();
+    run_in_context(rl, thread, replay_path, test_options, clipboard, live_board, dev_reload)
 }
 
-pub fn run(
+pub(crate) fn run_in_context(
+    rl: &mut RaylibHandle,
+    rl_thread: &RaylibThread,
     replay_path: Option<PathBuf>,
     test_options: Option<TestSettings>,
     mut clipboard: BoardClipboard,
-    mut live_board: Option<crate::live_board::LiveBoard>,
-) {
+    mut live_board: Option<&mut crate::live_board::LiveBoard>,
+    mut dev_reload: Option<crate::dev_reload::DevReload>,
+) -> bool {
     let background = test_options
         .as_ref()
         .is_some_and(|options| options.background);
@@ -92,33 +97,21 @@ pub fn run(
     let mut commands = CommandQueue::default();
     let mut notice = crate::gui::Notice::default();
 
-    let mut screen_width = 1280;
-    let mut screen_height = 720;
-
-    if background {
-        configure_background_window();
-    }
-    let (mut rl, rl_thread) = raylib::init()
-        .size(screen_width, screen_height)
-        .resizable()
-        .msaa_4x()
-        .title("Draw app")
-        .build();
-    rl.set_window_min_size(480, 360);
-    rl.set_exit_key(None);
+    let mut screen_width = rl.get_screen_width();
+    let mut screen_height = rl.get_screen_height();
     // Replays use only recorded input and can run unattended.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let native_menu = if custom_keys {
-        crate::menus::NativeMenu::install(&mut rl)
+        crate::menus::RuntimeMenu::install(rl, dev_reload.as_ref())
     } else {
         None
     };
     let mut load_font = |data: &[u8], name| {
         let font = rl
-            .load_font_from_memory(&rl_thread, ".ttf", data, 48, None)
+            .load_font_from_memory(rl_thread, ".ttf", data, 48, None)
             .unwrap_or_else(|error| panic!("Could not load {name}: {error}"));
         font.texture()
-            .set_texture_filter(&rl_thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
+            .set_texture_filter(rl_thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
         font
     };
     let ui_font = load_font(
@@ -133,7 +126,7 @@ pub fn run(
         include_bytes!("../assets/ibm-plex-mono-regular.ttf"),
         "Plex Mono",
     );
-    style_widgets(&mut rl, &ui_font);
+    style_widgets(rl, &ui_font);
 
     let mut replay_debugger = test_options
         .as_ref()
@@ -161,6 +154,7 @@ pub fn run(
 
     let mut automation_events_list = rl.load_automation_event_list(None);
     rl.set_automation_event_list(&mut automation_events_list);
+    let _automation_binding = AutomationBinding;
     let mut automation_events = automation_events_list.events();
 
     let color_picker_scaling_factor = 4; // TODO: Make other GUI things scalable.
@@ -170,7 +164,7 @@ pub fn run(
     let color_dropper_icon_image = Image::load_image_from_mem(".png", &color_dropper_icon_bytes)
         .expect("Couldn't create color dropper icon from packaged color dropper image");
     let color_dropper_icon = rl
-        .load_texture_from_image(&rl_thread, &color_dropper_icon_image)
+        .load_texture_from_image(rl_thread, &color_dropper_icon_image)
         .expect("Couldn't find color dropper icon file");
     let color_dropper_width = color_dropper_icon.width(); // REFACTOR: Will want something similar
                                                           // for other tool icons
@@ -203,6 +197,9 @@ pub fn run(
     };
 
     state.drawing.mark_saved();
+    if let Some(reload) = &mut dev_reload {
+        reload.restore(&mut state, &mut brush);
+    }
     let mut ui = WhiteboardUi::default();
     if custom_keys {
         ui.keys = Shortcuts::load();
@@ -212,7 +209,7 @@ pub fn run(
     if let Some(replay_path) = replay_path {
         if let Some(()) = load_replay(
             &replay_path,
-            &rl,
+            rl,
             &mut automation_events_list,
             &mut automation_events,
         ) {
@@ -268,6 +265,10 @@ pub fn run(
     let mut last_activity = Instant::now();
     let mut last_pointer_update = last_activity;
     let mut title = None;
+    #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+    if let Some(host) = dev_reload.as_ref().and_then(crate::dev_reload::DevReload::host) {
+        host.request(crate::reload_abi::EDITOR_STARTED, &[]);
+    }
     loop {
         // A test may leave the editor open. Never append a later interactive
         // recording to the trace of the requested fixture.
@@ -281,7 +282,7 @@ pub fn run(
             .is_none_or(|(path, modified)| path != &state.output_path || *modified != dirty)
         {
             rl.set_window_title(
-                &rl_thread,
+                rl_thread,
                 &format!(
                     "{}{} — Draw",
                     if dirty { "* " } else { "" },
@@ -379,7 +380,7 @@ pub fn run(
                     .map_or_else(|| rl.is_key_down(key), |debugger| debugger.key_down(key))
             };
             let escape_pressed = overlay_keys
-                .pressed(&|key| simulated_key_down(&rl, key), KeyboardKey::KEY_ESCAPE)
+                .pressed(&|key| simulated_key_down(rl, key), KeyboardKey::KEY_ESCAPE)
                 && !capturing;
             if capturing {
                 if left_pressed {
@@ -387,7 +388,7 @@ pub fn run(
                     ui.keys.message = None;
                 } else {
                     while let Some(key) = rl.get_key_pressed() {
-                        ui.keys.capture_key(key, |k| simulated_key_down(&rl, k));
+                        ui.keys.capture_key(key, |k| simulated_key_down(rl, k));
                     }
                 }
             }
@@ -411,7 +412,7 @@ pub fn run(
             if !state.using_text_tool_or_typing() && state.mode != Mode::UsingTool(Tool::Brush) {
                 color_picker_info = None;
             }
-            let key_down = |key| simulated_key_down(&rl, key);
+            let key_down = |key| simulated_key_down(rl, key);
             let backspace_down = key_down(KeyboardKey::KEY_BACKSPACE);
             let keyboard_action = if capturing {
                 None
@@ -735,12 +736,12 @@ pub fn run(
                     }
                     Some(Effect::ToggleKeymapWindow) => ui.toggle_help(),
                     Some(Effect::ToggleRecording) => {
-                        toggle_recording(&mut rl, &mut state, &automation_events_list)
+                        toggle_recording(rl, &mut state, &automation_events_list)
                     }
                     Some(Effect::PlayRecording) if !state.is_recording_inputs => {
                         if load_replay(
                             Path::new(RECORDING_OUTPUT_PATH),
-                            &rl,
+                            rl,
                             &mut automation_events_list,
                             &mut automation_events,
                         )
@@ -810,7 +811,7 @@ pub fn run(
                     {
                         stress_seeds.push(spawn_benchmark_strokes(
                             &mut state,
-                            &rl,
+                            rl,
                             screen_width,
                             screen_height,
                             area,
@@ -936,6 +937,22 @@ pub fn run(
                 || state.is_playing_inputs
                 || state.is_recording_inputs;
             board.poll(&mut state, busy, &measure_text);
+            if let Some(reload) = dev_reload.as_ref().filter(|_| !busy) {
+                let mouse_held = [
+                    MouseButton::MOUSE_BUTTON_LEFT,
+                    MouseButton::MOUSE_BUTTON_MIDDLE,
+                    MouseButton::MOUSE_BUTTON_RIGHT,
+                ]
+                .into_iter()
+                .any(|button| rl.is_mouse_button_down(button));
+                if !mouse_held {
+                    match reload.checkpoint_if_requested(&state, &brush, board) {
+                        Ok(true) => return true,
+                        Ok(false) => {}
+                        Err(error) => log::error!("Dev reload checkpoint failed: {error}"),
+                    }
+                }
+            }
         }
 
         #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -946,11 +963,11 @@ pub fn run(
         // Camera input runs after the canvas update. Draw the cursor against
         // the final view, not the previous frame's world coordinates.
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
-        media.tick(&state, &mut rl, &rl_thread);
-        renderer.prepare(&mut state, &canvas, &font, &mut rl, &rl_thread);
+        media.tick(&state, rl, rl_thread);
+        renderer.prepare(&mut state, &canvas, &font, rl, rl_thread);
 
         {
-            let mut drawing = rl.begin_drawing(&rl_thread);
+            let mut drawing = rl.begin_drawing(rl_thread);
             // EndDrawing swaps buffers before blocking in GLFW. Never sleep
             // through a held command, recording, close request or replay step.
             if !quit
@@ -986,7 +1003,7 @@ pub fn run(
             if state.mode == Mode::UsingTool(Tool::ColorPicker)
                 && !layout.contains(simulated_mouse_pos)
             {
-                let color = sample_canvas_pixel(&drawing, &rl_thread, simulated_mouse_pos);
+                let color = sample_canvas_pixel(&drawing, rl_thread, simulated_mouse_pos);
                 if pick_ink {
                     state.foreground_color.0 = color;
                     state.mode = Mode::default();
@@ -1115,13 +1132,13 @@ pub fn run(
                     !background,
                     "Background replay quit before consuming all events"
                 );
-                return;
+                return false;
             }
             if canvas.text().is_some() {
                 canvas.edit_text(&mut state, TextInput::Commit);
             }
             if confirm_leave(&mut state, "quitting") {
-                return;
+                return false;
             }
             quit = false;
         }
@@ -1140,7 +1157,7 @@ pub fn run(
                 &test_options,
                 &automation_events,
             ) {
-                return;
+                return false;
             }
             if debugger.should_simulate() {
                 if background {
@@ -1163,7 +1180,7 @@ pub fn run(
                 &automation_events,
             )
         {
-            return;
+            return false;
         }
     }
 }

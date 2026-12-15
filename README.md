@@ -149,6 +149,30 @@ printf '%s\n' '[{"op":"add_text","at":[-100,20],"text":"Agent note"}]' \
 
 An agent can add text or strokes, edit text, move objects, and delete them. The whole batch is undoable in one step. Stale batches are rejected, and editing waits until the user's gesture or text draft is finished. This works from an existing terminal; Draw-app does not embed a terminal or run commands from board content. See the [live board guide for agents](docs/live-board-agent-guide.md) for the edit reference, a box-and-arrow diagram, and clipboard workflows.
 
+### In-place development reload (macOS)
+
+Save your existing board and start a resident dev window from the checkout:
+
+```sh
+./run-hot-reload.sh --open /path/to/board.draw
+```
+
+Omit `--open` to start with a blank board. This mode requires Python 3, CMake, and the normal Rust and macOS build tools. Changes to editor source and assets rebuild the full editor library (input, tools, commands, overlays, rendering, and replay). The host swaps it at a safe frame boundary without closing the window or replacing the live-board socket. A failed build or incompatible library leaves the running editor in place.
+
+Reload preserves the drawing, undo/redo, selection, camera, and unsaved status. Inspect again before applying edits because the board revision advances. Transient panels, media playback, and the in-app clipboard cache reset. The resident host, native menu definitions, and native libraries still require a normal restart to pick up changes. Retired libraries stay mapped until this development window closes.
+
+### Checkpoint-and-restart development reload
+
+On macOS or Linux with Python 3, save your existing board and start a dev window from the checkout:
+
+```sh
+python3 dev-reload.py --open /path/to/board.draw
+```
+
+Omit `--open` to start with a blank board. The runner prints one private socket path; set `DRAW_APP_BOARD_SOCKET` to that path for the whole session. Source, asset, or Cargo file changes trigger a locked debug build. If it succeeds, the app waits for active gestures, text drafts, and replay or recording to finish, then checkpoints the drawing and restarts the window. A failed build leaves the old window open.
+
+Reload keeps undo/redo, the viewport and selection, the original save path and unsaved status, and the live-board object IDs. The socket briefly disconnects and the revision advances: inspect again before applying edits and restart any `board watch`. This is a process restart, not in-place code replacement; transient UI and media playback reset. Close the window normally to stop the runner. Reload checkpoints do not replace your saved drawing.
+
 ### Testing
 
 Prefer Rust unit tests for tool rules. For end-to-end cases, write `tests/NAME/NAME.steps` instead of hand-editing numeric events. `./run-test.sh` compiles these with Python 3 and uses the same player and golden snapshots as raw recordings. See `tests/text_edit/text_edit.steps`. Commands: `key Ctrl+V`, `hold K 15` (frames), `click 500 350`, `move 600 300`, `wheel -5` (halve zoom), `drag 100 200 150 220 200 250` (one or more destinations), `type "Hello"`, `wait 3` (frames). Coordinates are screen pixels; `#` starts a comment. To debug, redirect `python3 tests/replay.py tests/text_edit/text_edit.steps` to a temporary `.rae`. Keep raw recordings for exact timing and unusual input.

@@ -164,8 +164,8 @@ fn remap(key: &mut ThingKey, keys: &HashMap<ThingKey, ThingKey>) -> bool {
     }
 }
 
-pub fn save(state: &State, path: &Path) -> io::Result<()> {
-    let file = DrawingFile {
+fn capture(state: &State) -> DrawingFile<&Drawing> {
+    DrawingFile {
         version: VERSION,
         drawing: &state.drawing,
         view: SavedView {
@@ -177,8 +177,38 @@ pub fn save(state: &State, path: &Path) -> io::Result<()> {
             text_size: state.text_size,
             text_color: state.text_color,
         },
+    }
+}
+
+pub fn save(state: &State, path: &Path) -> io::Result<()> {
+    atomic_write(path, |out| Ok(serde_json::to_writer(out, &capture(state))?))
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReloadFile<D, S> {
+    board: DrawingFile<D>,
+    session: S,
+}
+
+pub(crate) fn save_reload<S: Serialize>(state: &State, session: S, path: &Path) -> io::Result<()> {
+    let file = ReloadFile {
+        board: capture(state),
+        session,
     };
     atomic_write(path, |out| Ok(serde_json::to_writer(out, &file)?))
+}
+
+pub(crate) fn load_reload<S: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> io::Result<(OpenedDrawing, S)> {
+    let file: ReloadFile<Drawing, S> = serde_json::from_reader(BufReader::new(File::open(path)?))?;
+    if file.board.version != VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incompatible dev reload drawing format",
+        ));
+    }
+    Ok((file.board.view.open(file.board.drawing), file.session))
 }
 
 pub(crate) fn atomic_write(

@@ -29,10 +29,12 @@ struct Object {
     visible: bool,
 }
 
+pub(crate) type SaveCheckpoint = Option<(usize, Color, usize)>;
+
 #[derive(Default, Deserialize, Serialize)]
 pub struct Drawing {
     #[serde(skip)]
-    checkpoint: Option<(usize, Color, usize)>,
+    pub(crate) checkpoint: SaveCheckpoint,
     #[serde(skip)]
     revision: u64,
     objects: SlotMap<ThingKey, Object>,

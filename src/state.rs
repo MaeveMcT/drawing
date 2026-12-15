@@ -14,7 +14,7 @@ pub(crate) struct Brush {
     pub brush_size: f32,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Deserialize, Serialize)]
 pub(crate) enum BrushType {
     Drawing,
     Deleting,
@@ -46,7 +46,7 @@ impl BrushType {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy, Deserialize, Serialize)]
 pub(crate) enum Tool {
     Brush,
     Text,
@@ -55,7 +55,7 @@ pub(crate) enum Tool {
     Move,
 }
 
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy, Deserialize, Serialize)]
 pub(crate) enum Mode {
     UsingTool(Tool),
     PickingBackgroundColor,

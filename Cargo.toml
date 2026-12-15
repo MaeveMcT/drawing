@@ -5,6 +5,27 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+shared-raylib = ["raylib/nobuild", "dep:libloading"]
+hot-editor = ["shared-raylib"]
+
+[[example]]
+name = "hot_editor"
+path = "examples/hot_editor.rs"
+crate-type = ["cdylib"]
+required-features = ["hot-editor"]
+
+[[example]]
+name = "reload_probe_host"
+path = "examples/reload_probe/host.rs"
+required-features = ["shared-raylib"]
+
+[[example]]
+name = "reload_probe_editor"
+path = "examples/reload_probe/editor.rs"
+crate-type = ["cdylib"]
+required-features = ["shared-raylib"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard"] }
 
@@ -16,6 +37,7 @@ arboard = "3.6.1"
 base64 = "0.22.1"
 clap = { version = "4.5.16", features = ["derive"] }
 env_logger = "0.11.5"
+libloading = { version = "0.8.9", optional = true }
 log = "0.4.22"
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg"] }

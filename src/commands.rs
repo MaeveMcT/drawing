@@ -1,6 +1,7 @@
 use crate::state::{Brush, BrushType, Mode, State, Tool};
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[cfg_attr(all(target_os = "macos", feature = "shared-raylib"), derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum PressCommand {
     Undo,
     Redo,

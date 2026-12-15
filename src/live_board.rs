@@ -411,21 +411,64 @@ fn add_stroke(
     }))
 }
 
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct BoardIdentity {
+    revision: u64,
+    document: u64,
+}
+
+enum Transport {
+    Socket(socket::Inbox),
+    #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+    #[allow(dead_code)] // Constructed by the editor dylib.
+    Host(crate::reload_abi::Host),
+}
+
 pub(crate) struct LiveBoard {
-    socket: socket::Inbox,
+    transport: Transport,
     board: Board,
 }
 
 impl LiveBoard {
     pub fn start() -> io::Result<Self> {
         Ok(Self {
-            socket: socket::Inbox::bind()?,
+            transport: Transport::Socket(socket::Inbox::bind()?),
             board: Board::default(),
         })
     }
 
+    pub fn restart_in(directory: &Path, identity: BoardIdentity) -> io::Result<Self> {
+        Ok(Self::with_transport(Transport::Socket(socket::Inbox::bind_in(directory)?), identity))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+    #[allow(dead_code)] // Used by the editor dylib, not the resident binary.
+    pub fn connect_host(host: crate::reload_abi::Host, identity: BoardIdentity) -> Self {
+        Self::with_transport(Transport::Host(host), identity)
+    }
+
+    fn with_transport(transport: Transport, identity: BoardIdentity) -> Self {
+        Self { transport, board: Board {
+            revision: identity.revision,
+            document: identity.document,
+            observed: None,
+        } }
+    }
+
+    pub fn next_identity(&mut self, state: &State) -> BoardIdentity {
+        self.board.observe(state);
+        BoardIdentity {
+            revision: self.board.revision + 1,
+            document: self.board.document,
+        }
+    }
+
     pub fn endpoint(&self) -> &Path {
-        self.socket.path()
+        match &self.transport {
+            Transport::Socket(socket) => socket.path(),
+            #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+            Transport::Host(_) => unreachable!("the reload host owns the endpoint"),
+        }
     }
 
     pub fn replaced_drawing(&mut self) {
@@ -435,18 +478,61 @@ impl LiveBoard {
     pub fn poll(&mut self, state: &mut State, busy: bool, measure: &impl Fn(&Text) -> Vector2) {
         self.board.observe(state);
         for _ in 0..8 {
-            let Some(exchange) = self.socket.next() else {
-                break;
-            };
-            if Instant::now() <= exchange.deadline {
-                let reply = self.board.respond(state, exchange.request, busy, measure);
-                let _ = exchange.reply.send(reply);
+            match &self.transport {
+                Transport::Socket(socket) => {
+                    let Some(exchange) = socket.next() else { break };
+                    if Instant::now() <= exchange.deadline {
+                        let reply = self.board.respond(state, exchange.request, busy, measure);
+                        let _ = exchange.reply.send(reply);
+                    }
+                }
+                #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+                Transport::Host(host) => {
+                    use crate::reload_abi::{NEXT_BOARD_REQUEST, REPLY_TO_BOARD};
+                    let request = host.request(NEXT_BOARD_REQUEST, &[]);
+                    if request.is_empty() { break; }
+                    let reply = match serde_json::from_slice(&request) {
+                        Ok(request) => self.board.respond(state, request, busy, measure),
+                        Err(error) => Reply::error(None, ErrorCode::Invalid, error.to_string()),
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&reply) {
+                        host.request(REPLY_TO_BOARD, &bytes);
+                    }
+                }
             }
         }
     }
 }
 
 pub(crate) use socket::request;
+
+/// The resident host owns the listener; generations borrow the request/reply transport.
+#[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+pub(crate) struct HostInbox {
+    socket: socket::Inbox,
+    pending: Option<socket::Exchange>,
+}
+
+#[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+impl HostInbox {
+    pub fn bind(directory: &Path) -> io::Result<Self> {
+        Ok(Self { socket: socket::Inbox::bind_in(directory)?, pending: None })
+    }
+
+    pub fn endpoint(&self) -> &Path { self.socket.path() }
+
+    pub fn next(&mut self) -> Vec<u8> {
+        self.pending = self.socket.next().filter(|exchange| Instant::now() <= exchange.deadline);
+        self.pending.as_ref().and_then(|exchange| serde_json::to_vec(&exchange.request).ok()).unwrap_or_default()
+    }
+
+    pub fn reply(&mut self, bytes: &[u8]) {
+        if let Some(exchange) = self.pending.take() {
+            let reply = serde_json::from_slice(bytes).unwrap_or_else(|error| Reply::error(None, ErrorCode::Invalid, error.to_string()));
+            let _ = exchange.reply.send(reply);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

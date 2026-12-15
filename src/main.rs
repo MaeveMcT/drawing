@@ -7,28 +7,9 @@ use std::{
 use app::TestSettings;
 use clap::{Parser, Subcommand};
 
-mod app;
-mod canvas;
-mod card;
-mod clipboard;
-mod commands;
-mod diagnostics;
-mod document;
-mod drawing;
-mod gui;
-mod icons;
-mod input;
-mod live_board;
-mod media;
-mod menus;
-mod navigation;
-mod persistence;
-mod render;
-mod replay;
-mod spatial;
-mod state;
-mod test_snapshot;
-mod whiteboard_ui;
+include!("modules.rs");
+#[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+mod reload_host;
 
 #[derive(Parser)]
 struct Args {
@@ -79,6 +60,27 @@ enum Commands {
         #[arg(long, conflicts_with = "replay_path")]
         live_board: bool,
     },
+    #[command(hide = true)]
+    DevWorker {
+        #[arg(long)]
+        directory: PathBuf,
+        #[arg(long, conflicts_with = "resume")]
+        open: Option<PathBuf>,
+        #[arg(long)]
+        resume: bool,
+    },
+    #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+    #[command(hide = true)]
+    HotHost {
+        #[arg(long)]
+        directory: PathBuf,
+        #[arg(long)]
+        editor: PathBuf,
+        #[arg(long)]
+        open: Option<PathBuf>,
+        #[arg(long)]
+        background: bool,
+    },
     /// Work with an already-open, opted-in drawing from a terminal.
     Board {
         /// Socket path printed by `run --live-board` (or DRAW_APP_BOARD_SOCKET).
@@ -127,6 +129,7 @@ fn main() {
                     clipboard_text_path.as_deref(),
                 );
                 app::run(
+                    &mut desktop::DesktopWindow::open(background),
                     Some(replay_path),
                     Some(TestSettings {
                         save_after_replay,
@@ -140,34 +143,68 @@ fn main() {
                     }),
                     board,
                     None,
-                )
+                    None,
+                );
             }
             Commands::Run {
                 replay_path,
                 live_board,
             } => {
-                let board = live_board.then(|| {
+                let mut board = live_board.then(|| {
                     live_board::LiveBoard::start().unwrap_or_else(|error| {
                         eprintln!("Could not start live board: {error}");
                         std::process::exit(1);
                     })
                 });
                 if let Some(board) = &board {
-                    eprintln!("Live board socket: {}", board.endpoint().display());
-                    eprintln!(
-                        "\nCopy this prompt to your agent and add your task:\n\n\
-                         Help me with my open Draw-app board. First read the live board guide at `{}`.\n\
-                         From that checkout, run `cargo run --locked --quiet -- board inspect` with \
-                         `DRAW_APP_BOARD_SOCKET` set to `{}` to confirm you can see my board.\n\
-                         Follow the guide for any edits I ask for. If I haven't given you a task, \
-                         just confirm the connection without editing.\n",
-                        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                            .join("docs/live-board-agent-guide.md")
-                            .display(),
-                        board.endpoint().display(),
-                    );
+                    print_live_board_prompt(board.endpoint());
                 }
-                app::run(replay_path, None, Default::default(), board);
+                app::run(
+                    &mut desktop::DesktopWindow::open(false),
+                    replay_path,
+                    None,
+                    Default::default(),
+                    board.as_mut(),
+                    None,
+                );
+            }
+            Commands::DevWorker {
+                directory,
+                open,
+                resume,
+            } => {
+                let (reload, mut board) = dev_reload::DevReload::start(directory, open, resume)
+                    .unwrap_or_else(|error| {
+                        eprintln!("Could not start dev worker: {error}");
+                        std::process::exit(1);
+                    });
+                if !resume {
+                    print_live_board_prompt(board.endpoint());
+                }
+                if app::run(
+                    &mut desktop::DesktopWindow::open(false),
+                    None,
+                    None,
+                    Default::default(),
+                    Some(&mut board),
+                    Some(reload),
+                ) {
+                    std::process::exit(dev_reload::RELOAD_EXIT);
+                }
+            }
+            #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+            Commands::HotHost {
+                directory,
+                editor,
+                open,
+                background,
+            } => {
+                if let Err(error) =
+                    reload_host::run(&directory, &editor, open.as_deref(), background)
+                {
+                    eprintln!("In-place reload: {error}");
+                    std::process::exit(1);
+                }
             }
             Commands::Board { socket, command } => match board_command(socket, command) {
                 Ok(true) => {}
@@ -178,8 +215,33 @@ fn main() {
                 }
             },
         },
-        None => app::run(None, None, Default::default(), None),
+        None => {
+            app::run(
+                &mut desktop::DesktopWindow::open(false),
+                None,
+                None,
+                Default::default(),
+                None,
+                None,
+            );
+        }
     }
+}
+
+fn print_live_board_prompt(endpoint: &std::path::Path) {
+    eprintln!("Live board socket: {}", endpoint.display());
+    eprintln!(
+        "\nCopy this prompt to your agent and add your task:\n\n\
+         Help me with my open Draw-app board. First read the live board guide at `{}`.\n\
+         From that checkout, run `cargo run --locked --quiet -- board inspect` with \
+         `DRAW_APP_BOARD_SOCKET` set to `{}` to confirm you can see my board.\n\
+         Follow the guide for any edits I ask for. If I haven't given you a task, \
+         just confirm the connection without editing.\n",
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/live-board-agent-guide.md")
+            .display(),
+        endpoint.display(),
+    );
 }
 
 fn board_command(socket: Option<PathBuf>, command: BoardCommand) -> io::Result<bool> {

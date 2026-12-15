@@ -162,17 +162,31 @@ mod native {
             }
         }
 
+        fn queued_commands(&self) -> impl Iterator<Item = PressCommand> + '_ {
+            MenuEvent::receiver().try_iter().filter_map(|event| {
+                self.items.iter().find(|(item, _)| item.id() == event.id()).map(|(_, command)| *command)
+            })
+        }
+
         pub fn take_commands(&self, state: &State) -> Vec<PressCommand> {
-            MenuEvent::receiver()
-                .try_iter()
-                .filter_map(|event| {
-                    let (_, command) = self
-                        .items
-                        .iter()
-                        .find(|(item, _)| item.id() == event.id())?;
-                    enabled(*command, state).then_some(*command)
-                })
-                .collect()
+            self.queued_commands().filter(|command| enabled(*command, state)).collect()
+        }
+
+        #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+        pub fn exchange(&self, input: &[u8]) -> Vec<u8> {
+            if input.is_empty() {
+                return serde_json::to_vec(&self.queued_commands().collect::<Vec<_>>()).unwrap_or_default();
+            }
+            if let Ok(states) = serde_json::from_slice::<Vec<(PressCommand, bool)>>(input) {
+                for (item, command) in &self.items {
+                    if let Some((_, enabled)) = states.iter().find(|(key, _)| key == command) {
+                        if item.is_enabled() != *enabled {
+                            item.set_enabled(*enabled);
+                        }
+                    }
+                }
+            }
+            Vec::new()
         }
     }
 
@@ -191,3 +205,43 @@ mod native {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use native::NativeMenu;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) enum RuntimeMenu {
+    Local(NativeMenu),
+    #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+    Hosted(crate::reload_abi::Host),
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl RuntimeMenu {
+    pub fn install(window: &mut raylib::RaylibHandle, _reload: Option<&crate::dev_reload::DevReload>) -> Option<Self> {
+        #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+        if let Some(host) = _reload.and_then(crate::dev_reload::DevReload::host) {
+            return Some(Self::Hosted(host));
+        }
+        NativeMenu::install(window).map(Self::Local)
+    }
+
+    pub fn take_commands(&self, state: &State) -> Vec<PressCommand> {
+        match self {
+            Self::Local(menu) => menu.take_commands(state),
+            #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+            Self::Hosted(host) => serde_json::from_slice::<Vec<PressCommand>>(&host.request(crate::reload_abi::NATIVE_MENU, &[])).unwrap_or_default()
+                .into_iter().filter(|command| enabled(*command, state)).collect(),
+        }
+    }
+
+    pub fn update(&self, state: &State) {
+        match self {
+            Self::Local(menu) => menu.update(state),
+            #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
+            Self::Hosted(host) => {
+                let states: Vec<_> = MenuSection::ALL.iter().flat_map(|section| section.items()).map(|(command, _)| (*command, enabled(*command, state))).collect();
+                if let Ok(bytes) = serde_json::to_vec(&states) {
+                    host.request(crate::reload_abi::NATIVE_MENU, &bytes);
+                }
+            }
+        }
+    }
+}

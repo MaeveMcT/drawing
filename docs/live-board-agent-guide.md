@@ -9,6 +9,8 @@ Use the live board when the user asks you to draw, annotate, or revise their **o
 3. **Apply** a JSON array on stdin with `cargo run --locked --quiet -- board apply --revision REV`. Use the revision from the inspection you planned against. Submit one batch per coherent edit; the user can undo the entire batch in one step. On `conflict` or timeout, inspect again and reconcile before retrying. On `busy`, wait for the active gesture or text draft to end. On `invalid`, correct the reported edit before resubmitting.
 4. **Verify** `status: "applied"`, then inspect again to check the returned `created` IDs, labels, and bounds. Use `board watch` only when you need to respond to ongoing user changes; it streams JSON lines instead of editing the board.
 
+Keep the same socket path for a dev session. [In-place reload](../README.md#in-place-development-reload-macos) keeps the listener open; the [restart runner](../README.md#checkpoint-and-restart-development-reload) briefly disconnects it. In both modes, inspect again before submitting edits after a reload because the revision advances. Start `board watch` again if it disconnected.
+
 ## Example: two boxes joined by an arrow
 
 On a scratch board or with the user's approval to draw near the origin, apply [request-flow.json](examples/request-flow.json). On a populated board, check for free space and translate **all** example coordinates before applying. From the repository root, with `DRAW_APP_BOARD_SOCKET` set and `jq` installed:

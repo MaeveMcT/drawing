@@ -604,6 +604,7 @@ dependencies = [
  "clap",
  "env_logger",
  "image",
+ "libloading",
  "log",
  "muda",
  "objc2-app-kit",
