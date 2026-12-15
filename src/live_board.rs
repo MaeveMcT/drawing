@@ -1027,6 +1027,39 @@ mod tests {
     }
 
     #[test]
+    fn documented_review_marks_keep_their_text_and_stroke_styles() {
+        let edits =
+            serde_json::from_str(include_str!("../docs/examples/review-marks.json")).unwrap();
+        let mut state = State::default();
+        let mut board = Board::default();
+        let reply = board.respond(
+            &mut state,
+            Request::Apply { revision: 0, edits },
+            false,
+            &measure,
+        );
+        assert!(matches!(reply, Reply::Applied { created, .. } if created.len() == 6));
+
+        let mut labels = Vec::new();
+        let mut strokes = Vec::new();
+        for (_, thing) in state.drawing.things() {
+            match &thing.kind {
+                Renderable::Text(text) => labels.push((text.content.as_str(), text.size.0)),
+                Renderable::Stroke(stroke) => strokes.push(stroke),
+                kind => panic!("unexpected review object: {kind:?}"),
+            }
+        }
+        assert_eq!(
+            labels,
+            [("Review notes", 32), ("Ready to ship", 22), ("Check retry limit", 22)]
+        );
+        assert_eq!(strokes[0].points.len(), 3);
+        assert_eq!(strokes[1].points.first(), strokes[1].points.last());
+        assert_eq!(strokes[2].brush_size, 9.);
+        assert_eq!(rgba(strokes[2].color), [15, 98, 254, 96]);
+    }
+
+    #[test]
     fn agent_batch_is_one_undoable_edit_and_stale_writes_do_not_overwrite_human_work() {
         let mut state = State::default();
         Canvas::default().paste(

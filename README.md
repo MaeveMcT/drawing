@@ -149,7 +149,7 @@ printf '%s\n' '[{"op":"add_text","at":[-100,20],"text":"Agent note"}]' \
   | cargo run --locked -- board apply --revision 0
 ```
 
-An agent can add text or strokes, edit text, move objects, and delete them. The whole batch is undoable in one step. Stale batches are rejected, and editing waits until the user's gesture or text draft is finished. This works from an existing terminal; Draw-app does not embed a terminal or run commands from board content. See the [live board guide for agents](docs/live-board-agent-guide.md) for the edit reference, a box-and-arrow diagram, and clipboard workflows.
+An agent can add text or strokes, edit text, move objects, and delete them. The whole batch is undoable in one step. Stale batches are rejected, and editing waits until the user's gesture or text draft is finished. This works from an existing terminal; Draw-app does not embed a terminal or run commands from board content. See the [live board guide for agents](docs/live-board-agent-guide.md) for the edit reference and clipboard workflows, or the [recipes](docs/live-board-examples.md) for diagrams, brush marks, charts, grouped edits, and metadata.
 
 ### Project boards and recovery
 
