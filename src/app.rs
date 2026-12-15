@@ -82,7 +82,7 @@ pub fn run(
     replay_path: Option<PathBuf>,
     test_options: Option<TestSettings>,
     clipboard: BoardClipboard,
-    live_board: Option<&mut crate::live_board::LiveBoard>,
+    live_board: Option<crate::live_board::LiveBoard>,
     startup: Startup,
 ) -> bool {
     let (rl, thread) = window.context();
@@ -103,7 +103,7 @@ pub(crate) fn run_in_context(
     replay_path: Option<PathBuf>,
     test_options: Option<TestSettings>,
     mut clipboard: BoardClipboard,
-    mut live_board: Option<&mut crate::live_board::LiveBoard>,
+    mut live_board: Option<crate::live_board::LiveBoard>,
     startup: Startup,
 ) -> bool {
     let (mut dev_reload, launch) = match startup {
@@ -115,7 +115,7 @@ pub(crate) fn run_in_context(
         .as_ref()
         .is_some_and(|options| options.background);
     let mut tools = DebugTools::default();
-    let custom_keys = replay_path.is_none() && test_options.is_none();
+    let normal_session = replay_path.is_none() && test_options.is_none();
     let mut commands = CommandQueue::default();
     let mut notice = crate::gui::Notice::default();
 
@@ -123,7 +123,7 @@ pub(crate) fn run_in_context(
     let mut screen_height = rl.get_screen_height();
     // Replays use only recorded input and can run unattended.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let native_menu = if custom_keys {
+    let native_menu = if normal_session {
         crate::menus::RuntimeMenu::install(rl, dev_reload.as_ref())
     } else {
         None
@@ -226,14 +226,15 @@ pub(crate) fn run_in_context(
         })
     });
     let mut autosave =
-        (custom_keys && dev_reload.is_none()).then(|| Autosave::new(project, &state));
+        (normal_session && dev_reload.is_none()).then(|| Autosave::new(project, &state));
     if let Some(reload) = &mut dev_reload {
         reload.restore(&mut state, &mut brush);
     }
-    let mut ui = WhiteboardUi::default();
-    if custom_keys {
-        ui.keys = Shortcuts::load();
-    }
+    let mut ui = if normal_session {
+        WhiteboardUi::load_preferences()
+    } else {
+        WhiteboardUi::default()
+    };
     let mut replay_input = RecordedInput::default();
 
     if let Some(replay_path) = replay_path {
@@ -807,6 +808,17 @@ pub(crate) fn run_in_context(
                         &mut notice,
                     ),
                     Some(Effect::ToggleDock) => ui.toggle_dock(),
+                    Some(Effect::LiveBoard)
+                        if cfg!(unix) && normal_session && !state.is_playing_inputs =>
+                    {
+                        let dev_endpoint = dev_reload.as_ref().map(|reload| reload.board_endpoint());
+                        crate::live_board_ui::show(
+                            &mut live_board,
+                            dev_endpoint.as_deref(),
+                            &mut clipboard,
+                            &mut notice,
+                        );
+                    }
                     Some(Effect::ResetChrome) => ui.reset_positions(),
                     Some(Effect::CycleUiScale) => ui.cycle_scale(),
                     Some(Effect::ToggleLocations) => ui.toggle_locations(),
@@ -817,7 +829,7 @@ pub(crate) fn run_in_context(
                             state.mode = Mode::default();
                         }
                     }
-                    None | Some(Effect::PlayRecording) => {}
+                    None | Some(Effect::PlayRecording | Effect::LiveBoard) => {}
                 }
             }
             if input_active
@@ -958,6 +970,8 @@ pub(crate) fn run_in_context(
             last_mouse_pos = state.mouse_pos;
         }
 
+        ui.save_positions();
+
         if let Some(board) = &mut live_board {
             let busy = quit
                 || canvas.pointer_down()
@@ -996,8 +1010,9 @@ pub(crate) fn run_in_context(
         let save_status = autosave
             .as_ref()
             .map_or(SaveStatus::Manual, |save| save.status(&state));
-        if title.as_ref().is_none_or(|(path, modified, status)| {
-            path != &state.output_path || *modified != dirty || *status != save_status
+        let sharing = live_board.is_some();
+        if title.as_ref().is_none_or(|(path, modified, status, shared)| {
+            path != &state.output_path || *modified != dirty || *status != save_status || *shared != sharing
         }) {
             let suffix = match save_status {
                 SaveStatus::Manual => "",
@@ -1008,12 +1023,13 @@ pub(crate) fn run_in_context(
             rl.set_window_title(
                 rl_thread,
                 &format!(
-                    "{}{}{suffix} — Draw",
+                    "{}{}{suffix}{} — Draw",
                     if dirty { "* " } else { "" },
-                    document_name(&state)
+                    document_name(&state),
+                    if sharing { " · Live Board" } else { "" },
                 ),
             );
-            title = Some((state.output_path.clone(), dirty, save_status));
+            title = Some((state.output_path.clone(), dirty, save_status, sharing));
         }
 
         // Camera input runs after the canvas update. Draw the cursor against

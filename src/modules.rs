@@ -14,10 +14,12 @@ mod gui;
 mod icons;
 mod input;
 mod live_board;
+mod live_board_ui;
 mod media;
 mod menus;
 mod navigation;
 mod persistence;
+mod preferences;
 #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
 mod reload_abi;
 mod render;

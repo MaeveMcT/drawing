@@ -1,3 +1,5 @@
+use std::{fs::File, path::PathBuf};
+
 use raylib::{
     camera::Camera2D,
     color::Color,
@@ -5,6 +7,7 @@ use raylib::{
     math::{rrect, rvec2, Rectangle, Vector2},
     text::RaylibFont,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     commands::{HoldCommand, PressCommand},
@@ -166,7 +169,8 @@ impl HelpPanel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum SurfaceId {
     Dock,
     Details,
@@ -357,6 +361,8 @@ pub(crate) struct WhiteboardUi {
     focus: Option<Target>,
     gesture: Option<Gesture>,
     positions: Vec<(SurfaceId, Vector2)>,
+    positions_path: Option<PathBuf>,
+    positions_dirty: bool,
     scale_step: usize,
 }
 
@@ -377,12 +383,51 @@ impl Default for WhiteboardUi {
             focus: None,
             gesture: None,
             positions: Vec::new(),
+            positions_path: None,
+            positions_dirty: false,
             scale_step: 0,
         }
     }
 }
 
 impl WhiteboardUi {
+    pub(crate) fn load_preferences() -> Self {
+        Self {
+            keys: Shortcuts::load(),
+            ..Self::with_positions_file(crate::preferences::user_file(".draw-app-layout.json"))
+        }
+    }
+
+    fn with_positions_file(positions_path: Option<PathBuf>) -> Self {
+        let positions = positions_path
+            .as_ref()
+            .and_then(|path| File::open(path).ok())
+            .and_then(|file| serde_json::from_reader(std::io::BufReader::new(file)).ok())
+            .unwrap_or_default();
+        Self {
+            positions,
+            positions_path,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn save_positions(&mut self) {
+        // Moving a grip updates the preview every frame, but only write once
+        // the gesture ends. Keyboard moves and layout resets commit immediately.
+        if matches!(self.gesture, Some(Gesture::Drag { .. }))
+            || !std::mem::take(&mut self.positions_dirty)
+        {
+            return;
+        }
+        if let Some(path) = &self.positions_path {
+            if let Err(error) = crate::persistence::atomic_write(path, |out| {
+                Ok(serde_json::to_writer_pretty(out, &self.positions)?)
+            }) {
+                log::warn!("Could not save toolbar positions to {}: {error}", path.display());
+            }
+        }
+    }
+
     pub(crate) fn toggle_help(&mut self) {
         self.help = !self.help;
         if !self.help {
@@ -459,15 +504,24 @@ impl WhiteboardUi {
 
     fn move_surface(&mut self, layout: &Layout, id: SurfaceId, at: Vector2) {
         if let Some(at) = layout.move_destination(id, at) {
+            if layout.surface(id).is_some_and(|surface| {
+                at == rvec2(surface.bounds.x, surface.bounds.y)
+            }) {
+                return;
+            }
             if let Some((_, position)) = self
                 .positions
                 .iter_mut()
                 .find(|(surface, _)| *surface == id)
             {
+                if *position == at {
+                    return;
+                }
                 *position = at;
             } else {
                 self.positions.push((id, at));
             }
+            self.positions_dirty = true;
         }
     }
 
@@ -488,6 +542,7 @@ impl WhiteboardUi {
     }
 
     pub(crate) fn reset_positions(&mut self) {
+        self.positions_dirty |= !self.positions.is_empty();
         self.positions.clear();
         if matches!(
             self.gesture,
@@ -1664,6 +1719,51 @@ mod tests {
         let small = ui.layout(480, 360, &State::default(), &brush());
         let b = small.surface(SurfaceId::Dock).unwrap().bounds;
         assert!(b.x + b.width <= 480.0 - PADDING && b.y + b.height <= 360.0 - PADDING);
+    }
+
+    #[test]
+    fn panel_positions_survive_relaunch_and_can_be_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let reopen = || WhiteboardUi::with_positions_file(Some(path.clone()));
+        let mut ui = reopen();
+        let original = layout(&ui);
+        let default_dock = original.surface(SurfaceId::Dock).unwrap().bounds;
+        let grip = rvec2(220, 22);
+        let destination = grip + rvec2(80, 300);
+        ui.pointer(&original, grip, true, false);
+        ui.pointer(&original, destination, true, false);
+        ui.save_positions();
+        assert!(!path.exists());
+
+        ui.pointer(&layout(&ui), destination, false, false);
+        ui.save_positions();
+        let mut ui = reopen();
+        let restored = layout(&ui);
+        let dock = restored.surface(SurfaceId::Dock).unwrap().bounds;
+        assert_eq!(dock.x, default_dock.x + 80.0);
+        assert_eq!(dock.y, default_dock.y + 300.0);
+
+        ui.focus = Some(Command(ChangeBrushType(BrushType::Drawing)).into());
+        ui.move_focused(&restored, rvec2(16, 0));
+        ui.save_positions();
+        let mut ui = reopen();
+        assert_eq!(layout(&ui).surface(SurfaceId::Dock).unwrap().bounds.x, dock.x + 16.0);
+
+        ui.drawing_changed();
+        assert_eq!(layout(&ui).surface(SurfaceId::Dock).unwrap().bounds.y, dock.y);
+        ui.reset_positions();
+        ui.save_positions();
+        assert_eq!(layout(&reopen()).surface(SurfaceId::Dock).unwrap().bounds, default_dock);
+    }
+
+    #[test]
+    fn corrupt_panel_positions_fall_back_to_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        std::fs::write(&path, "not JSON").unwrap();
+        let ui = WhiteboardUi::with_positions_file(Some(path));
+        assert_eq!(layout(&ui).surfaces, layout(&WhiteboardUi::default()).surfaces);
     }
 
     #[test]

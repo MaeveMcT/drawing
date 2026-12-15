@@ -36,6 +36,7 @@ pub(crate) enum PressCommand {
     ToggleDock,
     ResetChrome,
     CycleUiScale,
+    LiveBoard,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -72,6 +73,7 @@ pub(crate) enum Effect {
     ToggleDock,
     ResetChrome,
     CycleUiScale,
+    LiveBoard,
 }
 
 impl PressCommand {
@@ -159,6 +161,7 @@ impl PressCommand {
             ToggleDock => return Some(Effect::ToggleDock),
             ResetChrome => return Some(Effect::ResetChrome),
             CycleUiScale => return Some(Effect::CycleUiScale),
+            LiveBoard => return Some(Effect::LiveBoard),
         }
         None
     }

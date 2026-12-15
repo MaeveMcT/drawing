@@ -56,7 +56,7 @@ enum Commands {
     Run {
         #[arg(long)]
         replay_path: Option<PathBuf>,
-        /// Share this window with an agent on a private local socket.
+        /// Enable Live Board at launch instead of from the View menu.
         #[arg(long, conflicts_with = "replay_path")]
         live_board: bool,
         /// Open/create an autosaved board under this project's .draw-app directory.
@@ -94,7 +94,7 @@ enum Commands {
     },
     /// Work with an already-open, opted-in drawing from a terminal.
     Board {
-        /// Socket path printed by `run --live-board` (or DRAW_APP_BOARD_SOCKET).
+        /// Socket path from View → Live Board (or DRAW_APP_BOARD_SOCKET).
         #[arg(long, global = true)]
         socket: Option<PathBuf>,
         #[command(subcommand)]
@@ -193,7 +193,7 @@ fn main() {
                     eprintln!("Could not open board: {error}");
                     std::process::exit(1);
                 });
-                let mut board = live_board.then(|| {
+                let board = live_board.then(|| {
                     live_board::LiveBoard::start().unwrap_or_else(|error| {
                         eprintln!("Could not start live board: {error}");
                         std::process::exit(1);
@@ -207,7 +207,7 @@ fn main() {
                     replay_path,
                     None,
                     Default::default(),
-                    board.as_mut(),
+                    board,
                     launch.map(app::Startup::Board).unwrap_or_default(),
                 );
             }
@@ -227,7 +227,7 @@ fn main() {
                 open,
                 resume,
             } => {
-                let (reload, mut board) = dev_reload::DevReload::start(directory, open, resume)
+                let (reload, board) = dev_reload::DevReload::start(directory, open, resume)
                     .unwrap_or_else(|error| {
                         eprintln!("Could not start dev worker: {error}");
                         std::process::exit(1);
@@ -240,7 +240,7 @@ fn main() {
                     None,
                     None,
                     Default::default(),
-                    Some(&mut board),
+                    Some(board),
                     app::Startup::Reload(reload),
                 ) {
                     std::process::exit(dev_reload::RELOAD_EXIT);
@@ -285,16 +285,8 @@ fn main() {
 fn print_live_board_prompt(endpoint: &std::path::Path) {
     eprintln!("Live board socket: {}", endpoint.display());
     eprintln!(
-        "\nCopy this prompt to your agent and add your task:\n\n\
-         Help me with my open Draw-app board. First read the live board guide at `{}`.\n\
-         From that checkout, run `cargo run --locked --quiet -- board inspect` with \
-         `DRAW_APP_BOARD_SOCKET` set to `{}` to confirm you can see my board.\n\
-         Follow the guide for any edits I ask for. If I haven't given you a task, \
-         just confirm the connection without editing.\n",
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/live-board-agent-guide.md")
-            .display(),
-        endpoint.display(),
+        "\nCopy this prompt to your agent and add your task:\n\n{}\n",
+        live_board_ui::agent_prompt(endpoint),
     );
 }
 

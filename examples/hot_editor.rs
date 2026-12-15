@@ -56,7 +56,7 @@ mod entry {
             }
         };
         reload.connect_host(launch.host);
-        let mut board = LiveBoard::connect_host(launch.host, identity);
+        let board = LiveBoard::connect_host(launch.host, identity);
         // The host lends its actual tokens for this synchronous window-thread
         // call. We neither own them nor create another Raylib context.
         let window = unsafe { &mut *launch.window.cast::<RaylibHandle>() };
@@ -67,7 +67,7 @@ mod entry {
             None,
             None,
             Default::default(),
-            Some(&mut board),
+            Some(board),
             app::Startup::Reload(reload),
         ) {
             abi::RELOAD

@@ -12,7 +12,7 @@ https://github.com/RMcTn/drawing/assets/18317099/b1c4285c-d16c-4665-9e13-d72e929
 The native Raylib canvas fills the window. The floating tool dock shows the active tool, current color and size; click the swatch to pick a color, or the size to open details and adjust it. In Text mode, the dock has a font dropdown and a separate size readout. The `…` menu holds file and background options.
 
 - **F2** hides or restores the interface without moving the canvas. **F3** toggles scrollable Locations, **F4** toggles the tool dock, and **/** opens shortcut help.
-- Drag a floating toolbar or panel by its dotted grip. With a control focused, **Alt/Option+Arrow** moves its panel; **F10** restores the default positions.
+- Drag a floating toolbar or panel by its dotted grip. With a control focused, **Alt/Option+Arrow** moves its panel; **View → Reset panel positions** (**F10** by default) restores the default positions. Panel positions are saved between launches in `~/.draw-app-layout.json`, not in the drawing. Command-line replays use the default layout.
 - **F9** or **… → UI size** cycles the interface through 100%, 125%, and 150% without zooming the canvas. A small window can limit the scale; make it larger to use the full setting.
 - In the color picker, **←/→** changes hue, **↑/↓** changes brightness, and **Shift+↑/↓** changes saturation. The current hex color appears below the palette.
 - **Tab** and **Shift+Tab** move focus between controls. **Enter** activates the focused control; during text entry it still finishes typing. **Esc** dismisses the color popover or clears control focus before it can close the window.
@@ -35,7 +35,7 @@ The native Raylib canvas fills the window. The floating tool dock shows the acti
 
 **File**, **Edit**, and **View** appear in the macOS menu bar and the Windows window menu. The dock’s **…** button opens the same menus in the canvas window on all platforms, including Linux.
 
-Click **?** or press **/**. Scroll the list or drag its scrollbar to find an action, then click its row and press the new combination, e.g. **Ctrl+Shift+D**. Use letters, digits, punctuation, or F1–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. Grouping, debug overlays, and the replay debugger’s pause and step controls are configurable here too. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Settings are stored in `~/.draw-app-keys.json`, not the drawing. Command-line replays simulate with defaults and never overwrite personal shortcuts. The interactive replay debugger uses your saved bindings for its live controls only.
+Click **?** or press **/**. Scroll the list or drag its scrollbar to find an action, then click its row and press the new combination, e.g. **Ctrl+Shift+D**. Use letters, digits, punctuation, or F1–F12 with any combination of Ctrl, Alt, Cmd/Super and Shift. Grouping, debug overlays, and the replay debugger’s pause and step controls are configurable here too. Conflicts identify the existing action; **Esc** cancels capture. Scroll to the bottom to reset all shortcuts. Press and hold actions share the same editor. Shortcuts are stored per user in `~/.draw-app-keys.json`. Sharing a drawing does not share your shortcuts. Command-line replays simulate with defaults and never overwrite personal shortcuts. The interactive replay debugger uses your saved bindings for its live controls only.
 
 ## Limitations
 #### Selection Tool
@@ -131,9 +131,11 @@ cargo run --locked
 
 ### Live board (macOS and Linux)
 
-Start an opted-in window with `cargo run --locked -- run --live-board`. It prints a private local socket path and a copyable prompt with the path to the agent guide. Paste the prompt into an agent session on the same machine and add your drawing task. Without a task, the prompt asks the agent to confirm the connection without editing.
+Open **View → Live Board…** in the native menu bar or the in-app View menu. Confirm **Enable**, then choose **Copy prompt**. Paste it into a coding agent running under your account on the same machine and add your drawing task. Without a task, the prompt asks the agent to confirm the connection without editing.
 
-To connect manually from a second terminal, set `DRAW_APP_BOARD_SOCKET` to the printed socket path and use:
+The window title shows when sharing is on. Open **View → Live Board…** again to copy the prompt or **Stop sharing**. Closing the window also stops sharing. To opt in at launch instead, `cargo run --locked -- run --live-board` prints the same prompt in the terminal.
+
+To connect manually from a second terminal, set `DRAW_APP_BOARD_SOCKET` to the socket path in the prompt and use:
 
 ```sh
 cargo run --locked -- board inspect
@@ -154,11 +156,11 @@ An agent can add text or strokes, edit text, move objects, and delete them. The 
 For a board that belongs to another project, point Draw-app at that project's directory:
 
 ```sh
-cargo run --locked -- run --project /path/to/project --live-board
-cargo run --locked -- run --project /path/to/project --board PROJ-123 --live-board
+cargo run --locked -- run --project /path/to/project
+cargo run --locked -- run --project /path/to/project --board PROJ-123
 ```
 
-The first command opens or creates `/path/to/project/.draw-app/boards/default.draw`; the second uses `PROJ-123.draw`. `--live-board` is optional and is required only to let an agent connect. Project boards are local by default: Draw-app creates a `.draw-app/.gitignore` if one doesn't exist. If you want to share a board in Git, explicitly add its `.draw` file. Only one Draw-app window can open a given board at a time in project mode. **Open** or **Save As** to a different file leaves project mode in that window.
+The first command opens or creates `/path/to/project/.draw-app/boards/default.draw`; the second uses `PROJ-123.draw`. Use **View → Live Board…** to share either board with an agent. Project boards are local by default: Draw-app creates a `.draw-app/.gitignore` if one doesn't exist. If you want to share a board in Git, explicitly add its `.draw` file. Only one Draw-app window can open a given board at a time in project mode. **Open** or **Save As** to a different file leaves project mode in that window.
 
 Project boards save automatically after committed edits and undo/redo, including agent batches. The title shows **Saving…**, **Saved**, or **Autosave failed**. Wait for **Saved** before forcibly terminating the process. Geometry previews and text drafts aren't saved. Draw-app writes an atomic replacement off the canvas thread and waits for the latest project save on a normal close.
 

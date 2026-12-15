@@ -50,7 +50,9 @@ impl MenuSection {
                 (ToggleClean, "Clean mode"),
                 (PickBackgroundColor, "Background…"),
                 (CycleUiScale, "Interface size"),
+                (ResetChrome, "Reset panel positions"),
                 (ToggleKeymapWindow, "Keyboard shortcuts"),
+                (LiveBoard, "Live Board…"),
             ],
         }
     }
@@ -67,6 +69,7 @@ pub(crate) fn enabled(command: PressCommand, state: &State) -> bool {
     let selected = &state.selected_things;
     let (undo, redo) = state.drawing.history_depths();
     match command {
+        LiveBoard => cfg!(unix),
         Undo => undo > 0,
         Redo => redo > 0,
         CutSelection | CopySelection | DuplicateSelection | DeleteSelection => !selected.is_empty(),

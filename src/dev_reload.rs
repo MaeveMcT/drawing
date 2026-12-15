@@ -77,6 +77,10 @@ impl DevReload {
         self.host
     }
 
+    pub(crate) fn board_endpoint(&self) -> PathBuf {
+        self.directory.join("board.sock")
+    }
+
     fn reload_requested(&self) -> io::Result<bool> {
         #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
         if let Some(host) = self.host {

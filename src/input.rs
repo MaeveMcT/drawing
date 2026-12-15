@@ -267,10 +267,7 @@ fn primary(code: i32) -> Option<KeyboardKey> {
 }
 impl Shortcuts {
     pub fn load() -> Self {
-        let path = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(|home| PathBuf::from(home).join(".draw-app-keys.json"));
-        Self::from_path(path)
+        Self::from_path(crate::preferences::user_file(".draw-app-keys.json"))
     }
     fn from_path(path: Option<PathBuf>) -> Self {
         let mut keys = Self {
