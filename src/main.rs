@@ -180,18 +180,14 @@ fn main() {
                 board: name,
                 recover,
             } => {
-                let launch = if let Some(path) = project {
-                    Some(autosave::Launch::project(
-                        &path,
-                        name.as_deref().unwrap_or("default"),
-                    ))
+                let startup = board_startup(if let Some(path) = project {
+                    autosave::Launch::project(&path, name.as_deref().unwrap_or("default")).map(Some)
+                } else if let Some(path) = recover {
+                    autosave::Launch::recovery(&path).map(Some)
+                } else if replay_path.is_none() {
+                    discover_default_board()
                 } else {
-                    recover.as_deref().map(autosave::Launch::recovery)
-                }
-                .transpose()
-                .unwrap_or_else(|error| {
-                    eprintln!("Could not open board: {error}");
-                    std::process::exit(1);
+                    Ok(None)
                 });
                 let board = live_board.then(|| {
                     live_board::LiveBoard::start().unwrap_or_else(|error| {
@@ -208,7 +204,7 @@ fn main() {
                     None,
                     Default::default(),
                     board,
-                    launch.map(app::Startup::Board).unwrap_or_default(),
+                    startup,
                 );
             }
             Commands::Recovery => match autosave::recoverable() {
@@ -270,16 +266,31 @@ fn main() {
             },
         },
         None => {
+            let startup = board_startup(discover_default_board());
             app::run(
                 &mut desktop::DesktopWindow::open(false),
                 None,
                 None,
                 Default::default(),
                 None,
-                app::Startup::Standard,
+                startup,
             );
         }
     }
+}
+
+fn discover_default_board() -> io::Result<Option<autosave::Launch>> {
+    autosave::Launch::existing_default(&std::env::current_dir()?)
+}
+
+fn board_startup(launch: io::Result<Option<autosave::Launch>>) -> app::Startup {
+    launch
+        .unwrap_or_else(|error| {
+            eprintln!("Could not open board: {error}");
+            std::process::exit(1);
+        })
+        .map(app::Startup::Board)
+        .unwrap_or_default()
 }
 
 fn print_live_board_prompt(endpoint: &std::path::Path) {

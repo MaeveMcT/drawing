@@ -26,6 +26,19 @@ pub(crate) struct ProjectBoard {
 }
 
 impl Launch {
+    pub fn existing_default(root: &Path) -> io::Result<Option<Self>> {
+        match fs::metadata(root.join(".draw-app/boards/default.draw")) {
+            Ok(metadata) if metadata.is_file() => {
+                let launch = Self::project(root, "default")?;
+                // Do not create a board if it disappeared before we acquired the lock.
+                Ok(matches!(launch, Self::Project(_, Some(_))).then_some(launch))
+            }
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn project(root: &Path, name: &str) -> io::Result<Self> {
         if name.is_empty()
             || name.len() > 64
@@ -360,6 +373,43 @@ mod tests {
                 title: title.into(),
                 ..BoardMetadata::default()
             }))]);
+    }
+
+    #[test]
+    fn default_board_discovery_only_opens_an_existing_board_in_the_launch_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        assert!(Launch::existing_default(&root).unwrap().is_none());
+        assert!(!root.join(".draw-app").exists());
+        drop(
+            Launch::project(&root, "named")
+                .unwrap()
+                .install(&mut State::default())
+                .unwrap(),
+        );
+        assert!(Launch::existing_default(&root).unwrap().is_none());
+
+        let mut original = State::default();
+        edit(&mut original, "Project board");
+        let lock = Launch::project(&root, "default")
+            .unwrap()
+            .install(&mut original)
+            .unwrap();
+        assert!(Launch::existing_default(&root).is_err());
+        drop(lock);
+        let subdirectory = root.join("subdirectory");
+        fs::create_dir(&subdirectory).unwrap();
+        assert!(Launch::existing_default(&subdirectory).unwrap().is_none());
+
+        let mut state = State::default();
+        let project = Launch::existing_default(&root)
+            .unwrap()
+            .unwrap()
+            .install(&mut state)
+            .unwrap();
+        assert!(project.is_some());
+        assert_eq!(state.project_root.as_ref(), Some(&root));
+        assert_eq!(state.drawing.metadata.title, "Project board");
     }
 
     #[test]

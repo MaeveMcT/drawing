@@ -153,7 +153,9 @@ An agent can add text or strokes, edit text, move objects, and delete them. The 
 
 ### Project boards and recovery
 
-For a board that belongs to another project, point Draw-app at that project's directory:
+Launching Draw-app from a directory with an existing `.draw-app/boards/default.draw` opens that board with autosave. A normal launch doesn't create a project board or search parent directories. Explicit `run --project` and `run --recover` take precedence; replays don't use project discovery.
+
+To create a project board or pick one explicitly:
 
 ```sh
 cargo run --locked -- run --project /path/to/project
