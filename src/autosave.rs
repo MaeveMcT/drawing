@@ -26,17 +26,8 @@ pub(crate) struct ProjectBoard {
 }
 
 impl Launch {
-    pub fn existing_default(root: &Path) -> io::Result<Option<Self>> {
-        match fs::metadata(root.join(".draw-app/boards/default.draw")) {
-            Ok(metadata) if metadata.is_file() => {
-                let launch = Self::project(root, "default")?;
-                // Do not create a board if it disappeared before we acquired the lock.
-                Ok(matches!(launch, Self::Project(_, Some(_))).then_some(launch))
-            }
-            Ok(_) => Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+    pub fn default_board(root: &Path) -> io::Result<Self> {
+        Self::project(root, "default")
     }
 
     pub fn project(root: &Path, name: &str) -> io::Result<Self> {
@@ -376,40 +367,43 @@ mod tests {
     }
 
     #[test]
-    fn default_board_discovery_only_opens_an_existing_board_in_the_launch_directory() {
+    fn normal_launch_creates_and_reopens_a_default_board_in_the_launch_directory() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        assert!(Launch::existing_default(&root).unwrap().is_none());
-        assert!(!root.join(".draw-app").exists());
-        drop(
-            Launch::project(&root, "named")
-                .unwrap()
-                .install(&mut State::default())
-                .unwrap(),
-        );
-        assert!(Launch::existing_default(&root).unwrap().is_none());
+        let path = root.join(".draw-app/boards/default.draw");
+        assert!(!path.exists());
 
         let mut original = State::default();
-        edit(&mut original, "Project board");
-        let lock = Launch::project(&root, "default")
+        let board = Launch::default_board(&root)
             .unwrap()
             .install(&mut original)
             .unwrap();
-        assert!(Launch::existing_default(&root).is_err());
-        drop(lock);
+        assert_eq!(original.output_path.as_ref(), Some(&path));
+        assert!(path.is_file());
+        assert!(Launch::default_board(&root).is_err());
+
+        let mut save = Autosave::new(board, &original);
+        edit(&mut original, "Project board");
+        assert!(save.flush_project(&mut original));
+        drop(save);
+
         let subdirectory = root.join("subdirectory");
         fs::create_dir(&subdirectory).unwrap();
-        assert!(Launch::existing_default(&subdirectory).unwrap().is_none());
-
-        let mut state = State::default();
-        let project = Launch::existing_default(&root)
+        let mut nested = State::default();
+        let _nested_board = Launch::default_board(&subdirectory)
             .unwrap()
-            .unwrap()
-            .install(&mut state)
+            .install(&mut nested)
             .unwrap();
-        assert!(project.is_some());
-        assert_eq!(state.project_root.as_ref(), Some(&root));
-        assert_eq!(state.drawing.metadata.title, "Project board");
+        assert_eq!(nested.project_root.as_ref(), Some(&subdirectory));
+        assert!(nested.drawing.metadata.is_empty());
+
+        let mut reopened = State::default();
+        let _board = Launch::default_board(&root)
+            .unwrap()
+            .install(&mut reopened)
+            .unwrap();
+        assert_eq!(reopened.output_path.as_ref(), Some(&path));
+        assert_eq!(reopened.drawing.metadata.title, "Project board");
     }
 
     #[test]

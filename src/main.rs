@@ -181,11 +181,15 @@ fn main() {
                 recover,
             } => {
                 let startup = board_startup(if let Some(path) = project {
-                    autosave::Launch::project(&path, name.as_deref().unwrap_or("default")).map(Some)
+                    match name.as_deref() {
+                        Some(name) => autosave::Launch::project(&path, name),
+                        None => autosave::Launch::default_board(&path),
+                    }
+                    .map(Some)
                 } else if let Some(path) = recover {
                     autosave::Launch::recovery(&path).map(Some)
                 } else if replay_path.is_none() {
-                    discover_default_board()
+                    launch_directory_board().map(Some)
                 } else {
                     Ok(None)
                 });
@@ -266,7 +270,7 @@ fn main() {
             },
         },
         None => {
-            let startup = board_startup(discover_default_board());
+            let startup = board_startup(launch_directory_board().map(Some));
             app::run(
                 &mut desktop::DesktopWindow::open(false),
                 None,
@@ -279,8 +283,8 @@ fn main() {
     }
 }
 
-fn discover_default_board() -> io::Result<Option<autosave::Launch>> {
-    autosave::Launch::existing_default(&std::env::current_dir()?)
+fn launch_directory_board() -> io::Result<autosave::Launch> {
+    autosave::Launch::default_board(&std::env::current_dir()?)
 }
 
 fn board_startup(launch: io::Result<Option<autosave::Launch>>) -> app::Startup {
