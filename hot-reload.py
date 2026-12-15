@@ -11,7 +11,7 @@ from tools.reload_build import ROOT, cargo_artifact, native_libraries
 
 HOST_FILES = (
     'Cargo.toml', 'Cargo.lock', 'build.rs', 'src/main.rs', 'src/desktop.rs',
-    'src/reload_host.rs', 'src/reload_abi.rs', 'src/media/av_player.m',
+    'src/reload_host.rs', 'src/reload_abi.rs', 'src/media/av_player.m', 'src/media/browser.m',
     'hot-reload.py', 'tools/reload_build.py',
 )
 

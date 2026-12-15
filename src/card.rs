@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use raylib::math::Rectangle;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,11 @@ impl CardTarget {
         }
     }
 
+    pub fn html_path(&self) -> Option<&Path> {
+        let Self::File(path) = self else { return None };
+        is_html(path).then_some(path)
+    }
+
     pub fn media_kind(&self) -> Option<MediaKind> {
         let Self::File(path) = self else { return None };
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
@@ -87,9 +92,31 @@ impl CardTarget {
             {
                 "PDF"
             }
+            _ if self.html_path().is_some() => "HTML FILE",
             _ => "LINKED FILE",
         }
     }
+}
+
+fn is_html(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
+/// Check again at activation; a saved path is not proof that a file still exists.
+pub(crate) fn resolve_html(path: &Path) -> Result<PathBuf, &'static str> {
+    if !path.is_absolute() || !is_html(path) {
+        return Err("HTML previews require an absolute .html or .htm path");
+    }
+    let path = path.canonicalize().map_err(|_| "Linked HTML file could not be found")?;
+    if !path.is_file() || !is_html(&path) {
+        return Err("The link must point to an HTML file");
+    }
+    if path.parent().and_then(Path::parent).is_none() {
+        return Err("Move the HTML file into a folder before previewing it");
+    }
+    Ok(path)
 }
 
 #[cfg(test)]

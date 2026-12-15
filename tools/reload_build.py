@@ -26,8 +26,9 @@ def native_libraries(with_media=False):
     source = Path(package['manifest_path']).parent / 'raylib'
     target = Path(metadata['target_directory'])
     native = ROOT / 'src/media/av_player.m'
+    browser = ROOT / 'src/media/browser.m'
     # Changing the resident native adapter gets a different install directory.
-    digest = '-' + hashlib.sha256(native.read_bytes()).hexdigest()[:12] if with_media else ''
+    digest = '-' + hashlib.sha256(native.read_bytes() + browser.read_bytes()).hexdigest()[:12] if with_media else ''
     build = target / f'shared-raylib-{package["version"]}-{host}{digest}'
     libraries = build / 'raylib'
     # The hidden-window test uses glfwInitHint, usually hidden by shared Raylib.
@@ -41,7 +42,8 @@ def native_libraries(with_media=False):
         output = libraries / f'.media-{os.getpid()}.dylib'
         try:
             subprocess.run([
-                'clang', '-dynamiclib', '-O2', '-fobjc-arc', native,
+                'clang', '-dynamiclib', '-O2', '-fobjc-arc', native, browser,
+                '-framework', 'WebKit', '-framework', 'AppKit',
                 '-framework', 'AVFoundation', '-framework', 'Foundation',
                 '-framework', 'CoreMedia', '-framework', 'CoreVideo',
                 '-install_name', '@rpath/libdraw_media.dylib', '-o', output,

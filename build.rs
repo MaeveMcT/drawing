@@ -9,6 +9,7 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{directory}");
     }
     println!("cargo:rerun-if-changed=src/media/av_player.m");
+    println!("cargo:rerun-if-changed=src/media/browser.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -20,10 +21,18 @@ fn main() {
     }
     cc::Build::new()
         .file("src/media/av_player.m")
+        .file("src/media/browser.m")
         .flag("-fobjc-arc")
         .opt_level(2)
         .compile("draw_av_player");
-    for name in ["AVFoundation", "CoreMedia", "CoreVideo", "Foundation"] {
+    for name in [
+        "AVFoundation",
+        "CoreMedia",
+        "CoreVideo",
+        "Foundation",
+        "AppKit",
+        "WebKit",
+    ] {
         println!("cargo:rustc-link-lib=framework={name}");
     }
 }

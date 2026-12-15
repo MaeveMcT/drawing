@@ -1,4 +1,5 @@
 mod app;
+mod workspace;
 mod autosave;
 mod board_metadata;
 mod canvas;

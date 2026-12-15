@@ -32,6 +32,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPa
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 muda = { version = "0.22.2", default-features = false }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+mime_guess = "2.0.5"
+raw-window-handle = "0.6.2"
+wry = { version = "0.57.3", default-features = false }
+
 [dependencies]
 arboard = "3.6.1"
 base64 = "0.22.1"
@@ -40,6 +45,7 @@ env_logger = "0.11.5"
 libloading = { version = "0.8.9", optional = true }
 log = "0.4.22"
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
+percent-encoding = "2.3.2"
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg"] }
 raylib = { version = "5.5.0", features = ["serde", "with_serde", "serde_json"] }
 rfd = "0.14.1"

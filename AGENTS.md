@@ -18,6 +18,10 @@ Native builds use CMake, a C toolchain, and bindgen/libclang through `raylib-sys
 
 **Live board:** For drawing diagrams, editing a user's selection, or working with pasted content, follow the [agent guide](docs/live-board-agent-guide.md).
 
+## Agent support for new features
+
+Ship agent support alongside every new or changed whiteboard feature. Through Live Board (`src/live_board.rs`), agents should be able to inspect relevant state, perform the action, and verify the result. Reuse the UI’s validation and undo behavior. Add regression tests for the agent workflow and update both the [agent guide](docs/live-board-agent-guide.md) and Pi’s built-in instructions (`src/workspace.rs`). If a step requires human interaction or permission, document the handoff and explain why.
+
 ## Where changes belong
 
 - **Frame loop and input:** `src/app.rs::run` routes screen-space input and converts canvas input to world coordinates. `src/input.rs` resolves shortcuts and supplies their chrome labels. `src/commands.rs` applies shared button and keyboard commands; edits wait for active canvas gestures to finish. Clipboard access lives in `src/clipboard.rs`. Raylib automation does not reliably reproduce `is_mouse_button_pressed`; derive gesture edges from polled held state.

@@ -28,7 +28,7 @@ pub(crate) fn show(
         let result = MessageDialog::new()
             .set_title("Enable Live Board?")
             .set_description(
-                "Allow a coding agent running under your account on this machine to read and edit drawings you open in this window. You can stop sharing at any time from View → Live Board.",
+                "Allow a coding agent running under your account on this machine to read and edit drawings you open in this window and load web views on macOS. You can stop sharing at any time from View → Live Board.",
             )
             .set_buttons(MessageButtons::OkCancelCustom("Enable".into(), "Cancel".into()))
             .show();

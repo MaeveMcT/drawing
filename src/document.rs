@@ -322,8 +322,10 @@ pub(crate) struct Text {
 }
 
 /// Older drawings stored locations as just {x, y}.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Location {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub x: f32,
     pub y: f32,
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
@@ -337,6 +339,7 @@ fn is_unit_scale(value: &f32) -> bool {
 impl Location {
     pub fn new(center: Vector2, zoom: f32) -> Self {
         Self {
+            name: String::new(),
             x: center.x,
             y: center.y,
             zoom,

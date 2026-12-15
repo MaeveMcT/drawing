@@ -575,6 +575,10 @@ impl WhiteboardUi {
             .max(1.0)
     }
 
+    pub(crate) fn popup_open(&self) -> bool {
+        self.menu || self.font_menu
+    }
+
     pub(crate) fn dismiss_font_menu(&mut self) -> bool {
         let was_open = std::mem::take(&mut self.font_menu);
         self.clear_focus_if(|target| matches!(target, Target::FontChoice(_)));
@@ -1539,7 +1543,25 @@ impl WhiteboardUi {
                     );
                 }
                 Face::Location(index) => {
-                    let location = state.drawing.locations[index];
+                    let location = &state.drawing.locations[index];
+                    if !location.name.is_empty() {
+                        let mut label: String = location
+                            .name
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(80)
+                            .collect();
+                        while font.measure_text(&label, 15., 0.).x > bounds.width - 24.
+                            && !label.is_empty()
+                        {
+                            label.pop();
+                        }
+                        if label != location.name {
+                            label.push('…');
+                        }
+                        text(drawing, font, &label, bounds.x + 8., cy - 8., 15., color);
+                        continue;
+                    }
                     let coordinate = |n: f32| {
                         if n.abs() < 100_000.0 {
                             format!("{n:.0}")

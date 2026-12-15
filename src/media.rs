@@ -1,5 +1,9 @@
 //! Session-only player. A media card's saved geometry and source stay in the drawing.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod browser;
 mod native;
+#[cfg(any(target_os = "windows", test))]
+mod preview_files;
 
 use std::time::{Duration, Instant};
 
@@ -14,6 +18,8 @@ use crate::{
 use native::{Clock, Player, Status};
 
 pub(crate) const AVAILABLE: bool = native::AVAILABLE;
+pub(crate) const HTML_PREVIEW_AVAILABLE: bool =
+    cfg!(any(target_os = "macos", target_os = "windows"));
 const FRAME_BYTES: usize = 1280 * 720 * 4;
 
 pub(crate) struct Controls {
@@ -98,6 +104,8 @@ enum Gesture {
 
 #[derive(Default)]
 pub(crate) struct Media {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    browsers: browser::Browsers,
     session: Option<Session>,
     gesture: Option<Gesture>,
 }
@@ -115,10 +123,62 @@ impl Media {
     }
 
     /// True when the target is handled inline on this platform.
-    pub fn activate(&mut self, state: &State, key: ThingKey) -> Result<bool, &'static str> {
+    pub fn activate(
+        &mut self,
+        state: &State,
+        key: ThingKey,
+        _rl: &mut RaylibHandle,
+    ) -> Result<bool, &'static str> {
         let Some(card) = card(state, key) else {
             return Ok(false);
         };
+        #[cfg(target_os = "macos")]
+        if let CardTarget::Web(url) = &card.target {
+            if !self.browsers.close(key) {
+                self.browsers.open(key, browser::Source::Web(url), _rl)?;
+            }
+            return Ok(true);
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(path) = card.target.html_path() {
+            if !self.browsers.close(key) {
+                let file = crate::card::resolve_html(path)?;
+                let root = file.parent().ok_or("Invalid HTML folder")?;
+                let confirmed = rfd::MessageDialog::new()
+                    .set_title("Open HTML preview?")
+                    .set_description(format!(
+                        "This runs the page’s scripts and allows it to load files from this folder. Only open HTML you trust.\n\nPage: {}\nFolder: {}",
+                        path.display(), root.display(),
+                    ))
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
+                if confirmed == rfd::MessageDialogResult::Ok {
+                    self.browsers.open(key, browser::Source::Html(&file), _rl)?;
+                }
+            }
+            return Ok(true);
+        }
+        self.activate_player(card, key)
+    }
+
+    pub fn reload_html(&mut self, state: &State) -> Result<(), &'static str> {
+        let &[key] = state.selected_things.as_slice() else {
+            return Err("Select one HTML card to reload");
+        };
+        if state
+            .card_target(key)
+            .and_then(CardTarget::html_path)
+            .is_none()
+        {
+            return Err("Select one HTML card to reload");
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        return self.browsers.reload(key);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        Err("HTML previews are available on macOS and Windows")
+    }
+
+    fn activate_player(&mut self, card: &Card, key: ThingKey) -> Result<bool, &'static str> {
         let (Some(kind), CardTarget::File(path)) = (card.target.media_kind(), &card.target) else {
             return Ok(false);
         };
@@ -140,7 +200,8 @@ impl Media {
         let player = Player::open(path, video).ok_or("Could not start the inline player")?;
         let clock = player.clock();
         // Stop any other player before this one can produce audio.
-        self.clear();
+        self.session = None;
+        self.gesture = None;
         player.play(true);
         self.session = Some(Session {
             key,
@@ -174,12 +235,12 @@ impl Media {
                     Ok(())
                 }
                 Gesture::Play(key) => {
-                    if card(state, key).is_some_and(|card| {
+                    if let Some(card) = card(state, key).filter(|card| {
                         Controls::new(card.rect)
                             .play
                             .check_collision_point_rec(position)
                     }) {
-                        self.activate(state, key).map(|_| ())
+                        self.activate_player(card, key).map(|_| ())
                     } else {
                         Ok(())
                     }
@@ -249,12 +310,21 @@ impl Media {
         (self.gesture.is_some(), Ok(()))
     }
 
-    pub fn tick(&mut self, state: &State, rl: &mut RaylibHandle, thread: &RaylibThread) {
+    pub fn tick(
+        &mut self,
+        state: &State,
+        rl: &mut RaylibHandle,
+        thread: &RaylibThread,
+        _hide_web: bool,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.browsers.position(state, rl, _hide_web || rl.is_window_minimized());
         let Some(session) = &mut self.session else {
             return;
         };
         if card(state, session.key).is_none() {
-            self.clear();
+            self.session = None;
+            self.gesture = None;
             return;
         }
         session.clock = session.player.clock();

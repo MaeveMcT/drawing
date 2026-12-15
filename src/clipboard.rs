@@ -188,6 +188,31 @@ fn file_list_keeps_images_and_linked_files_in_order_and_reports_missing_files() 
 }
 
 #[test]
+fn dropped_html_is_a_linked_card_at_the_pointer() {
+    use crate::{canvas::Canvas, document::Renderable, state::State};
+    use raylib::prelude::Vector2;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my page.HtM");
+    std::fs::write(&path, "<!doctype html><script>window.loaded = true</script>").unwrap();
+    let batch = ClipboardItems::files([path.clone()]);
+    assert_eq!(batch.skipped, 0);
+    let mut state = State::default();
+    Canvas::default().paste_many(&mut state, Vector2::new(12., 34.), batch.items);
+    let [key] = state.selected_things.as_slice() else {
+        panic!("dropped card should be selected");
+    };
+    let Renderable::Card(card) = &state.drawing.thing(*key).unwrap().kind else {
+        panic!("expected an HTML card");
+    };
+    assert_eq!((card.rect.x, card.rect.y), (12., 34.));
+    assert_eq!(card.target.html_path(), Some(path.as_path()));
+    assert_eq!(card.target.kind_label(), "HTML FILE");
+    state.drawing.undo();
+    assert_eq!(state.drawing.things().count(), 0);
+}
+
+#[test]
 fn dropped_jpeg_becomes_a_portable_png() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("label.jpg");

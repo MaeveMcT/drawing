@@ -58,6 +58,14 @@ pub(crate) enum Scope {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Edit {
+    AddWebView {
+        at: [f32; 2],
+        url: String,
+    },
+    AddHtmlFile {
+        at: [f32; 2],
+        path: String,
+    },
     AddText {
         at: [f32; 2],
         text: String,
@@ -210,6 +218,7 @@ struct Board {
     revision: u64,
     document: u64,
     observed: Option<Observation>,
+    pending_web_views: Vec<ThingKey>,
 }
 
 #[derive(PartialEq)]
@@ -250,6 +259,7 @@ impl Board {
         self.revision += 1;
         self.document += 1;
         self.observed = None;
+        self.pending_web_views.clear();
     }
 
     fn id(&self, key: ThingKey) -> String {
@@ -466,6 +476,11 @@ impl Board {
             Request::Apply { edits, .. } => match self.prepare(state, edits) {
                 Ok(edits) => {
                     let created = state.drawing.commit_batch(edits);
+                    // Queue remote views only after the entire batch commits. Local scripts
+                    // require explicit activation and consent in the UI.
+                    self.pending_web_views.extend(created.iter().copied().filter(|&key| {
+                        matches!(state.card_target(key), Some(crate::card::CardTarget::Web(_)))
+                    }));
                     // Do not take over the user's selection or active tool. Just
                     // remove selected objects that no longer exist on the board.
                     if state
@@ -498,6 +513,9 @@ impl Board {
             return Err(format!("send between 1 and {MAX_EDITS} edits"));
         }
         let mut deleted = HashSet::new();
+        if edits.iter().filter(|e| matches!(e, Edit::AddWebView { .. })).count() > 8 {
+            return Err("send at most 8 web views per batch".into());
+        }
         let mut prepared = Vec::with_capacity(edits.len());
         for (index, edit) in edits.into_iter().enumerate() {
             let key = |id: &str| {
@@ -509,6 +527,22 @@ impl Board {
                 }
             };
             let item = match edit {
+                Edit::AddWebView { at, url } => add_web_view(state, at, url),
+                Edit::AddHtmlFile { at, path } => {
+                    use crate::card::{resolve_html, CardTarget};
+                    check_text(&path).and_then(|()| {
+                        let path = std::path::PathBuf::from(path);
+                        resolve_html(&path)?;
+                        let card = crate::canvas::card_at(
+                            state,
+                            check_vector(at)?,
+                            CardTarget::File(path),
+                        );
+                        Ok(BoardEdit::Add(Thing {
+                            kind: Renderable::Card(card),
+                        }))
+                    })
+                },
                 Edit::AddText {
                     at,
                     text,
@@ -655,6 +689,18 @@ fn ink(color: Option<[u8; 4]>) -> Color {
         .unwrap_or(Color::BLACK)
 }
 
+fn add_web_view(state: &State, at: [f32; 2], url: String) -> Result<BoardEdit, String> {
+    use crate::card::CardTarget;
+    check_text(&url)?;
+    let parsed = CardTarget::web_url(&url)
+        .ok_or("web views require an absolute HTTP(S) URL")?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("web view URLs must not contain credentials".into());
+    }
+    let card = crate::canvas::card_at(state, check_vector(at)?, CardTarget::Web(url));
+    Ok(BoardEdit::Add(Thing { kind: Renderable::Card(card) }))
+}
+
 fn add_text(
     at: [f32; 2],
     text: String,
@@ -744,7 +790,7 @@ impl LiveBoard {
         Self { transport, board: Board {
             revision: identity.revision,
             document: identity.document,
-            observed: None,
+            ..Board::default()
         } }
     }
 
@@ -762,6 +808,46 @@ impl LiveBoard {
             #[cfg(all(target_os = "macos", feature = "shared-raylib"))]
             Transport::Host(_) => unreachable!("the reload host owns the endpoint"),
         }
+    }
+
+    pub fn prompt_context(
+        &self,
+        state: &State,
+        pointer: Vector2,
+        measure: &impl Fn(&Text) -> Vector2,
+    ) -> serde_json::Value {
+        let view = viewport(state.camera);
+        let selected: Vec<_> = state
+            .selected_things
+            .iter()
+            .map(|&k| self.board.id(k))
+            .collect();
+        let under_pointer: Vec<_> = state
+            .drawing
+            .things()
+            .filter_map(|(key, thing)| {
+                let bounds = thing.bounding_box(measure)?.rect();
+                bounds
+                    .check_collision_point_rec(pointer)
+                    .then(|| self.board.id(key))
+            })
+            .take(16)
+            .collect();
+        let nearby: Vec<_> = state
+            .drawing
+            .locations
+            .iter()
+            .filter(|p| {
+                view.bounds
+                    .check_collision_point_rec(Vector2::new(p.x, p.y))
+            })
+            .take(32)
+            .collect();
+        serde_json::json!({"viewport":view,"pointer_world":[pointer.x,pointer.y],"bounds_at_pointer":under_pointer,"selection":selected,"visible_locations":nearby})
+    }
+
+    pub fn take_web_views(&mut self) -> Vec<ThingKey> {
+        std::mem::take(&mut self.board.pending_web_views)
     }
 
     pub fn replaced_drawing(&mut self) {
@@ -843,6 +929,104 @@ mod tests {
             size: None,
             color: None,
         }
+    }
+
+    #[test]
+    fn web_views_open_only_after_a_valid_commit_and_undo_with_the_batch() {
+        let mut state = State::default();
+        state.camera.zoom = 2.;
+        let mut board = Board::default();
+        let url = "https://jira.example.com/browse/PROD-1234";
+        let view = |url: &str| serde_json::from_value(serde_json::json!({
+            "op": "add_web_view", "url": url, "at": [12, 34]
+        })).unwrap();
+        for invalid in ["file:///tmp/file", "javascript:alert(1)", "https://u:p@example.com"] {
+            let request = Request::Apply {
+                revision: 0,
+                edits: vec![view(url), view(invalid)],
+            };
+            assert!(matches!(board.respond(&mut state, request, false, &measure),
+                Reply::Error { code: ErrorCode::Invalid, .. }));
+            assert!(board.pending_web_views.is_empty());
+            assert_eq!(state.drawing.things().count(), 0);
+        }
+        let request = Request::Apply {
+            revision: 0,
+            edits: vec![label("Ticket"), view(url)],
+        };
+        let Reply::Applied { created, .. } = board.respond(&mut state, request, false, &measure)
+        else { panic!("web view not created") };
+        let pending = std::mem::take(&mut board.pending_web_views);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(board.id(pending[0]), created[1]);
+        let query = Request::Query {
+            since: None,
+            scope: Scope::Ids(vec![created[1].clone()]),
+            offset: 0,
+        };
+        let Reply::Board { objects, .. } = board.respond(&mut state, query, false, &measure)
+        else { panic!("missing card") };
+        assert_eq!(objects[0].bounds, Some(Rectangle::new(12., 34., 130., 32.)));
+        assert!(matches!(&objects[0].details, Some(Details::Card {
+            target_kind, target: Some(target)
+        }) if target_kind == "url" && target == url));
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 0);
+        state.drawing.redo();
+        assert_eq!(state.drawing.things().count(), 2);
+        assert!(board.pending_web_views.is_empty());
+    }
+
+    #[test]
+    fn html_file_card_is_inspectable_and_undoable_but_never_queues_a_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my page.HTML");
+        std::fs::write(&path, "<script>document.title = 'Preview';</script>").unwrap();
+        let mut state = State::default();
+        let mut board = Board::default();
+        let add = |path: &std::path::Path| {
+            serde_json::from_value(serde_json::json!({
+                "op": "add_html_file", "path": path, "at": [12, 34]
+            }))
+            .unwrap()
+        };
+        let invalid = Request::Apply {
+            revision: 0,
+            edits: vec![add(&path), add(&dir.path().join("missing.htm"))],
+        };
+        assert!(matches!(
+            board.respond(&mut state, invalid, false, &measure),
+            Reply::Error {
+                code: ErrorCode::Invalid,
+                ..
+            }
+        ));
+        assert_eq!(state.drawing.things().count(), 0);
+        let request = Request::Apply {
+            revision: 0,
+            edits: vec![add(&path)],
+        };
+        let Reply::Applied { created, .. } = board.respond(&mut state, request, false, &measure)
+        else {
+            panic!("HTML card not created")
+        };
+        assert!(board.pending_web_views.is_empty());
+        let query = Request::Query {
+            since: None,
+            scope: Scope::Ids(created),
+            offset: 0,
+        };
+        let Reply::Board { objects, .. } = board.respond(&mut state, query, false, &measure)
+        else {
+            panic!("HTML card not inspectable")
+        };
+        assert!(matches!(&objects[0].details, Some(Details::Card { target_kind, target: Some(target) })
+            if target_kind == "file" && Some(target.as_str()) == path.to_str()));
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 0);
+        state.drawing.redo();
+        assert_eq!(state.drawing.things().count(), 1);
+        assert!(board.pending_web_views.is_empty());
     }
 
     #[test]

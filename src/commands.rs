@@ -31,12 +31,15 @@ pub(crate) enum PressCommand {
     UngroupSelection,
     Paste,
     OpenCard,
+    ReloadHtml,
     ToggleClean,
     ToggleLocations,
     ToggleDock,
     ResetChrome,
     CycleUiScale,
     LiveBoard,
+    AskPi,
+    NameLocation,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -68,12 +71,15 @@ pub(crate) enum Effect {
     CopySelection { cut: bool },
     Paste,
     OpenCard,
+    ReloadHtml,
     ToggleClean,
     ToggleLocations,
     ToggleDock,
     ResetChrome,
     CycleUiScale,
     LiveBoard,
+    AskPi,
+    NameLocation,
 }
 
 impl PressCommand {
@@ -156,12 +162,15 @@ impl PressCommand {
             LoadAndPlayRecordedInputs => return Some(Effect::PlayRecording),
             Paste => return Some(Effect::Paste),
             OpenCard => return Some(Effect::OpenCard),
+            ReloadHtml => return Some(Effect::ReloadHtml),
             ToggleClean => return Some(Effect::ToggleClean),
             ToggleLocations => return Some(Effect::ToggleLocations),
             ToggleDock => return Some(Effect::ToggleDock),
             ResetChrome => return Some(Effect::ResetChrome),
             CycleUiScale => return Some(Effect::CycleUiScale),
             LiveBoard => return Some(Effect::LiveBoard),
+            AskPi => return Some(Effect::AskPi),
+            NameLocation => return Some(Effect::NameLocation),
         }
         None
     }

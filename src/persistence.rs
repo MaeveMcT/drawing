@@ -528,7 +528,7 @@ mod tests {
         };
         other.camera.target = rvec2(10, 20);
         let bookmark = crate::document::Location::new(rvec2(50, 60), 256.);
-        other.drawing.locations.push(bookmark);
+        other.drawing.locations.push(bookmark.clone());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("opened.sav");
         save(&other, &path).unwrap();

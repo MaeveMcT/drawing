@@ -688,7 +688,7 @@ pub(crate) fn thing_at<'a>(
         .max_by_key(|(_, thing)| thing.kind.render_layer())
 }
 
-fn card_at(state: &State, position: Vector2, target: CardTarget) -> Card {
+pub(crate) fn card_at(state: &State, position: Vector2, target: CardTarget) -> Card {
     use crate::card::MediaKind;
     let pixel = state.units_per_pixel();
     let (width, height) = match target.media_kind() {

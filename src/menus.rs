@@ -41,10 +41,13 @@ impl MenuSection {
                 (GroupSelection, "Group"),
                 (UngroupSelection, "Ungroup"),
                 (OpenCard, "Open Link or File…"),
+                (ReloadHtml, "Reload HTML Preview"),
             ],
             Self::View => &[
                 (FitAll, "Fit all content"),
                 (NextArea, "Next area"),
+                (NameLocation, "Name this location…"),
+                (AskPi, "Ask Pi…"),
                 (ToggleLocations, "Toggle locations"),
                 (ToggleDock, "Toggle tools"),
                 (ToggleClean, "Clean mode"),
@@ -69,12 +72,14 @@ pub(crate) fn enabled(command: PressCommand, state: &State) -> bool {
     let selected = &state.selected_things;
     let (undo, redo) = state.drawing.history_depths();
     match command {
-        LiveBoard => cfg!(unix),
+        LiveBoard | AskPi => cfg!(unix),
         Undo => undo > 0,
         Redo => redo > 0,
         CutSelection | CopySelection | DuplicateSelection | DeleteSelection => !selected.is_empty(),
         GroupSelection => selected.len() >= 2,
         OpenCard => state.selected_card_target().is_some(),
+        ReloadHtml => crate::media::HTML_PREVIEW_AVAILABLE
+            && state.selected_card_target().and_then(crate::card::CardTarget::html_path).is_some(),
         UngroupSelection => {
             !selected.is_empty() && state.drawing.groups_intersecting(selected).next().is_some()
         }

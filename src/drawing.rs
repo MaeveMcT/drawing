@@ -66,6 +66,20 @@ impl Drawing {
         self.revision
     }
 
+    pub fn name_location(&mut self, index: usize, name: &str) {
+        let name: String = name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect();
+        if self.locations[index].name != name {
+            self.locations[index].name = name;
+            self.checkpoint = None;
+            self.revision += 1;
+        }
+    }
+
     pub fn mark_saved(&mut self) {
         self.checkpoint = Some((
             self.undo_actions.len(),

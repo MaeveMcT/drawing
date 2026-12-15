@@ -126,6 +126,13 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
     ("Save as...", Chord(KEY_S, CTRL | ALT), Press(SaveAs)),
     ("Open drawing", Chord(KEY_O, CTRL), Press(Load)),
     ("Mark location", Chord(KEY_U, 0), Press(RecordLocation)),
+    (
+        "Name this location",
+        Chord(KEY_U, SHIFT),
+        Press(NameLocation),
+    ),
+    ("Ask Pi", Chord(KEY_K, SUPER), Press(AskPi)),
+    ("Ask Pi (alternate)", Chord(KEY_K, CTRL), Press(AskPi)),
     ("Mark & next area", Chord(KEY_N, 0), Press(NextArea)),
     ("Show locations", Chord(KEY_F3, 0), Press(ToggleLocations)),
     ("Hide/show UI", Chord(KEY_F2, 0), Press(ToggleClean)),
@@ -229,6 +236,16 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
         "Open selected link or file (alternate)",
         Chord(KEY_O, SUPER | SHIFT),
         Press(OpenCard),
+    ),
+    (
+        "Reload selected HTML preview",
+        Chord(KEY_R, CTRL | SHIFT),
+        Press(ReloadHtml),
+    ),
+    (
+        "Reload selected HTML preview (alternate)",
+        Chord(KEY_R, SUPER | SHIFT),
+        Press(ReloadHtml),
     ),
 ];
 pub const COUNT: usize = DEFAULTS.len();

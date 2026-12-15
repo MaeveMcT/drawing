@@ -270,6 +270,8 @@ pub(crate) fn run_in_context(
     let mut canvas = Canvas::default();
     let mut renderer = CanvasRenderer::default();
     let mut media = crate::media::Media::default();
+    let mut workspace = crate::workspace::Workspace::default();
+    let mut dismissing_panel = false;
     let mut last_mouse_pos = if replay_debugger.is_some() || background {
         state.mouse_pos
     } else {
@@ -351,7 +353,34 @@ pub(crate) fn run_in_context(
         let mut pick_ink = false;
         let mut stress_seeds = Vec::new();
 
-        if did_simulate {
+        if workspace.poll() {
+            notice.show("Pi finished — open Ask Pi for the reply");
+        }
+        if workspace.active() || dismissing_panel {
+            // Consume the closing key and mouse release before returning input to the canvas.
+            ui.keys.resolve(|key| rl.is_key_down(key));
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if let Some(menu) = &native_menu {
+                let _ = menu.take_commands(&state);
+            }
+            if workspace.active() {
+                let endpoint = dev_reload.as_ref().map(|reload| reload.board_endpoint());
+                workspace.input(
+                    rl,
+                    &mut state,
+                    &mut clipboard,
+                    &mut live_board,
+                    endpoint.as_deref(),
+                    &measure_text,
+                    &mut notice,
+                );
+            }
+            dismissing_panel = !workspace.active()
+                && (rl.is_key_down(KeyboardKey::KEY_ESCAPE)
+                    || rl.is_key_down(KeyboardKey::KEY_ENTER)
+                    || rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT));
+            last_activity = Instant::now();
+        } else if did_simulate {
             state.mouse_pos = simulated_mouse_pos;
 
             let mut color_picker_closed_this_frame = false;
@@ -623,7 +652,7 @@ pub(crate) fn run_in_context(
                 },
             );
             if let Some(key) = activated_card.filter(|_| media_live) {
-                match media.activate(&state, key) {
+                match media.activate(&state, key, rl) {
                     Ok(true) => {}
                     Ok(false) => activate_card(state.card_target(key), false, &mut notice),
                     Err(message) => notice.show(message),
@@ -730,6 +759,9 @@ pub(crate) fn run_in_context(
                         }
                     }
                     Some(Effect::Quit) => quit = true,
+                    Some(Effect::Open) if workspace.running() => {
+                        notice.show("Wait for Pi to finish or stop sharing first")
+                    }
                     Some(Effect::Open) => {
                         if let Some(save) = &mut autosave {
                             save.flush_project(&mut state);
@@ -745,6 +777,7 @@ pub(crate) fn run_in_context(
                                     if let Some(save) = &mut autosave {
                                         save.detach(&mut state);
                                     }
+                                    workspace = Default::default();
                                     state.open(drawing, path);
                                     if let Some(board) = &mut live_board {
                                         board.replaced_drawing();
@@ -807,7 +840,30 @@ pub(crate) fn run_in_context(
                         test_options.is_some() || state.is_playing_inputs,
                         &mut notice,
                     ),
+                    Some(Effect::ReloadHtml) => {
+                        if media_live {
+                            if let Err(message) = media.reload_html(&state) {
+                                notice.show(message);
+                            }
+                        }
+                    }
                     Some(Effect::ToggleDock) => ui.toggle_dock(),
+                    Some(effect @ (Effect::AskPi | Effect::NameLocation)) => {
+                        if normal_session
+                            && !state.is_playing_inputs
+                            && !state.is_recording_inputs
+                            && !picker_is_open
+                            && !left_down
+                            && !middle_gesture.canvas_owned
+                            && !right_gesture.canvas_owned
+                        {
+                            workspace.open(
+                                &state,
+                                mouse_drawing_pos,
+                                matches!(effect, Effect::NameLocation),
+                            );
+                        }
+                    }
                     Some(Effect::LiveBoard)
                         if cfg!(unix) && normal_session && !state.is_playing_inputs =>
                     {
@@ -818,6 +874,9 @@ pub(crate) fn run_in_context(
                             &mut clipboard,
                             &mut notice,
                         );
+                        if live_board.is_none() {
+                            workspace = Default::default();
+                        }
                     }
                     Some(Effect::ResetChrome) => ui.reset_positions(),
                     Some(Effect::CycleUiScale) => ui.cycle_scale(),
@@ -979,6 +1038,13 @@ pub(crate) fn run_in_context(
                 || state.is_playing_inputs
                 || state.is_recording_inputs;
             board.poll(&mut state, busy, &measure_text);
+            for key in board.take_web_views() {
+                if normal_session && cfg!(target_os = "macos") {
+                    if let Err(message) = media.activate(&state, key, rl) {
+                        notice.show(message);
+                    }
+                }
+            }
             if let Some(reload) = dev_reload.as_ref().filter(|_| !busy) {
                 let mouse_held = [
                     MouseButton::MOUSE_BUTTON_LEFT,
@@ -1035,7 +1101,17 @@ pub(crate) fn run_in_context(
         // Camera input runs after the canvas update. Draw the cursor against
         // the final view, not the previous frame's world coordinates.
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
-        media.tick(&state, rl, rl_thread);
+        media.tick(
+            &state,
+            rl,
+            rl_thread,
+            workspace.active()
+                || ui.popup_open()
+                || color_picker_info.is_some()
+                || state.mode == Mode::PickingBackgroundColor
+                || state.is_playing_inputs
+                || state.is_recording_inputs,
+        );
         renderer.prepare(&mut state, &canvas, &font, rl, rl_thread);
 
         {
@@ -1141,6 +1217,7 @@ pub(crate) fn run_in_context(
             }
             drawing.gui_unlock();
 
+            workspace.draw(&mut drawing, &ui_font, &state, sharing);
             notice.draw(&mut drawing, &ui_font);
             if let Some(writer) = trace
                 .as_mut()
@@ -1471,7 +1548,12 @@ fn next_area(state: &mut State, width: f32, measure: &impl Fn(&Text) -> Vector2)
         .chain(state.drawing.locations.iter().map(|p| p.x + half))
         .fold(current.x + half, f32::max);
     let bookmark = crate::document::Location::new(current, state.camera.zoom);
-    if !state.drawing.locations.contains(&bookmark) {
+    if !state
+        .drawing
+        .locations
+        .iter()
+        .any(|p| p.x == bookmark.x && p.y == bookmark.y && p.zoom == bookmark.zoom)
+    {
         state.drawing.locations.push(bookmark);
     }
     state.camera.target.x = right + half * 1.15;
