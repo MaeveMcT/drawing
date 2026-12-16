@@ -6,7 +6,7 @@ include!("../src/modules.rs");
 
 #[cfg(target_os = "macos")]
 mod entry {
-    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use raylib::prelude::{RaylibHandle, RaylibThread};
 
@@ -20,12 +20,12 @@ mod entry {
     const _: () = assert!(std::mem::size_of::<RaylibHandle>() == 0);
     const _: () = assert!(std::mem::size_of::<RaylibThread>() == 0);
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "C" fn draw_hot_version() -> u32 {
         abi::VERSION
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub unsafe extern "C" fn draw_hot_validate(directory: Bytes) -> u32 {
         catch_unwind(|| {
             match DevReload::prepare(unsafe { directory.as_path() }.to_owned(), None, true) {
@@ -39,7 +39,7 @@ mod entry {
         .unwrap_or(0)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub unsafe extern "C" fn draw_hot_run(launch: *const Launch) -> i32 {
         catch_unwind(AssertUnwindSafe(|| unsafe { run(&*launch) })).unwrap_or(abi::FAILED)
     }

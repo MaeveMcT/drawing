@@ -186,7 +186,7 @@ impl Drawing {
     pub fn groups_intersecting<'a>(
         &'a self,
         keys: &[ThingKey],
-    ) -> impl Iterator<Item = &'a Vec<ThingKey>> {
+    ) -> impl Iterator<Item = &'a Vec<ThingKey>> + use<'a> {
         let keys: HashSet<_> = keys.iter().copied().collect();
         self.groups
             .iter()

@@ -8,8 +8,8 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    cases::{Check, Evidence, Failure},
     Color,
+    cases::{Check, Evidence, Failure},
 };
 
 const CYAN: &str = "1;36";
@@ -230,8 +230,10 @@ impl Report {
             }
             println!("{}", self.ink(CYAN, "╰─"));
         } else {
-            println!("\nSummary: {} passed, {failed} failed, {} skipped in {elapsed:.2}s (including build if needed).",
-                     self.passed, self.skipped);
+            println!(
+                "\nSummary: {} passed, {failed} failed, {} skipped in {elapsed:.2}s (including build if needed).",
+                self.passed, self.skipped
+            );
             for (name, reason) in &self.failed {
                 println!("  FAIL {name}: {reason}");
             }

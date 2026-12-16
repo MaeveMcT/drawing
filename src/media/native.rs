@@ -20,7 +20,7 @@ pub(super) struct Clock {
 mod platform {
     use super::*;
     use std::{
-        ffi::{c_char, c_void, CString},
+        ffi::{CString, c_char, c_void},
         ptr::NonNull,
     };
 

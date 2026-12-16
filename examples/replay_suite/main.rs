@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use clap::{error::ErrorKind, Parser, ValueEnum};
+use clap::{Parser, ValueEnum, error::ErrorKind};
 
 use report::{Completed, Report};
 

@@ -340,7 +340,10 @@ fn trace_problem(normal: &[Value], debug: &[Value], expected: usize) -> Option<S
                 .into_iter()
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Some(format!("normal and debugger diverge at frame {i} (JSONL line {}); different fields: {fields}", i + 1));
+            return Some(format!(
+                "normal and debugger diverge at frame {i} (JSONL line {}); different fields: {fields}",
+                i + 1
+            ));
         }
     }
     if normal.len() != expected {
@@ -424,8 +427,10 @@ mod tests {
         let problem = trace_problem(&normal, &debug, 2).unwrap();
         assert!(problem.contains("frame 1 (JSONL line 2)"));
         assert!(problem.contains("different fields: undo"));
-        assert!(trace_problem(&normal, &debug[..1], 2)
-            .unwrap()
-            .contains("debugger trace ends at update 1"));
+        assert!(
+            trace_problem(&normal, &debug[..1], 2)
+                .unwrap()
+                .contains("debugger trace ends at update 1")
+        );
     }
 }

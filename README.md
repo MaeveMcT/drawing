@@ -124,7 +124,7 @@ Select the Text tool (**T**). Click empty space to create text, or click an exis
 
 ### Build and run
 
-Install a Rust toolchain, CMake, and a C toolchain with Clang/libclang for the native Raylib build. From the repository root:
+Install [rustup](https://rustup.rs/), CMake, and a C toolchain with Clang/libclang for the native Raylib build. Rustup selects the Rust version pinned in [`rust-toolchain.toml`](rust-toolchain.toml). From the repository root:
 
 ```sh
 cargo build --locked

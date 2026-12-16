@@ -70,5 +70,7 @@ fn main() {
 
     editor = Editor::open(Path::new(second)).unwrap();
     assert_frame(&editor, rl, thread, &mut target, native_window, Color::BLUE);
-    println!("Two editor generations drew into the same host window and GPU target; incompatible generation rejected.");
+    println!(
+        "Two editor generations drew into the same host window and GPU target; incompatible generation rejected."
+    );
 }

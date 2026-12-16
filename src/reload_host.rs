@@ -157,7 +157,7 @@ pub(crate) fn run(
             _ => {
                 return Err(
                     "editor failed; the last reload checkpoint is available if one exists".into(),
-                )
+                );
             }
         }
         if native_window != unsafe { raylib::ffi::GetWindowHandle() } {
