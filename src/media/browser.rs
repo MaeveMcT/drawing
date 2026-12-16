@@ -59,6 +59,13 @@ impl Browsers {
         Ok(())
     }
 
+    pub fn take_escape(&mut self, key: ThingKey) -> bool {
+        self.0
+            .iter_mut()
+            .find(|p| p.key == key)
+            .is_some_and(|p| p.browser.take_escape())
+    }
+
     pub fn reload(&mut self, key: ThingKey, path: &Path) -> Result<(), &'static str> {
         let page = self
             .0
@@ -122,7 +129,7 @@ impl Browsers {
             let fit = page.approved_file.is_some()
                 && fullscreen.is_none()
                 && card.preview_rect().is_some();
-            page.browser.position(rl, bounds, scale, fit)
+            page.browser.position(rl, bounds, scale, fit, fullscreen == Some(page.key))
         });
     }
 }

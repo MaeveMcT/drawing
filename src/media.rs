@@ -242,6 +242,14 @@ impl Media {
         "closed"
     }
 
+    pub fn take_preview_escape(&mut self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(key) = self.fullscreen {
+            return self.browsers.take_escape(key);
+        }
+        false
+    }
+
     pub fn restore(&mut self) {
         self.fullscreen = None;
     }

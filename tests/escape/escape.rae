@@ -1,0 +1,27 @@
+#
+# Escape stays on the board and dismisses the picker or selection.
+#
+c 23
+e 0 2 256 0 0 0 // Escape on idle board
+e 1 1 256 0 0 0
+e 2 2 66 0 0 0 // B: canvas color picker
+e 3 1 66 0 0 0
+e 4 2 256 0 0 0 // Dismiss picker
+e 5 1 256 0 0 0
+e 6 7 410 300 0 0
+e 7 6 0 0 0 0 // Draw a stroke
+e 8 7 430 320 0 0
+e 9 5 0 0 0 0
+e 10 2 71 0 0 0 // G: select
+e 11 1 71 0 0 0
+e 12 7 420 310 0 0
+e 13 6 0 0 0 0 // Select the stroke
+e 14 5 0 0 0 0
+e 15 2 256 0 0 0 // Deselect
+e 16 1 256 0 0 0
+e 17 2 261 0 0 0 // Delete: must not delete the deselected stroke
+e 18 1 261 0 0 0
+e 19 2 256 0 0 0 // Escape again with nothing selected
+e 20 1 256 0 0 0
+e 21 2 85 0 0 0 // U: record a location after Escape
+e 22 1 85 0 0 0

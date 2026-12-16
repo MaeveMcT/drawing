@@ -1,0 +1,65 @@
+{
+  "things": [
+    {
+      "Stroke": {
+        "points": [
+          {
+            "x": -230.0,
+            "y": -60.0
+          },
+          {
+            "x": -210.0,
+            "y": -40.0
+          }
+        ],
+        "color": {
+          "r": 0,
+          "g": 0,
+          "b": 0,
+          "a": 255
+        },
+        "brush_size": 10.0
+      }
+    }
+  ],
+  "undo_depth": 1,
+  "redo_depth": 0,
+  "graveyard_size": 0,
+  "camera": {
+    "offset": {
+      "x": 640.0,
+      "y": 360.0
+    },
+    "target": {
+      "x": 0.0,
+      "y": 0.0
+    },
+    "rotation": 0.0,
+    "zoom": 1.0
+  },
+  "background_color": {
+    "r": 255,
+    "g": 255,
+    "b": 255,
+    "a": 255
+  },
+  "foreground_color": {
+    "r": 0,
+    "g": 0,
+    "b": 0,
+    "a": 255
+  },
+  "text_size": 50,
+  "text_color": {
+    "r": 0,
+    "g": 0,
+    "b": 0,
+    "a": 255
+  },
+  "locations": [
+    {
+      "x": 0.0,
+      "y": 0.0
+    }
+  ]
+}

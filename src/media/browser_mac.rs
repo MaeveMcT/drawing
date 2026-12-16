@@ -18,7 +18,9 @@ unsafe extern "C" {
         zoom: f32,
         board_click: bool,
         fit_script: *const c_char,
+        fullscreen: bool,
     );
+    fn draw_browser_take_escape(handle: *mut c_void) -> bool;
     fn draw_browser_reload(handle: *mut c_void);
     fn draw_browser_destroy(handle: *mut c_void);
 }
@@ -59,12 +61,17 @@ impl Browser {
         Ok(())
     }
 
+    pub fn take_escape(&mut self) -> bool {
+        unsafe { draw_browser_take_escape(self.0) }
+    }
+
     pub fn position(
         &mut self,
         rl: &mut RaylibHandle,
         frame: Option<Rectangle>,
         zoom: f32,
         fit: bool,
+        fullscreen: bool,
     ) -> bool {
         const FIT: &str = concat!(include_str!("fit.js"), "\0");
         let rect = frame.unwrap_or_default();
@@ -84,6 +91,7 @@ impl Browser {
                 } else {
                     ptr::null()
                 },
+                fullscreen,
             );
         }
         true

@@ -14,11 +14,14 @@ use std::{
     },
 };
 use url::Url;
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+};
 use wry::{
     dpi::{PhysicalPosition, PhysicalSize},
     http::{Request, Response},
     NewWindowResponse, PermissionResponse, WebContext, WebView, WebViewBuilder,
-    WebViewBuilderExtWindows,
+    WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
 // WebView2 maps each Wry protocol to a separate HTTPS origin. Don't share
@@ -40,6 +43,13 @@ pub(super) struct Browser {
     zoom: f32,
     measure: Arc<AtomicBool>,
     fit: Arc<AtomicU32>,
+    escape: Arc<PreviewEscape>,
+}
+
+#[derive(Default)]
+struct PreviewEscape {
+    fullscreen: AtomicBool,
+    pressed: AtomicBool,
 }
 
 impl Browser {
@@ -112,12 +122,38 @@ impl Browser {
             log::warn!("Could not start WebView2: {error}");
             "Could not start the preview. Check that Microsoft Edge WebView2 Runtime is installed."
         })?;
+        let escape = Arc::new(PreviewEscape::default());
+        let preview = escape.clone();
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args.filter(|_| preview.fullscreen.load(Ordering::Relaxed)) {
+                unsafe {
+                    const VK_ESCAPE: u32 = 0x1b;
+                    let mut key = 0;
+                    args.VirtualKey(&mut key)?;
+                    if key == VK_ESCAPE {
+                        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                        args.PhysicalKeyStatus(&mut status)?;
+                        if !status.IsKeyReleased.as_bool() && !status.WasKeyDown.as_bool() {
+                            preview.pressed.store(true, Ordering::Relaxed);
+                        }
+                        args.SetHandled(true)?;
+                    }
+                }
+            }
+            Ok(())
+        }));
+        // The controller owns the handler until Wry closes it on drop.
+        let mut token = 0;
+        if let Err(error) = unsafe { web.controller().add_AcceleratorKeyPressed(&handler, &mut token) } {
+            log::warn!("Could not register preview Escape shortcut: {error}");
+        }
         Ok(Self {
             web,
             frame: None,
             zoom: 1.,
             measure,
             fit: Arc::new(AtomicU32::new(1f32.to_bits())),
+            escape,
         })
     }
 
@@ -127,13 +163,23 @@ impl Browser {
             .map_err(|_| "Could not reload the HTML preview")
     }
 
+    pub fn take_escape(&mut self) -> bool {
+        self.escape.pressed.swap(false, Ordering::Relaxed)
+    }
+
     pub fn position(
         &mut self,
         _rl: &mut RaylibHandle,
         frame: Option<Rectangle>,
         zoom: f32,
         fit: bool,
+        fullscreen: bool,
     ) -> bool {
+        let fullscreen = fullscreen && frame.is_some();
+        if self.escape.fullscreen.swap(fullscreen, Ordering::Relaxed) && !fullscreen {
+            self.take_escape();
+            let _ = self.web.focus_parent();
+        }
         let measure = fit && frame.is_some() && self.measure.swap(false, Ordering::Relaxed);
         if measure {
             self.fit = Arc::new(AtomicU32::new(1f32.to_bits()));

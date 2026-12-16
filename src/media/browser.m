@@ -10,6 +10,8 @@
 @property(nonatomic) BOOL measure;
 @property(nonatomic) CGFloat fit;
 @property(nonatomic) NSUInteger generation;
+@property(nonatomic, strong) id escapeMonitor;
+@property(nonatomic) BOOL escapePressed;
 @end
 
 @implementation DrawBrowser
@@ -65,11 +67,45 @@ static void returnFocus(WKWebView *web) {
     }
 }
 
+static void stopEscapeMonitor(DrawBrowser *b) {
+    if (!b.escapeMonitor) return;
+    [NSEvent removeMonitor:b.escapeMonitor];
+    b.escapeMonitor = nil;
+    b.escapePressed = NO;
+    returnFocus(b.web);
+}
+
+bool draw_browser_take_escape(void *handle) {
+    DrawBrowser *b = (__bridge DrawBrowser *)handle;
+    BOOL pressed = b.escapePressed;
+    b.escapePressed = NO;
+    return pressed;
+}
+
 void draw_browser_position(void *handle, void *parent, bool visible, float x, float y,
-                           float w, float h, float zoom, bool boardClick, const char *fitScript) {
+                           float w, float h, float zoom, bool boardClick, const char *fitScript,
+                           bool fullscreen) {
     DrawBrowser *b = (__bridge DrawBrowser *)handle;
     NSWindow *window = (__bridge NSWindow *)parent;
     WKWebView *web = b.web;
+    if (visible && fullscreen) {
+        if (!b.escapeMonitor) {
+            // A focused WKWebView receives keys before Raylib's content view does.
+            __weak DrawBrowser *weakBrowser = b;
+            b.escapeMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                handler:^NSEvent *(NSEvent *event) {
+                    DrawBrowser *browser = weakBrowser;
+                    const unsigned short escapeKeyCode = 53;
+                    if (browser && event.window == browser.web.window && event.keyCode == escapeKeyCode) {
+                        if (!event.isARepeat) browser.escapePressed = YES;
+                        return nil;
+                    }
+                    return event;
+                }];
+        }
+    } else {
+        stopEscapeMonitor(b);
+    }
     if (boardClick || !visible) returnFocus(web);
     if (!visible) {
         if (!web.hidden) web.hidden = YES;
@@ -101,6 +137,7 @@ void draw_browser_position(void *handle, void *parent, bool visible, float x, fl
 
 void draw_browser_destroy(void *handle) {
     DrawBrowser *b = (__bridge_transfer DrawBrowser *)handle;
+    stopEscapeMonitor(b);
     returnFocus(b.web);
     [b.web stopLoading];
     [b.web removeFromSuperview];

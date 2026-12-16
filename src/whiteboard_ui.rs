@@ -29,6 +29,15 @@ const HEADER: f32 = 40.0;
 const ROW: f32 = 36.0;
 const HELP_FOOTER: f32 = 24.0;
 const HELP_TRACK: f32 = 16.0;
+const BADGE_WIDTH: f32 = 56.0;
+const BADGE_GAP: f32 = 8.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveBoardIndicator {
+    Hidden,
+    Off,
+    On,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum UiAction {
@@ -103,6 +112,7 @@ enum Face {
     Size,
     Step(bool),
     Zoom,
+    LiveBoard,
     Label,
     Location(usize),
     Binding(usize),
@@ -179,6 +189,7 @@ enum SurfaceId {
     View,
     Zoom,
     Recording,
+    LiveBoard,
     Locations,
     Help,
 }
@@ -579,10 +590,32 @@ impl WhiteboardUi {
         self.menu || self.font_menu
     }
 
-    pub(crate) fn dismiss_font_menu(&mut self) -> bool {
-        let was_open = std::mem::take(&mut self.font_menu);
+    pub(crate) fn dismiss_font_menu(&mut self) {
+        self.font_menu = false;
         self.clear_focus_if(|target| matches!(target, Target::FontChoice(_)));
-        was_open
+    }
+
+    pub(crate) fn dismiss_context_menu(&mut self) -> bool {
+        let surface = if self.font_menu {
+            self.dismiss_font_menu();
+            SurfaceId::Fonts
+        } else if std::mem::take(&mut self.menu) {
+            self.clear_focus_if(|target| {
+                matches!(target, Target::MenuTab(_) | Target::MenuCommand(_))
+            });
+            SurfaceId::Menu
+        } else if std::mem::take(&mut self.details) {
+            self.clear_focus_if(|target| {
+                matches!(target, Target::Action(AdjustToolSize(_) | Command(PressCommand::CycleShape)))
+            });
+            SurfaceId::Details
+        } else {
+            return false;
+        };
+        if matches!(self.gesture, Some(Gesture::Drag { surface: id, .. }) if id == surface) {
+            self.gesture = Some(Gesture::Overlay(None));
+        }
+        true
     }
 
     pub(crate) fn is_clean(&self) -> bool {
@@ -620,7 +653,14 @@ impl WhiteboardUi {
         true
     }
 
-    pub(crate) fn layout(&self, width: i32, height: i32, state: &State, brush: &Brush) -> Layout {
+    pub(crate) fn layout(
+        &self,
+        width: i32,
+        height: i32,
+        state: &State,
+        brush: &Brush,
+        live_board: LiveBoardIndicator,
+    ) -> Layout {
         let scale = self.scale(width, height);
         let (width, height) = (width as f32 / scale, height as f32 / scale);
         let mut layout = Layout {
@@ -639,7 +679,12 @@ impl WhiteboardUi {
         if self.clean {
             return layout;
         }
-        let narrow = width < 880.0;
+        let show_live_board = live_board != LiveBoardIndicator::Hidden;
+        let wide_rail_end = 480. + 176. + if self.dock { 152. } else { 0. };
+        let badge_count = u8::from(show_live_board) + u8::from(state.is_recording_inputs);
+        let badge_width = BADGE_WIDTH * f32::from(badge_count)
+            + if badge_count == 2 { BADGE_GAP } else { 0. };
+        let narrow = width < 880.0 || wide_rail_end + badge_width + PADDING > width;
         let compact = width < 768.0;
         let locations_width = if compact { 152. } else { 240. };
         let help_width = if compact { 170. } else { 240. };
@@ -933,8 +978,26 @@ impl WhiteboardUi {
             );
             tail += 152.0;
         }
+        if show_live_board {
+            let bounds = rrect(tail, rail_y, BADGE_WIDTH, 48.0);
+            let active = live_board == LiveBoardIndicator::On;
+            layout.add_surface(SurfaceId::LiveBoard, bounds, bounds.width, 12.0);
+            layout.add(
+                rrect(tail, rail_y + 12., bounds.width, bounds.height - 12.),
+                Command(PressCommand::LiveBoard),
+                if active {
+                    "Live Board is on · Connection options"
+                } else {
+                    "Enable Live Board"
+                },
+                Face::LiveBoard,
+                active,
+            );
+            layout.controls.last_mut().unwrap().enabled &= !state.is_playing_inputs;
+            tail += BADGE_WIDTH + BADGE_GAP;
+        }
         if state.is_recording_inputs {
-            let bounds = rrect(tail, rail_y, 56.0, 48.0);
+            let bounds = rrect(tail, rail_y, BADGE_WIDTH, 48.0);
             layout.recording = Some(bounds);
             layout.add_surface(SurfaceId::Recording, bounds, bounds.width, 12.0);
         }
@@ -1503,6 +1566,22 @@ impl WhiteboardUi {
                     drawing.draw_line_v(rvec2(x - 3., cy - 1.), rvec2(x, cy + 2.), color);
                     drawing.draw_line_v(rvec2(x, cy + 2.), rvec2(x + 3., cy - 1.), color);
                 }
+                Face::LiveBoard => {
+                    let x = bounds.x + 13.;
+                    let ink = if !control.enabled {
+                        color
+                    } else if control.active {
+                        BLUE
+                    } else {
+                        MUTED
+                    };
+                    if control.active {
+                        drawing.draw_circle(x as i32, cy as i32, 3.5, ink);
+                    } else {
+                        drawing.draw_circle_lines(x as i32, cy as i32, 3.5, ink);
+                    }
+                    text(drawing, font, "LIVE", x + 8., cy - 7., 13., ink);
+                }
                 Face::Label => {
                     let width = font.measure_text(control.label, 15., 0.).x;
                     let size = 15. * ((bounds.width - 12.) / width.max(1.)).min(1.);
@@ -1685,7 +1764,7 @@ mod tests {
     }
 
     fn layout(ui: &WhiteboardUi) -> Layout {
-        ui.layout(1280, 720, &State::default(), &brush())
+        ui.layout(1280, 720, &State::default(), &brush(), LiveBoardIndicator::Hidden)
     }
 
     #[test]
@@ -1738,7 +1817,7 @@ mod tests {
             Some(Command(ChangeBrushType(BrushType::Drawing)))
         );
 
-        let small = ui.layout(480, 360, &State::default(), &brush());
+        let small = ui.layout(480, 360, &State::default(), &brush(), LiveBoardIndicator::Hidden);
         let b = small.surface(SurfaceId::Dock).unwrap().bounds;
         assert!(b.x + b.width <= 480.0 - PADDING && b.y + b.height <= 360.0 - PADDING);
     }
@@ -1800,7 +1879,7 @@ mod tests {
             .drawing
             .locations
             .push(crate::document::Location::new(rvec2(100, 200), 1.));
-        let layout = ui.layout(1280, 720, &state, &brush());
+        let layout = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::Hidden);
         assert_eq!(layout.scale, 1.5);
         let row = layout
             .controls
@@ -1814,7 +1893,7 @@ mod tests {
             ui.pointer(&layout, press, false, false).action,
             Some(JumpLocation(0))
         );
-        let compact = ui.layout(480, 360, &state, &brush());
+        let compact = ui.layout(480, 360, &state, &brush(), LiveBoardIndicator::Hidden);
         assert_eq!(compact.scale, 1.0);
         assert!(
             compact
@@ -1850,19 +1929,19 @@ mod tests {
             is_recording_inputs: true,
             ..State::default()
         };
-        let before = ui.layout(1280, 720, &state, &brush());
+        let before = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::On);
         let canvas = rvec2(400.0, 400.0);
         let toggle = rvec2(504.0, 40.0);
         assert!(before.locations.is_some() && before.help.is_some() && before.recording.is_some());
         assert!(!before.contains(rvec2(40.0, 40.0)));
         ui.pointer(&before, toggle, true, false);
         ui.toggle_clean();
-        let hidden = ui.layout(1280, 720, &state, &brush());
+        let hidden = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::On);
         assert!(hidden.surfaces.is_empty() && hidden.controls.is_empty());
         assert!(!ui.scroll(&hidden, toggle, -1.0));
         assert!(!ui.pointer(&hidden, canvas, true, false).canvas_down);
         ui.toggle_clean();
-        let after = ui.layout(1280, 720, &state, &brush());
+        let after = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::On);
         assert_eq!(ui.pointer(&after, toggle, false, false).action, None);
         assert_eq!(before.surfaces, after.surfaces);
     }
@@ -1872,9 +1951,9 @@ mod tests {
         let mut ui = WhiteboardUi::default();
         let mut state = State::default();
         state.drawing.locations = vec![crate::document::Location::new(rvec2(0, 0), 1.); 50];
-        assert!(ui.layout(1280, 720, &state, &brush()).locations.is_none());
+        assert!(ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::Hidden).locations.is_none());
         ui.toggle_locations();
-        let layout = ui.layout(1280, 720, &state, &brush());
+        let layout = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::Hidden);
         assert_eq!(
             layout.control_at(rvec2(544.0, 40.0)).unwrap().target,
             ToggleLocations.into()
@@ -1887,13 +1966,13 @@ mod tests {
         }
         let row = rvec2(1152.0, 134.0);
         assert!(ui.scroll(&layout, row, -1.0));
-        let scrolled = ui.layout(1280, 720, &state, &brush());
+        let scrolled = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::Hidden);
         assert_eq!(
             scrolled.control_at(row).unwrap().target,
             JumpLocation(1).into()
         );
         assert!(ui.scroll(&scrolled, row, -100.0));
-        let end = ui.layout(1280, 720, &state, &brush()).locations.unwrap();
+        let end = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::Hidden).locations.unwrap();
         assert_eq!(end.first + end.rows, state.drawing.locations.len());
     }
 
@@ -1935,7 +2014,7 @@ mod tests {
         let mut ui = WhiteboardUi::default();
         let mut state = State::default();
         let click = |ui: &mut WhiteboardUi, state: &State, target| {
-            let layout = ui.layout(1280, 720, state, &brush());
+            let layout = ui.layout(1280, 720, state, &brush(), LiveBoardIndicator::Hidden);
             let control = layout
                 .controls
                 .iter()
@@ -1995,6 +2074,40 @@ mod tests {
     }
 
     #[test]
+    fn live_board_indicator_opens_connection_options_before_and_during_sharing() {
+        let mut ui = WhiteboardUi::default();
+        let mut state = State::default();
+        let action = Command(PressCommand::LiveBoard);
+        for (indicator, active) in [(LiveBoardIndicator::Off, false), (LiveBoardIndicator::On, true)] {
+            let layout = ui.layout(480, 360, &state, &brush(), indicator);
+            let control = layout
+                .controls
+                .iter()
+                .find(|c| c.target == Target::Action(action))
+                .unwrap();
+            assert_eq!(control.active, active);
+            assert!(control.enabled);
+            let center = rvec2(control.bounds.x + 20., control.bounds.y + 18.);
+            let press = ui.pointer(&layout, center, true, false);
+            assert!(!press.canvas_down && press.action.is_none());
+            assert_eq!(ui.pointer(&layout, center, false, false).action, Some(action));
+            ui.focus = Some(control.target);
+            assert_eq!(ui.keyboard(&layout, None, true, false), Some(action));
+        }
+
+        state.is_playing_inputs = true;
+        let layout = ui.layout(480, 360, &state, &brush(), LiveBoardIndicator::On);
+        assert!(layout.controls.iter().any(|c| {
+            c.target == Target::Action(action) && c.active && !c.enabled
+        }));
+        assert_eq!(ui.keyboard(&layout, None, true, false), None);
+        assert!(ui
+            .layout(480, 360, &state, &brush(), LiveBoardIndicator::Hidden)
+            .surface(SurfaceId::LiveBoard)
+            .is_none());
+    }
+
+    #[test]
     fn all_surfaces_fit_without_overlaps_at_supported_sizes() {
         let mut ui = WhiteboardUi::default();
         ui.toggle_help();
@@ -2011,9 +2124,11 @@ mod tests {
             (768, 360),
             (879, 360),
             (880, 360),
+            (943, 360),
+            (944, 360),
             (1280, 720),
         ] {
-            let layout = ui.layout(width, height, &state, &brush());
+            let layout = ui.layout(width, height, &state, &brush(), LiveBoardIndicator::On);
             for (index, panel) in layout.surfaces.iter().enumerate() {
                 let b = panel.bounds;
                 assert!(b.x >= PADDING && b.y >= PADDING);
@@ -2067,17 +2182,35 @@ mod tests {
     }
 
     #[test]
+    fn dismissing_context_menus_keeps_persistent_panels_and_cancels_pending_clicks() {
+        let mut ui = WhiteboardUi::default();
+        ui.toggle_help();
+        for (trigger, surface, target) in [
+            (Target::More, SurfaceId::Menu, Target::MenuCommand(Undo)),
+            (Target::Details, SurfaceId::Details, Target::Action(AdjustToolSize(1.))),
+            (Target::FontMenu, SurfaceId::Fonts, Target::FontChoice(Typeface::ALL[0])),
+        ] {
+            ui.activate(trigger);
+            ui.gesture = Some(Gesture::Overlay(Some(target)));
+            assert!(ui.dismiss_context_menu(), "{surface:?}");
+            assert!(matches!(ui.gesture, Some(Gesture::Overlay(None))));
+            assert!(!ui.dismiss_context_menu());
+            assert!(ui.help);
+        }
+    }
+
+    #[test]
     fn size_inspector_adjusts_text_while_typing_without_opening_the_file_menu() {
         let mut ui = WhiteboardUi::default();
         let state = State {
             mode: Mode::TypingText,
             ..State::default()
         };
-        let layout = ui.layout(480, 360, &state, &brush());
+        let layout = ui.layout(480, 360, &state, &brush(), LiveBoardIndicator::Hidden);
         let size = rvec2(428.0, 40.0);
         ui.pointer(&layout, size, true, false);
         assert_eq!(ui.pointer(&layout, size, false, false).action, None);
-        let details_layout = ui.layout(480, 360, &state, &brush());
+        let details_layout = ui.layout(480, 360, &state, &brush(), LiveBoardIndicator::Hidden);
         assert!(details_layout.details.is_some());
         let plus = rvec2(96.0, 228.0);
         ui.pointer(&details_layout, plus, true, false);
@@ -2095,7 +2228,7 @@ mod tests {
             mode: Mode::TypingText,
             ..State::default()
         };
-        let layout = ui.layout(1280, 720, &state, &brush());
+        let layout = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::Hidden);
         assert!(!layout.control_at(rvec2(40.0, 40.0)).unwrap().enabled);
         assert!(layout.control_at(rvec2(240.0, 40.0)).unwrap().enabled);
         assert!(layout.control_at(rvec2(584.0, 40.0)).unwrap().enabled);

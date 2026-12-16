@@ -12,7 +12,7 @@ use crate::replay::{
     debug_replay_after_frame, load_replay, play_replay, replay_inputs, RecordedInput,
     ReplayCommand, ReplayDebugger,
 };
-use crate::whiteboard_ui::{Layout, UiAction, WhiteboardUi};
+use crate::whiteboard_ui::{Layout, LiveBoardIndicator, UiAction, WhiteboardUi};
 use crate::{
     input::{get_char_pressed, Shortcuts},
     persistence,
@@ -118,6 +118,15 @@ pub(crate) fn run_in_context(
         .is_some_and(|options| options.background);
     let mut tools = DebugTools::default();
     let normal_session = replay_path.is_none() && test_options.is_none();
+    let live_board_indicator = |sharing| {
+        if !normal_session || !cfg!(any(unix, windows)) {
+            LiveBoardIndicator::Hidden
+        } else if sharing {
+            LiveBoardIndicator::On
+        } else {
+            LiveBoardIndicator::Off
+        }
+    };
     let mut commands = CommandQueue::default();
     let mut notice = crate::gui::Notice::default();
 
@@ -350,7 +359,13 @@ pub(crate) fn run_in_context(
         let simulated_mouse_pos = replay_mouse_pos.unwrap_or(live_mouse_pos);
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
 
-        let layout = ui.layout(screen_width, screen_height, &state, &brush);
+        let layout = ui.layout(
+            screen_width,
+            screen_height,
+            &state,
+            &brush,
+            live_board_indicator(live_board.is_some()),
+        );
         let over_ui = layout.contains(simulated_mouse_pos);
         let mut picker_owned = false;
         let mut pick_ink = false;
@@ -367,7 +382,9 @@ pub(crate) fn run_in_context(
             if let Some(menu) = &native_menu {
                 quit |= menu.take_commands(&state).contains(&crate::commands::PressCommand::Quit);
             }
-            if quit || rl.is_key_pressed(KeyboardKey::KEY_ESCAPE)
+            if quit
+                || media.take_preview_escape()
+                || rl.is_key_pressed(KeyboardKey::KEY_ESCAPE)
                 || (rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT)
                     && simulated_mouse_pos.y < crate::media::RETURN_BAR) {
                 media.restore();
@@ -454,21 +471,23 @@ pub(crate) fn run_in_context(
                     }
                 }
             }
-            if escape_pressed && picker_is_open {
-                color_picker_info = None;
-                if state.mode == Mode::PickingBackgroundColor {
-                    state.mode = Mode::default();
-                }
-            } else if escape_pressed && state.using_text_tool_or_typing() && ui.dismiss_font_menu()
-            {
-                // Close the font list without cancelling the draft or leaving the board.
-            } else if escape_pressed && state.mode == Mode::TypingText {
-                canvas.edit_text(&mut state, TextInput::Cancel);
-            } else if escape_pressed && !ui.has_focus() && !canvas_left_down {
-                if state.selected_things.is_empty() {
-                    quit = true;
-                } else {
-                    state.select(Vec::new());
+            if escape_pressed {
+                if picker_is_open {
+                    close_color_picker(&mut color_picker_info, &mut color_picker_closed_this_frame);
+                    if state.mode == Mode::PickingBackgroundColor {
+                        state.mode = Mode::default();
+                    }
+                } else if !ui.dismiss_context_menu() {
+                    if state.mode == Mode::TypingText {
+                        canvas.edit_text(&mut state, TextInput::Cancel);
+                    } else if !ui.has_focus() && !canvas_left_down {
+                        if state.mode == Mode::UsingTool(Tool::ColorPicker) {
+                            pick_ink = false;
+                            state.mode = Mode::default();
+                        } else if !state.selected_things.is_empty() {
+                            state.select(Vec::new());
+                        }
+                    }
                 }
             }
             if !state.using_text_tool_or_typing() && state.mode != Mode::UsingTool(Tool::Brush) {
@@ -501,6 +520,7 @@ pub(crate) fn run_in_context(
             });
 
             if right_pressed
+                && !escape_pressed
                 && !canvas_left_down
                 && (state.mode == Mode::UsingTool(Tool::Brush) || state.using_text_tool_or_typing())
             {
@@ -1178,7 +1198,8 @@ pub(crate) fn run_in_context(
                 },
             );
 
-            let mut layout = ui.layout(screen_width, screen_height, &state, &brush);
+            let indicator = live_board_indicator(sharing);
+            let mut layout = ui.layout(screen_width, screen_height, &state, &brush, indicator);
             let mut ink_preview = None;
             if state.mode == Mode::UsingTool(Tool::ColorPicker)
                 && !layout.contains(simulated_mouse_pos)
@@ -1187,7 +1208,7 @@ pub(crate) fn run_in_context(
                 if pick_ink {
                     state.foreground_color.0 = color;
                     state.mode = Mode::default();
-                    layout = ui.layout(screen_width, screen_height, &state, &brush);
+                    layout = ui.layout(screen_width, screen_height, &state, &brush, indicator);
                 } else {
                     ink_preview = Some(color);
                 }
