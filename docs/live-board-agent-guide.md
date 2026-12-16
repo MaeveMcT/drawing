@@ -58,7 +58,7 @@ For repeated queries during a session, run the already-built `./target/debug/dra
 
 Use the [live board recipes](live-board-examples.md) to draw a box-and-arrow flow, sketch colored brush marks and style labels, generate a chart from data, move and rename a grouped object, or record metadata and named regions. The recipes show what to send over the socket and when to hand off to the UI for fonts or grouping.
 
-To annotate an object, place the note relative to its inspected bounds (e.g. `x`, `y + height + 12` for a label below). To revise a label, send `set_text` with its text-object ID.
+To annotate an object, place the note relative to its inspected bounds (e.g. `x`, `y + height + 12` for a label below). To revise a label, send `set_text` with its text-object ID, then inspect that ID again to check the new bounds for overlap. Text bounds use the same world-space layout as canvas selection, including multiline spacing and any visible missing-glyph placeholders. The reported `text` is still the original content.
 
 ## Create a browser view
 

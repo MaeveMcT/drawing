@@ -217,21 +217,9 @@ impl Thing {
                 if let Some(position) = text.position {
                     let text_dimensions = measure_text(text);
 
-                    // Add a proportional buffer to the measured dimensions. Bounding box is too
-                    // small in longer strings otherwise.
-                    // This scales with the actual text size, not a fixed amount
-                    let width_buffer = if text.font == Typeface::Pixel {
-                        text_dimensions.x * 0.25
-                    } else {
-                        0.
-                    };
-
                     return Some(BoundingBox2D {
                         min: position,
-                        max: rvec2(
-                            position.x + text_dimensions.x + width_buffer,
-                            position.y + text_dimensions.y,
-                        ),
+                        max: position + text_dimensions,
                     });
                 }
                 None

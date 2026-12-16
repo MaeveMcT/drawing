@@ -33,7 +33,7 @@ use crate::diagnostics::{FrameInfo, Monitor, ReplayTrace};
 use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
 use crate::navigation::Navigation;
 use crate::render::{
-    measure_canvas_text, measure_drawn_text, sample_canvas_pixel, CanvasRenderer, CanvasView,
+    measure_canvas_text, sample_canvas_pixel, CanvasRenderer, CanvasView,
 };
 use crate::state::{Brush, BrushType, Mode, State, Tool};
 
@@ -720,7 +720,6 @@ pub(crate) fn run_in_context(
                 }
             }
 
-            let picking_text = state.mode == Mode::UsingTool(Tool::Text);
             // Live click timing includes time spent waiting for native events.
             // The replay clock advances only with simulated frames.
             let pointer_elapsed = if state.is_playing_inputs {
@@ -743,13 +742,7 @@ pub(crate) fn run_in_context(
                         || middle_gesture.canvas_owned,
                 },
                 pointer_elapsed,
-                |text| {
-                    if picking_text {
-                        measure_drawn_text(&font, text)
-                    } else {
-                        measure_text(text)
-                    }
-                },
+                &measure_text,
             );
             if let Some(key) = activated_card.filter(|_| media_live) {
                 match media.activate(&state, key, rl) {
@@ -837,7 +830,7 @@ pub(crate) fn run_in_context(
                         navigation.fit(
                             state.drawing.things().filter_map(|(_, thing)| {
                                 thing
-                                    .bounding_box(&|text| measure_drawn_text(&font, text))
+                                    .bounding_box(&measure_text)
                                     .map(|bounds| bounds.rect())
                             }),
                             rvec2(screen_width, screen_height),

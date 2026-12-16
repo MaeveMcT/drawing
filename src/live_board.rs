@@ -961,7 +961,7 @@ impl HostInbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::{Canvas, Paste};
+    use crate::canvas::{Canvas, Paste, selection_bounds, thing_at};
 
     fn measure(_: &Text) -> Vector2 {
         rvec2(20., 12.)
@@ -1419,6 +1419,57 @@ mod tests {
             human_label(&state),
             ("Reworded".into(), Some(rvec2(35., 10.)))
         );
+    }
+
+    #[test]
+    fn inspected_pixel_label_bounds_match_canvas_selection_after_an_agent_edit() {
+        let mut state = State::default();
+        state.font = crate::document::Typeface::Pixel;
+        Canvas::default().paste(&mut state, rvec2(10., 20.), Paste::Text("Before".into()));
+        let key = state.selected_things[0];
+        let mut board = Board::default();
+        let id = board.id(key);
+        let measure = |text: &Text| match text.content.as_str() {
+            "Before" => rvec2(32., 12.),
+            "First\nSecond" => rvec2(36., 26.),
+            _ => panic!("unexpected label"),
+        };
+        let query = || Request::Query {
+            since: None,
+            scope: Scope::Ids(vec![id.clone()]),
+            offset: 0,
+        };
+        let Reply::Board { revision, .. } = board.respond(&mut state, query(), false, &measure)
+        else {
+            panic!("label not inspectable")
+        };
+        let request = Request::Apply {
+            revision,
+            edits: vec![Edit::SetText {
+                id: id.clone(),
+                text: "First\nSecond".into(),
+            }],
+        };
+        assert!(matches!(
+            board.respond(&mut state, request, false, &measure),
+            Reply::Applied { .. }
+        ));
+        let Reply::Board { objects, .. } = board.respond(&mut state, query(), false, &measure)
+        else {
+            panic!("edited label not inspectable")
+        };
+        let bounds = Rectangle::new(10., 20., 36., 26.);
+        assert_eq!(objects[0].bounds, Some(bounds));
+        assert_eq!(selection_bounds(&state, &measure)[0].rect(), bounds);
+        assert!(thing_at(&state, rvec2(45., 45.), &measure).is_some());
+        assert!(thing_at(&state, rvec2(47., 45.), &measure).is_none());
+
+        state.drawing.undo();
+        let Reply::Board { objects, .. } = board.respond(&mut state, query(), false, &measure)
+        else {
+            panic!("restored label not inspectable")
+        };
+        assert_eq!(objects[0].bounds, Some(Rectangle::new(10., 20., 32., 12.)));
     }
 
     #[test]

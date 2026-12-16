@@ -110,39 +110,103 @@ struct Label<'a> {
     font: &'a dyn CanvasFace,
     size: f32,
     spacing: f32,
-    scale: f32,
+    line_height: f32,
 }
 
 impl<'a> Label<'a> {
     fn new(fonts: &'a CanvasFonts, face: Typeface, size: u32, scale: f32) -> Self {
+        Self::with_face(fonts.get(face), face, size, scale)
+    }
+
+    fn with_face(font: &'a dyn CanvasFace, face: Typeface, size: u32, scale: f32) -> Self {
         let size = size.max(10) as f32;
         Self {
-            font: fonts.get(face),
-            size,
-            spacing: spacing(face, size),
-            scale,
+            font,
+            size: size * scale,
+            spacing: spacing(face, size) * scale,
+            line_height: (size + 2.) * scale,
         }
     }
+
+    // Use the same lines for measurement and rendering. Raylib's multiline
+    // measurement counts spacing separately from advances, and its newline
+    // gap is fixed in world units rather than scaling with the label.
+    fn lines<'b>(&self, content: &'b str) -> impl Iterator<Item = (f32, std::borrow::Cow<'b, str>)> {
+        content
+            .split('\n')
+            .enumerate()
+            .map(move |(index, line)| (self.line_y(index), self.font.display(line)))
+    }
+
+    fn line_y(&self, index: usize) -> f32 {
+        index as f32 * self.line_height
+    }
+
+    fn line_width(&self, display: &str) -> f32 {
+        self.font.measure_text(display, self.size, self.spacing).x
+    }
+
     fn measure(&self, content: &str) -> Vector2 {
-        self.font.measure_text(&self.font.display(content), self.size, self.spacing) * self.scale
+        let mut width: f32 = 0.;
+        let mut bottom = self.size;
+        for (y, line) in self.lines(content) {
+            width = width.max(self.line_width(&line));
+            bottom = y + self.size;
+        }
+        rvec2(width, bottom)
     }
-    fn line_height(&self) -> f32 {
-        (self.size + 2.) * self.scale
-    }
-    fn draw(&self, drawing: &mut impl RaylibDraw, content: &str, mut pos: Vector2, color: Color) {
-        // Raylib's built-in newline gap is fixed in world units. Advance lines
-        // ourselves so the gap scales with the glyphs, including in drafts.
-        for line in content.split('\n') {
+
+    fn draw(&self, drawing: &mut impl RaylibDraw, content: &str, pos: Vector2, color: Color) {
+        for (y, line) in self.lines(content) {
             drawing.draw_text_ex(
                 self.font,
-                &self.font.display(line),
-                pos,
-                self.size * self.scale,
-                self.spacing * self.scale,
+                &line,
+                rvec2(pos.x, pos.y + y),
+                self.size,
+                self.spacing,
                 color,
             );
-            pos.y += self.line_height();
         }
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    struct TestFace;
+
+    impl AsRef<raylib::ffi::Font> for TestFace {
+        fn as_ref(&self) -> &raylib::ffi::Font {
+            panic!("layout should not need a GPU font")
+        }
+    }
+
+    impl CanvasFace for TestFace {
+        fn display<'a>(&self, text: &'a str) -> Cow<'a, str> {
+            if text.contains('🙂') {
+                Cow::Owned(text.replace('🙂', "[U+1F642]"))
+            } else {
+                Cow::Borrowed(text)
+            }
+        }
+
+        fn measure_text(&self, text: &str, size: f32, spacing: f32) -> Vector2 {
+            assert!(!text.contains('\n'));
+            let advance: f32 = text.chars().map(|ch| if ch == 'W' { 1. } else { 0.25 }).sum();
+            let gaps = text.chars().count().saturating_sub(1);
+            rvec2(advance * size + gaps as f32 * spacing, size)
+        }
+    }
+
+    #[test]
+    fn canvas_label_measures_each_display_line_at_the_drawn_size_and_spacing() {
+        let label = Label::with_face(&TestFace, Typeface::Pixel, 6, 0.5);
+        // The widest line and the line with the most characters differ.
+        assert_eq!(label.measure("WWW\niiiiiiii\n"), rvec2(16., 17.));
+        assert_eq!(label.measure("🙂"), rvec2(15.25, 5.));
+        assert_eq!(label.measure("\n"), rvec2(0., 11.));
     }
 }
 
@@ -340,14 +404,9 @@ fn draw_transport(
     );
 }
 
-/// Full glyph width for picking and editing, including Raylib DrawText spacing.
-pub(crate) fn measure_drawn_text(font: &CanvasFonts, text: &Text) -> Vector2 {
-    Label::new(font, text.font, text.size.0, text.scale).measure(&text.content)
-}
-
+/// Canvas layout extent for hit-testing, culling and Live Board inspection.
 pub(crate) fn measure_canvas_text(font: &CanvasFonts, text: &Text) -> Vector2 {
-    let face = font.get(text.font);
-    face.measure_text(&face.display(&text.content), text.size.0 as f32, 0.0) * text.scale
+    Label::new(font, text.font, text.size.0, text.scale).measure(&text.content)
 }
 
 use crate::document::RenderLayer;
@@ -674,7 +733,7 @@ impl CanvasRenderer {
             return;
         }
         self.reused = false;
-        let measure = |text: &Text| measure_drawn_text(fonts, text);
+        let measure = |text: &Text| measure_canvas_text(fonts, text);
         if self.view.is_none() {
             for (key, thing) in state.drawing.things() {
                 self.index.update(key, Some(thing), &measure);
@@ -773,8 +832,8 @@ fn draw_text_draft(
         return;
     };
     let label = Label::new(fonts, state.font, state.text_size.0, draft.text.scale);
-    let size = label.size * label.scale;
-    let spacing = label.spacing * label.scale;
+    let size = label.size;
+    let spacing = label.spacing;
     let content = &draft.text.content;
     let extent = label.measure(content);
     let line_width = (extent.x + spacing).max(size / 2.0);
@@ -808,13 +867,13 @@ fn draw_text_draft(
     if !draft.select_all {
         let before = &content[..draft.cursor];
         let line = before.bytes().filter(|&byte| byte == b'\n').count();
-        let prefix = before.rsplit('\n').next().unwrap_or_default();
+        let prefix = label.font.display(before.rsplit('\n').next().unwrap_or_default());
         let offset_x = if prefix.is_empty() {
             0.0
         } else {
-            label.measure(prefix).x + spacing
+            label.line_width(&prefix) + spacing
         };
-        let y = pos.y + line as f32 * label.line_height();
+        let y = pos.y + label.line_y(line);
         let x = pos.x + offset_x;
         drawing.draw_line_ex(
             rvec2(x, y),
