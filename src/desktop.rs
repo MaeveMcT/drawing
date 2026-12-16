@@ -8,21 +8,26 @@ pub(crate) struct DesktopWindow {
 
 impl DesktopWindow {
     pub(crate) fn open(background: bool) -> Self {
+        #[cfg(target_os = "macos")]
         if background {
-            configure_background_window();
+            disable_cocoa_menu_bar();
         }
         let log_level = if log::log_enabled!(log::Level::Debug) {
             TraceLogLevel::LOG_DEBUG
         } else {
             TraceLogLevel::LOG_WARNING
         };
-        let (mut handle, thread) = raylib::init()
+        let mut builder = raylib::init();
+        builder
             .log_level(log_level)
             .size(1280, 720)
             .resizable()
             .msaa_4x()
-            .title("Draw app")
-            .build();
+            .title("Draw app");
+        if background {
+            builder.hidden().unfocused();
+        }
+        let (mut handle, thread) = builder.build();
         handle.set_window_min_size(480, 360);
         handle.set_exit_key(None);
         Self { handle, thread }
@@ -33,21 +38,13 @@ impl DesktopWindow {
     }
 }
 
-fn configure_background_window() {
-    // raylib-rs 5.5.1's builder has no hidden/focus hints. Raylib's
-    // SetConfigFlags accumulates flags, including those the builder adds.
-    unsafe {
-        use raylib::ffi::ConfigFlags::*;
-        raylib::ffi::SetConfigFlags(FLAG_WINDOW_HIDDEN as u32 | FLAG_WINDOW_UNFOCUSED as u32);
+#[cfg(target_os = "macos")]
+fn disable_cocoa_menu_bar() {
+    // GLFW otherwise registers a regular Cocoa app even for an invisible
+    // window. Init hints must precede Raylib's glfwInit.
+    const GLFW_COCOA_MENUBAR: std::ffi::c_int = 0x0005_1002;
+    unsafe extern "C" {
+        fn glfwInitHint(hint: std::ffi::c_int, value: std::ffi::c_int);
     }
-    #[cfg(target_os = "macos")]
-    {
-        // The bundled GLFW 3.4 otherwise registers a regular Cocoa app even
-        // for an invisible window. Init hints must precede Raylib's glfwInit.
-        const GLFW_COCOA_MENUBAR: std::ffi::c_int = 0x0005_1002;
-        unsafe extern "C" {
-            fn glfwInitHint(hint: std::ffi::c_int, value: std::ffi::c_int);
-        }
-        unsafe { glfwInitHint(GLFW_COCOA_MENUBAR, 0) };
-    }
+    unsafe { glfwInitHint(GLFW_COCOA_MENUBAR, 0) };
 }

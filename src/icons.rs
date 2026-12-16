@@ -1,7 +1,8 @@
+use crate::geometry::rvec2;
 use raylib::{
     color::Color,
     drawing::RaylibDraw,
-    math::{rvec2, Vector2},
+    math::Vector2,
 };
 
 /// Chrome icons are drawn from paths, not magnified from Raygui's 16px bitmap.

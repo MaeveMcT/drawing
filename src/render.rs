@@ -3,13 +3,14 @@ use std::collections::{HashMap, HashSet};
 use crate::canvas::{selection_bounds, selection_handle, Canvas, TextDraft};
 use crate::document::{Renderable, Stroke, Text, Thing, ThingKey};
 use crate::drawing::Drawing;
+use crate::geometry::{rrect, rvec2};
 use crate::gui::debug_draw_center_crosshair;
 use crate::state::{Brush, Mode, State, Tool};
 use log::error;
 use raylib::color::Color;
 use raylib::drawing::RaylibTextureModeExt;
 use raylib::drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2D, RaylibMode2DExt};
-use raylib::math::{rrect, rvec2, Rectangle, Vector2};
+use raylib::math::{Rectangle, Vector2};
 use raylib::text::{RaylibFont, WeakFont};
 use raylib::texture::{Image, RaylibRenderTexture2D, RenderTexture2D, Texture2D};
 use raylib::{RaylibHandle, RaylibThread};
@@ -23,7 +24,7 @@ pub(crate) fn sample_canvas_pixel(
     // SAFETY: An active draw handle guarantees the render context is current.
     // Raylib's screen readback does not flush pending draw calls itself.
     unsafe { raylib::ffi::rlDrawRenderBatchActive() };
-    let mut image = drawing.load_image_from_screen(thread);
+    let image = drawing.load_image_from_screen(thread);
     // Mouse coordinates are logical pixels; readback uses framebuffer pixels.
     let pixel = |coord: f32, screen_size: i32, image_size: i32| {
         ((coord * image_size as f32 / screen_size as f32) as i32).clamp(0, image_size - 1)

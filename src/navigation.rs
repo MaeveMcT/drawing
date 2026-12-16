@@ -1,9 +1,7 @@
 //! Navigation stays in double precision across input frames. Only project to
 //! Raylib's f32 camera for drawing, hit testing and the existing save format.
-use raylib::{
-    camera::Camera2D,
-    math::{Rectangle, Vector2},
-};
+use crate::geometry::Camera2D;
+use raylib::math::{Rectangle, Vector2};
 
 const LIMIT: f64 = 12.; // 1/4096x through 4096x
 const STEPS_PER_OCTAVE: f64 = 5.;
@@ -107,7 +105,7 @@ pub fn label(zoom: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use raylib::math::{rrect, rvec2};
+    use crate::geometry::{rrect, rvec2};
 
     #[test]
     fn cursor_anchor_survives_a_full_round_trip_and_saturates_without_drifting() {

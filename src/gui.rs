@@ -1,14 +1,16 @@
 use raylib::{
     color::Color,
-    consts::{GuiColorPickerProperty, GuiControl, GuiControlProperty, GuiDefaultProperty},
     drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2D},
-    math::{rrect, rvec2, Rectangle, Vector2},
-    rgui::RaylibDrawGui,
+    ffi,
+    math::{Rectangle, Vector2},
     text::{Font, RaylibFont},
     texture::Texture2D,
     RaylibHandle,
 };
 
+use std::ffi::{c_char, c_int, CString};
+
+use crate::geometry::{rrect, rvec2};
 use crate::state::State;
 
 pub(crate) const SURFACE: Color = Color::WHITE;
@@ -17,25 +19,60 @@ pub(crate) const SECONDARY: Color = Color::new(82, 82, 82, 255);
 pub(crate) const BORDER: Color = Color::new(141, 141, 141, 255);
 pub(crate) const FOCUS: Color = Color::new(15, 98, 254, 255);
 
-pub(crate) fn style_widgets(rl: &mut RaylibHandle, font: &Font) {
-    use GuiControlProperty::*;
+// The hot editor's prebuilt Raylib mode omits raylib-rs's raygui wrappers.
+// Both build modes link the same C API from the locked raygui.h.
+unsafe extern "C" {
+    fn GuiSetFont(font: ffi::Font);
+    fn GuiSetStyle(control: c_int, property: c_int, value: c_int);
+    fn GuiLock();
+    fn GuiUnlock();
+    fn GuiButton(bounds: Rectangle, text: *const c_char) -> c_int;
+    fn GuiColorPicker(bounds: Rectangle, text: *const c_char, color: *mut Color) -> c_int;
+}
 
-    rl.gui_set_font(font);
-    for (property, color) in [
-        (BORDER_COLOR_NORMAL, BORDER),
-        (BASE_COLOR_NORMAL, SURFACE),
-        (TEXT_COLOR_NORMAL, TEXT),
-        (BORDER_COLOR_FOCUSED, FOCUS),
-        (BASE_COLOR_FOCUSED, Color::new(237, 245, 255, 255)),
-        (TEXT_COLOR_FOCUSED, TEXT),
-        (BORDER_COLOR_PRESSED, FOCUS),
-        (BASE_COLOR_PRESSED, FOCUS),
-        (TEXT_COLOR_PRESSED, SURFACE),
-    ] {
-        rl.gui_set_style(GuiControl::DEFAULT, property, color.color_to_int());
+pub(crate) fn style_widgets(_rl: &mut RaylibHandle, font: &Font) {
+    const DEFAULT: c_int = 0;
+    const BORDER_WIDTH: c_int = 12;
+    const TEXT_SIZE: c_int = 16;
+    // raygui's base color properties are consecutive: border, base, text
+    // for each of the normal, focused, and pressed states.
+    let colors = [
+        BORDER,
+        SURFACE,
+        TEXT,
+        FOCUS,
+        Color::new(237, 245, 255, 255),
+        TEXT,
+        FOCUS,
+        FOCUS,
+        SURFACE,
+    ];
+    // The window token guarantees initialization; the editor keeps the font alive.
+    unsafe {
+        GuiSetFont(*font.as_ref());
+        for (property, color) in colors.into_iter().enumerate() {
+            GuiSetStyle(DEFAULT, property as c_int, color.color_to_int());
+        }
+        GuiSetStyle(DEFAULT, BORDER_WIDTH, 1);
+        GuiSetStyle(DEFAULT, TEXT_SIZE, 14);
     }
-    rl.gui_set_style(GuiControl::DEFAULT, BORDER_WIDTH, 1);
-    rl.gui_set_style(GuiControl::DEFAULT, GuiDefaultProperty::TEXT_SIZE, 14);
+}
+
+pub(crate) fn lock_widgets(_drawing: &mut RaylibDrawHandle, locked: bool) {
+    unsafe {
+        if locked {
+            GuiLock();
+        } else {
+            GuiUnlock();
+        }
+    }
+}
+
+pub(crate) fn gui_button(_drawing: &mut RaylibDrawHandle, bounds: Rectangle, text: &str) -> bool {
+    let Ok(text) = CString::new(text) else {
+        return false;
+    };
+    unsafe { GuiButton(bounds, text.as_ptr()) > 0 }
 }
 
 pub(crate) fn surface(drawing: &mut impl RaylibDraw, bounds: Rectangle) {
@@ -52,20 +89,12 @@ pub(crate) fn draw_color_picker(
     label: &str,
     color: Color,
 ) -> Color {
-    use GuiColorPickerProperty::*;
+    const COLORPICKER: c_int = 13;
+    const COLOR_SELECTOR_SIZE: c_int = 16;
     let s = picker.scale;
-    for (property, value) in [
-        (COLOR_SELECTOR_SIZE, 8.0),
-        (HUEBAR_WIDTH, 16.0),
-        (HUEBAR_PADDING, 8.0),
-        (HUEBAR_SELECTOR_HEIGHT, 8.0),
-        (HUEBAR_SELECTOR_OVERFLOW, 2.0),
-    ] {
-        drawing.gui_set_style(
-            GuiControl::COLORPICKER,
-            property,
-            (value * s).round() as i32,
-        );
+    // Selector size followed by the hue bar width, padding, selector height and overflow.
+    for (property, value) in (COLOR_SELECTOR_SIZE..).zip([8.0, 16.0, 8.0, 8.0, 2.0]) {
+        unsafe { GuiSetStyle(COLORPICKER, property, (value * s).round() as c_int) };
     }
     let frame = picker.frame();
     surface(drawing, frame);
@@ -98,7 +127,8 @@ pub(crate) fn draw_color_picker(
     );
     drawing.draw_rectangle_rec(swatch, color);
     drawing.draw_rectangle_lines_ex(swatch, 1.0, BORDER);
-    let color = drawing.gui_color_picker(picker.bounds, "", color);
+    let mut color = color;
+    unsafe { GuiColorPicker(picker.bounds, c"".as_ptr(), &mut color) };
     drawing.draw_text_ex(
         font,
         &format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b),

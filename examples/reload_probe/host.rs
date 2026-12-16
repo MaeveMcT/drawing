@@ -46,7 +46,7 @@ fn assert_frame(
         let _target = frame.begin_texture_mode(thread, target);
         assert_eq!((editor.frame)(), native_window);
     }
-    let mut image = target.texture().load_image().expect("read host texture");
+    let image = target.texture().load_image().expect("read host texture");
     assert_eq!(image.get_color(0, 0), expected);
     assert_eq!(unsafe { raylib::ffi::GetWindowHandle() }, native_window);
 }

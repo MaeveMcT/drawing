@@ -6,6 +6,7 @@ fn main() {
         assert!(std::path::Path::new(&directory).is_absolute());
         println!("cargo:rustc-link-search=native={directory}");
         println!("cargo:rustc-link-lib=dylib=raylib");
+        println!("cargo:rustc-link-lib=dylib=draw_raygui");
         println!("cargo:rustc-link-arg=-Wl,-rpath,{directory}");
     }
     println!("cargo:rerun-if-changed=src/media/av_player.m");

@@ -38,6 +38,20 @@ def native_libraries(with_media=False):
         '-DCMAKE_C_FLAGS=-D_GLFW_BUILD_DLL',
     ], cwd=ROOT, check=True)
     subprocess.run(['cmake', '--build', build, '--parallel'], cwd=ROOT, check=True)
+    # raylib-rs 6's nobuild mode skips raygui. Build the locked wrapper once
+    # so the host and every editor generation share the same raygui state.
+    raygui = libraries / 'libdraw_raygui.dylib'
+    if not raygui.exists():
+        output = libraries / f'.raygui-{os.getpid()}.dylib'
+        try:
+            subprocess.run([
+                'clang', '-dynamiclib', '-O2', source.parent / 'binding/rgui_wrapper.c',
+                '-L', libraries, '-lraylib',
+                '-install_name', '@rpath/libdraw_raygui.dylib', '-o', output,
+            ], cwd=ROOT, check=True)
+            output.replace(raygui)
+        finally:
+            output.unlink(missing_ok=True)
     if with_media and not (libraries / 'libdraw_media.dylib').exists():
         output = libraries / f'.media-{os.getpid()}.dylib'
         try:

@@ -6,6 +6,8 @@ use crate::{
 };
 use raylib::prelude::*;
 
+use crate::geometry::{rrect, rvec2};
+
 #[derive(serde::Serialize)]
 pub(crate) struct FrameInfo {
     tool: String,

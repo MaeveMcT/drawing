@@ -4,10 +4,12 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use raylib::{
     color::Color,
     ffi,
-    math::{rvec2, Rectangle, Vector2},
+    math::{Rectangle, Vector2},
 };
 use serde::{Deserialize, Serialize};
 use slotmap::new_key_type;
+
+use crate::geometry::rvec2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 pub struct TextColor(pub Color);
@@ -244,13 +246,13 @@ impl Stroke {
     pub fn hits_path(&self, point: Vector2, tolerance: f32) -> bool {
         let radius = self.brush_size * 0.5 + tolerance;
         if let [p] = self.points.as_slice() {
-            return point.distance_to(rvec2(p.x, p.y)) <= radius;
+            return point.distance(rvec2(p.x, p.y)) <= radius;
         }
         self.points.windows(2).any(|pair| {
             let a = rvec2(pair[0].x, pair[0].y);
             let v = rvec2(pair[1].x, pair[1].y) - a;
             let t = ((point - a).dot(v) / v.dot(v).max(f32::MIN_POSITIVE)).clamp(0., 1.);
-            point.distance_to(a + v * t) <= radius
+            point.distance(a + v * t) <= radius
         })
     }
 

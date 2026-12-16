@@ -3,9 +3,10 @@ use std::{
     time::Duration,
 };
 
-use raylib::prelude::{rrect, rvec2, Rectangle, Vector2};
+use raylib::prelude::{Rectangle, Vector2};
 
 use crate::card::{Card, CardTarget};
+use crate::geometry::{rrect, rvec2};
 use crate::document::{
     BoundingBox2D, CanvasImage, Point, Renderable, ResizeChange, Stroke, Text, TextColor, TextSize,
     Thing, ThingKey,
@@ -198,7 +199,7 @@ fn shape(stroke: &mut Stroke, kind: BrushType, start: Vector2, end: Vector2, uni
             push(start);
             push(end);
             if kind == BrushType::Arrow && delta.length() > 0. {
-                let head = delta.normalized()
+                let head = delta.normalize()
                     * (stroke.brush_size * 3.)
                         .max(16. * units_per_pixel)
                         .min(delta.length() * 0.5);
@@ -291,7 +292,7 @@ impl Canvas {
                     let click = self
                         .card_press
                         .take()
-                        .filter(|(_, start)| start.distance_to(position) <= slop);
+                        .filter(|(_, start)| start.distance(position) <= slop);
                     // Small position jitter on a card click is not a move edit.
                     self.commit_transform(state, click.map_or(position, |(_, start)| start));
                     if let Some((key, position)) = click {
@@ -301,7 +302,7 @@ impl Canvas {
                 } else if pointer.down {
                     if self
                         .card_press
-                        .is_some_and(|(_, start)| start.distance_to(position) > slop)
+                        .is_some_and(|(_, start)| start.distance(position) > slop)
                     {
                         self.card_press = None;
                         self.previous_card_click = None;
@@ -330,7 +331,7 @@ impl Canvas {
         if self.previous_card_click.take().is_some_and(|previous| {
             previous.key == key
                 && previous.age <= CARD_CLICK_INTERVAL
-                && previous.position.distance_to(position) <= slop
+                && previous.position.distance(position) <= slop
         }) {
             Some(key)
         } else {
@@ -369,7 +370,7 @@ impl Canvas {
                 .filter(|(_, thing)| {
                     thing
                         .bounding_box(measure_text)
-                        .is_some_and(|bounds| bounds.rect().check_collision_recs(&selection))
+                        .is_some_and(|bounds| bounds.rect().check_collision_recs(selection))
                 })
                 .map(|(key, _)| key)
                 .collect();

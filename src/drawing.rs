@@ -3,12 +3,13 @@ use std::collections::HashSet;
 use raylib::{
     check_collision_circles,
     color::Color,
-    math::{rrect, Vector2},
+    math::Vector2,
 };
 use serde::{Deserialize, Serialize};
 use slotmap::SlotMap;
 
 use crate::board_metadata::BoardMetadata;
+use crate::geometry::rrect;
 use crate::document::{
     Action, Renderable, ResizeChange, ResizeGeometry, Text, TextSize, Thing, ThingKey,
 };
@@ -608,7 +609,7 @@ impl Drawing {
 mod tests {
     use super::*;
     use crate::document::{CanvasImage, Point, Stroke, TextColor};
-    use raylib::math::rvec2;
+    use crate::geometry::rvec2;
 
     #[test]
     fn checkpoint_tracks_undo_branches_and_non_history_changes() {

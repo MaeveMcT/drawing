@@ -48,7 +48,7 @@ log = "0.4.22"
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 percent-encoding = "2.3.2"
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg"] }
-raylib = { version = "5.5.0", features = ["serde", "with_serde", "serde_json"] }
+raylib = { version = "6.0.0", features = ["raygui", "serde", "SUPPORT_IMAGE_GENERATION"] }
 rfd = "0.14.1"
 serde = { version = "1.0.188", features = ["derive"] }
 serde_json = "1.0.107"

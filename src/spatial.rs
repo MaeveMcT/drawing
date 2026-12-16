@@ -116,7 +116,7 @@ impl SpatialIndex {
             out.extend(
                 self.bounds
                     .iter()
-                    .filter_map(|(k, (b, _))| view.check_collision_recs(b).then_some(k)),
+                    .filter_map(|(k, (b, _))| view.check_collision_recs(*b).then_some(k)),
             );
         };
         let Some(range) = cells(view, 4096) else {
@@ -138,7 +138,7 @@ impl SpatialIndex {
         // SlotMap iterates slots in index order. Never draw in hash order.
         keys.sort_unstable();
         keys.dedup();
-        keys.retain(|key| view.check_collision_recs(&self.bounds[*key].0));
+        keys.retain(|key| view.check_collision_recs(self.bounds[*key].0));
     }
 }
 
@@ -149,7 +149,8 @@ mod tests {
         document::{Point, Stroke},
         drawing::Drawing,
     };
-    use raylib::{math::rrect, prelude::Color};
+    use crate::geometry::rrect;
+    use raylib::prelude::Color;
     fn line(x: f32, width: f32) -> Thing {
         let mut s = Stroke::new(Color::BLACK, 10.);
         s.points.extend([

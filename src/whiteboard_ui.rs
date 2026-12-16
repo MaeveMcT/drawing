@@ -1,14 +1,14 @@
 use std::{fs::File, path::PathBuf};
 
 use raylib::{
-    camera::Camera2D,
     color::Color,
     drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2DExt},
-    math::{rrect, rvec2, Rectangle, Vector2},
+    math::{Rectangle, Vector2},
     text::RaylibFont,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::geometry::{rrect, rvec2, Camera2D};
 use crate::{
     commands::{HoldCommand, PressCommand},
     document::Typeface,
@@ -217,7 +217,7 @@ impl Layout {
     }
 
     fn local(&self, mouse: Vector2) -> Vector2 {
-        mouse / self.scale
+        rvec2(mouse.x / self.scale, mouse.y / self.scale)
     }
 
     fn contains_local(&self, mouse: Vector2) -> bool {
@@ -253,7 +253,7 @@ impl Layout {
         let target = rrect(x, y, b.width, b.height);
         self.surfaces
             .iter()
-            .all(|other| other.id == id || !target.check_collision_recs(&other.bounds))
+            .all(|other| other.id == id || !target.check_collision_recs(other.bounds))
             .then_some(rvec2(x, y))
     }
 

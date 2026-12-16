@@ -2,8 +2,10 @@ use crate::autosave::{Autosave, Launch, Status as SaveStatus};
 use crate::canvas::{Canvas, CanvasPointer, TextInput};
 use crate::clipboard::{BoardClipboard, ClipboardItems};
 use crate::commands::{CommandQueue, Effect, PressCommand};
+use crate::geometry::{rrect, rvec2, Camera2D};
 use crate::gui::{
-    draw_color_dropper_icon, draw_color_dropper_preview, draw_color_picker, style_widgets, surface,
+    draw_color_dropper_icon, draw_color_dropper_preview, draw_color_picker, gui_button,
+    lock_widgets, style_widgets, surface,
     GuiColorPickerInfo, SECONDARY, TEXT,
 };
 use crate::replay::{
@@ -1213,7 +1215,7 @@ pub(crate) fn run_in_context(
             }
 
             if !did_simulate || !picker_owned {
-                drawing.gui_lock();
+                lock_widgets(&mut drawing, true);
             }
             if let Some(picker) = background_picker {
                 state.drawing.background_color.0 = draw_color_picker(
@@ -1242,7 +1244,7 @@ pub(crate) fn run_in_context(
                     );
                 }
             }
-            drawing.gui_unlock();
+            lock_widgets(&mut drawing, false);
 
             workspace.draw(&mut drawing, &ui_font, &state, sharing);
             notice.draw(&mut drawing, &ui_font);
@@ -1287,7 +1289,7 @@ pub(crate) fn run_in_context(
 
             if let Some((debugger, keys)) = replay_debugger.as_mut().zip(replay_keys.as_ref()) {
                 if did_simulate {
-                    drawing.gui_lock();
+                    lock_widgets(&mut drawing, true);
                 }
                 draw_replay_debugger(
                     &mut drawing,
@@ -1301,7 +1303,7 @@ pub(crate) fn run_in_context(
                     },
                     &mut tools,
                 );
-                drawing.gui_unlock();
+                lock_widgets(&mut drawing, false);
             }
         }
 
@@ -1744,7 +1746,8 @@ fn draw_replay_debugger(
     let inspect = debugger.is_paused() || debugger.is_finished();
     if inspect {
         let right = panel.x + panel.width - 12.;
-        if drawing.gui_button(
+        if gui_button(
+            drawing,
             rrect(right - 152., panel.y + 5., 70., 23.),
             if tools.monitor.is_some() {
                 "- Stats"
@@ -1754,7 +1757,8 @@ fn draw_replay_debugger(
         ) {
             tools.toggle_monitor();
         }
-        if drawing.gui_button(
+        if gui_button(
+            drawing,
             rrect(right - 76., panel.y + 5., 76., 23.),
             if tools.bounds { "- Bounds" } else { "+ Bounds" },
         ) {
@@ -1827,7 +1831,7 @@ fn draw_replay_debugger(
                 width,
                 34.0,
             );
-            if drawing.gui_button(bounds, &label) {
+            if gui_button(drawing, bounds, &label) {
                 action(debugger, (mouse.x, mouse.y));
             }
         }

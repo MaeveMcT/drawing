@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use raylib::{camera::Camera2D, color::Color, math::Vector2};
+use crate::geometry::Camera2D;
+use raylib::{color::Color, math::Vector2};
 use serde::{Deserialize, Serialize};
 
 use crate::{

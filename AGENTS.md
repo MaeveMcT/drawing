@@ -12,7 +12,7 @@ Draw-app is a single Rust desktop binary for freehand diagramming on a Raylib ca
 | Run unit tests and all replay regressions | `./run-test.sh` |
 | Check formatting and lint | `cargo fmt --check`; `cargo clippy --locked --all-targets` |
 
-Native builds use CMake, a C toolchain, and bindgen/libclang through `raylib-sys`. Cargo warns that `[source.*]` in `Cargo.toml` is unused: normal builds resolve dependencies from crates.io and its cache, not `vendor/`. The vendored Raylib is 3.7; the lockfile uses 5.5.1. When checking Raylib APIs or automation behavior, read the locked version's source.
+Native builds use CMake, a C toolchain, and bindgen/libclang through `raylib-sys`. Cargo warns that `[source.*]` in `Cargo.toml` is unused: normal builds resolve dependencies from crates.io and its cache, not `vendor/`. When checking Raylib APIs or automation behavior, read the crate version in `Cargo.lock`, not the old Raylib in `vendor/`.
 
 ## Working on an open board
 

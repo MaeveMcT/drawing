@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 
 use raylib::prelude::*;
 
+use crate::geometry::rrect;
+#[cfg(test)]
+use crate::geometry::rvec2;
+
 use crate::{
     canvas::thing_at,
     card::{Card, CardTarget, MediaKind},
@@ -489,8 +493,8 @@ mod tests {
     fn media_controls_share_the_card_geometry_and_clamp_seeks() {
         let rect = rrect(10., 20., 160., 121.);
         let controls = Controls::new(rect);
-        assert!(rect.check_collision_recs(&controls.picture));
-        assert!(!controls.play.check_collision_recs(&controls.seek));
+        assert!(rect.check_collision_recs(controls.picture));
+        assert!(!controls.play.check_collision_recs(controls.seek));
         assert_eq!(controls.seek_fraction(rvec2(-100., 0.)), 0.);
         assert_eq!(controls.seek_fraction(rvec2(1000., 0.)), 1.);
         assert_eq!(

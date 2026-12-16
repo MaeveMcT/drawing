@@ -11,11 +11,12 @@ use std::{
 
 use raylib::{
     color::Color,
-    math::{rvec2, Rectangle, Vector2},
+    math::{Rectangle, Vector2},
 };
 use serde::{Deserialize, Serialize};
 use slotmap::{Key, KeyData};
 
+use crate::geometry::{rvec2, Camera2D};
 use crate::{
     board_metadata::BoardMetadata,
     document::{Point, Renderable, Stroke, Text, TextColor, TextSize, Thing, ThingKey},
@@ -689,7 +690,7 @@ fn intersects(a: Rectangle, b: Rectangle) -> bool {
     a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height
 }
 
-fn viewport(camera: raylib::camera::Camera2D) -> Viewport {
+fn viewport(camera: Camera2D) -> Viewport {
     // The editor centers camera.offset in the window. Transform its four
     // corners so the reported bounds also enclose a rotated view.
     let (sin, cos) = camera.rotation.to_radians().sin_cos();

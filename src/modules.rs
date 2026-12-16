@@ -11,6 +11,7 @@ mod dev_reload;
 mod diagnostics;
 mod document;
 mod drawing;
+mod geometry;
 mod gui;
 mod icons;
 mod input;

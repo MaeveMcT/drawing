@@ -5,7 +5,8 @@ use std::{
     path::Path,
 };
 
-use raylib::{camera::Camera2D, math::Vector2};
+use crate::geometry::Camera2D;
+use raylib::math::Vector2;
 use serde::{Deserialize, Serialize};
 use slotmap::{SecondaryMap, SlotMap};
 
@@ -280,7 +281,8 @@ mod tests {
         state::{Mode, Tool},
         test_snapshot::StateSnapshot,
     };
-    use raylib::{color::Color, math::rvec2};
+    use crate::geometry::{rrect, rvec2};
+    use raylib::color::Color;
     use serde_json::json;
 
     fn stroke(pos: Vector2) -> Thing {
@@ -416,7 +418,6 @@ mod tests {
     #[test]
     fn linked_card_and_its_resize_history_survive_reopening() {
         use crate::card::{Card, CardTarget};
-        use raylib::math::rrect;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cards.draw");
