@@ -294,6 +294,9 @@ pub(crate) enum Action {
         before: Box<crate::board_metadata::BoardMetadata>,
         after: Box<crate::board_metadata::BoardMetadata>,
     },
+    BoardBackground { before: Color, after: Color },
+    AddLocation { index: usize, location: Location },
+    RenameLocation { index: usize, before: String, after: String },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

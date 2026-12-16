@@ -17,7 +17,7 @@ use crate::{
 };
 
 // Version 2 added cards, 3 added edit batches, and 4 adds undoable board metadata.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5; // Undoable background and saved location edits.
 
 #[derive(Deserialize, Serialize)]
 struct DrawingFile<D> {
@@ -127,6 +127,9 @@ impl LegacyFile {
             // These actions were introduced after the legacy format.
             Action::EditText { .. }
             | Action::BoardMetadata { .. }
+            | Action::BoardBackground { .. }
+            | Action::AddLocation { .. }
+            | Action::RenameLocation { .. }
             | Action::Batch(_)
             | Action::AddGroup(_)
             | Action::RemoveGroup(_)
@@ -402,7 +405,7 @@ mod tests {
         let agent = state.drawing.commit_batch(vec![
             BoardEdit::Move(vec![human], rvec2(5, 7)),
             BoardEdit::Add(stroke(rvec2(3, 4))),
-        ])[0];
+        ]).created[0];
         save(&state, &path).unwrap();
         let mut drawing = load(&path).unwrap().drawing;
         assert_eq!(drawing.history_depths(), (2, 0));
@@ -446,6 +449,26 @@ mod tests {
         );
         drawing.redo();
         assert_eq!(drawing.thing(key), state.drawing.thing(key));
+    }
+
+    #[test]
+    fn background_and_location_edits_keep_their_undo_history_after_open() {
+        use crate::drawing::BoardEdit;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appearance.draw");
+        let mut state = State::default();
+        let mut location = crate::document::Location::new(rvec2(10., 20.), 2.);
+        location.name = "Detail".into();
+        let color = raylib::color::Color::BLACK;
+        state.drawing.commit_batch(vec![BoardEdit::AddLocation(location), BoardEdit::SetBackground(color)]);
+        save(&state, &path).unwrap();
+        let mut drawing = load(&path).unwrap().drawing;
+        assert_eq!(drawing.background_color.0, color);
+        assert_eq!(drawing.locations[0].name, "Detail");
+        drawing.undo();
+        assert!(drawing.locations.is_empty());
+        assert_eq!(drawing.background_color.0, raylib::color::Color::WHITE);
     }
 
     #[test]

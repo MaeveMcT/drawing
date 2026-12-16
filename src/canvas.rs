@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     time::Duration,
 };
 
@@ -110,30 +110,12 @@ pub(crate) struct ObjectCopy {
 }
 impl ObjectCopy {
     pub fn from_selection(state: &State) -> Option<Self> {
-        let mut indices = HashMap::new();
-        let mut things = Vec::new();
-        for &key in &state.selected_things {
-            if let Some(thing) = state.drawing.thing(key) {
-                indices.insert(key, things.len());
-                things.push(thing.clone());
-            }
-        }
+        let (things, groups) = state.drawing.copy_objects(&state.selected_things);
         // Text bounds start at the label position; the extent isn't needed.
         let origin = things
             .iter()
             .filter_map(|t| t.bounding_box(&|_| Vector2::zero()).map(|b| b.min))
             .reduce(|a, b| rvec2(a.x.min(b.x), a.y.min(b.y)))?;
-        let groups = state
-            .drawing
-            .groups_intersecting(&state.selected_things)
-            .map(|group| {
-                group
-                    .iter()
-                    .filter_map(|key| indices.get(key).copied())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|group| group.len() > 1)
-            .collect();
         Some(Self {
             things,
             groups,
@@ -171,7 +153,7 @@ struct Resize {
     changes: Vec<ResizeChange>,
 }
 
-fn shape(stroke: &mut Stroke, kind: BrushType, start: Vector2, end: Vector2, units_per_pixel: f32) {
+pub(crate) fn shape(stroke: &mut Stroke, kind: BrushType, start: Vector2, end: Vector2, units_per_pixel: f32) {
     stroke.straight = true;
     stroke.points.clear();
     let mut push = |p: Vector2| stroke.points.push(Point { x: p.x, y: p.y });
@@ -629,15 +611,7 @@ impl Canvas {
                     width,
                     height,
                     png_data,
-                } => Renderable::Image(CanvasImage {
-                    rect: rrect(
-                        position.x,
-                        position.y,
-                        width as f32 * state.units_per_pixel(),
-                        height as f32 * state.units_per_pixel(),
-                    ),
-                    png_data: png_data.into(),
-                }),
+                } => Renderable::Image(image_at(state, position, width, height, png_data)),
             };
             let pixel = state.units_per_pixel();
             position += match &kind {
@@ -687,6 +661,14 @@ pub(crate) fn thing_at<'a>(
                 .is_some_and(|bounds| bounds.rect().check_collision_point_rec(position)),
         })
         .max_by_key(|(_, thing)| thing.kind.render_layer())
+}
+
+pub(crate) fn image_at(state: &State, position: Vector2, width: u32, height: u32, png_data: Vec<u8>) -> CanvasImage {
+    let pixel = state.units_per_pixel();
+    CanvasImage {
+        rect: rrect(position.x, position.y, width as f32 * pixel, height as f32 * pixel),
+        png_data: png_data.into(),
+    }
 }
 
 pub(crate) fn card_at(state: &State, position: Vector2, target: CardTarget) -> Card {

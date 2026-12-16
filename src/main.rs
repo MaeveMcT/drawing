@@ -137,6 +137,21 @@ enum BoardCommand {
         #[arg(long)]
         revision: u64,
     },
+    /// List saved locations, with their current zero-based indices.
+    Locations {
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// Undo the last edit on the inspected revision.
+    Undo {
+        #[arg(long)]
+        revision: u64,
+    },
+    /// Redo the last undone edit on the inspected revision.
+    Redo {
+        #[arg(long)]
+        revision: u64,
+    },
     /// Stream changed board states as JSON lines until interrupted.
     Watch,
 }
@@ -329,6 +344,9 @@ fn board_command(socket: Option<PathBuf>, command: BoardCommand) -> io::Result<b
     let mut stdout = io::stdout().lock();
     let request = match command {
         BoardCommand::ReloadHtml { id, revision } => Request::ReloadHtml { id, revision },
+        BoardCommand::Locations { offset } => Request::Locations { offset },
+        BoardCommand::Undo { revision } => Request::Undo { revision },
+        BoardCommand::Redo { revision } => Request::Redo { revision },
         BoardCommand::Inspect {
             near,
             details,

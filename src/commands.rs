@@ -142,7 +142,7 @@ impl PressCommand {
             PickBackgroundColor => state.mode = Mode::PickingBackgroundColor,
             UseColorPicker => state.mode = Mode::UsingTool(Tool::ColorPicker),
             UseSelectionPicker => state.mode = Mode::UsingTool(Tool::Selection),
-            RecordLocation => state.drawing.locations.push(crate::document::Location::new(
+            RecordLocation => state.drawing.add_location_with_undo(crate::document::Location::new(
                 state.camera.target,
                 state.camera.zoom,
             )),

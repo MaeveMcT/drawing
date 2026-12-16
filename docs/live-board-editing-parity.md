@@ -1,15 +1,16 @@
 # Live Board editing parity
 
-Agents should be able to inspect, edit, and verify the same board content a person can edit. Expose board operations with stable object IDs, not simulated clicks or arbitrary UI commands. The UI and Live Board should share validation and mutation logic. Submit revision-checked batches, validate before mutating, and record each applied batch as one undo step. Do not change the user's selection or view as a side effect of a content edit.
+Agents should be able to inspect, edit, and verify board content without simulating clicks. Use stable object IDs, the same drawing operations as the UI, and revision-checked, atomic batches. Each applied batch is one undo step. New objects can be targeted after the batch returns their IDs. Content edits do not pan the board or select the created objects; selection membership can expand or shrink if the objects already selected are grouped or deleted.
 
-| Surface | Available now | Remaining work |
-| --- | --- | --- |
-| Text | Add, change content, style (font, size, RGBA), move, delete | Resize groups and duplicate existing labels with their styles |
-| Strokes and shapes | Add point paths with width and color; inspect, move and delete | Expose the geometry and styles the UI can create or change, including shape tools and resizing |
-| Groups and duplication | Inspect membership; move or delete an existing group | Group, ungroup, duplicate and resize via the same drawing operations as the UI. Specify ordered batch semantics so, for example, ungroup-then-move affects only the intended member. |
-| Saved locations and board appearance | Inspect background and metadata; Ask Pi captures the active and visible saved locations | Inspect and edit saved locations independently of the camera. Add explicit background edits. Route both through undo and persistence before exposing writes. |
-| Images and cards | Inspect, move and delete; add web or HTML preview cards and reload approved HTML | Add images from an explicitly supplied source without reading the global clipboard. Expose verified geometry edits and the card types users can create. |
+| Surface | Supported through Live Board |
+| --- | --- |
+| Text | Add, change content and style, move, resize, duplicate, group, delete |
+| Strokes and shapes | Add freehand and straight paths; draw line, arrow, box, and oval; inspect and transform them like other objects |
+| Groups | Group, merge groups, ungroup, move, resize, duplicate, delete, with group membership resolved in batch order |
+| Images and cards | Embed a supplied image; add inert links and file cards, or explicit web and HTML previews. Inspect, transform, and duplicate cards without opening the copies. Reload an already approved HTML preview. |
+| Board appearance and saved locations | Inspect and change the background. List, add, and rename saved locations without moving the current view. UI background sessions and explicit location saves now create undo entries. |
+| History | Inspect the current revision and explicitly undo or redo against it. The history is shared with the user, so agents should not treat it as private to their session. |
 
-**Keep desktop actions separate.** Clipboard access, native file dialogs, consent to run local scripts, and fullscreen playback remain user-controlled. Camera or selection changes, if exposed, should be explicit session actions, not side effects of editing. Do not use a generic “execute UI command” escape hatch.
+See the [agent guide](live-board-agent-guide.md) for operation fields, limits, and verification.
 
-**Next slice:** grouping, duplication, and resizing. Exercise agent inspect → apply → inspect → undo for each, including existing groups, mixed edits, stale revisions, and failed batches that leave the board unchanged.
+**User-controlled:** system clipboard, file dialogs, view navigation and focus, native playback and fullscreen, and approving local script execution. Prefer explicit supplied paths and object IDs. Do not expose a generic “execute UI command” operation. If a future feature edits board content, add a typed, verifiable Live Board operation alongside the UI.

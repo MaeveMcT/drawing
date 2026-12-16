@@ -56,7 +56,7 @@ For repeated queries during a session, run the already-built `./target/debug/dra
 
 ## Drawing and editing recipes
 
-Use the [live board recipes](live-board-examples.md) to draw a box-and-arrow flow, sketch colored brush marks and style labels, generate a chart from data, move and rename a grouped object, or record metadata and named regions. The recipes show what to send over the socket and when to hand off to the UI for grouping.
+Use the [live board recipes](live-board-examples.md) to draw a box-and-arrow flow, sketch colored brush marks and style labels, generate a chart from data, move and rename a grouped object, or record metadata and named regions. The recipes show what to send over the socket.
 
 To annotate an object, place the note relative to its inspected bounds (e.g. `x`, `y + height + 12` for a label below). To revise a label, send `set_text` with its text-object ID, then inspect that ID again to check the new bounds for overlap. Text bounds use the same world-space layout as canvas selection, including multiline spacing and any visible missing-glyph placeholders. The reported `text` is still the original content.
 
@@ -68,7 +68,29 @@ For styling, `add_text` accepts an optional `font`, and `set_text_style` changes
 [{"op":"set_text_style","id":"OBJECT_ID","font":"Plex Serif","size":28,"color":[32,64,100,255]}]
 ```
 
-Inspect `details.font`, `details.size`, `details.rgba`, and `bounds` after applying. Changing one label’s style does not restyle its group. See the [parity plan](live-board-editing-parity.md) for edits not yet exposed.
+Inspect `details.font`, `details.size`, `details.rgba`, and `bounds` after applying. Changing one label’s style does not restyle its group.
+
+### Geometry and imports
+
+| Operation | Fields and effect |
+| --- | --- |
+| `group` | `ids`: at least two distinct object IDs. Merges any groups they belong to. |
+| `ungroup` | `ids`: dissolve the groups containing these objects. |
+| `duplicate` | `ids`, optional `by: [dx,dy]` (default: 24 screen pixels right and down). Preserves group membership within the copies. Verify the returned `created` IDs. A copied card stays closed. |
+| `resize` | `ids`, `anchor: [x,y]` in world units, `scale` between `0.05` and `100`. For the UI handle’s behavior, use the top-left of the combined bounds as the anchor. |
+| `add_shape` | `shape`: `line`, `arrow`, `box`, or `oval`; `from`, `to`, optional `width`, `color`. `add_stroke` also supports `smooth: true` for freehand paths. |
+| `add_image` | `at`, `path`: absolute path to a supplied PNG or JPEG, up to 16 MiB and 4096 px per side, one per batch. Embeds the image; it does not use the system clipboard. |
+| `add_link`, `add_file` | `at` with an approved HTTP(S) `url` or absolute `path` to a supplied local file. Creates a closed card; the user decides whether to open it. |
+
+Geometry edits resolve groups in order within the batch. For example, ungroup then move a member to move only that object. A group is resized or duplicated once even if multiple member IDs are listed. Inspect the resulting bounds and `group` values. New IDs are only available after the batch returns.
+
+### Board appearance, saved locations, and undo
+
+- `set_background` takes `color: [r,g,b,a]`; verify `context.background_rgba` with `board inspect`.
+- `board locations` lists saved camera positions and their zero-based `index` values; follow `next_offset` with `--offset`. Use `add_location` with `at: [x,y]`, `zoom`, and optional `name`, or `rename_location` with `index` and `name`. Use the revision from that listing and inspect again after editing. Saving a location doesn't move the user's camera.
+- Use `board undo --revision N` or `board redo --revision N` only when requested or when reverting your own just-applied batch at its returned revision. These act on the board’s shared history, not only agent changes. Inspect again to verify the result.
+
+See [editing parity](live-board-editing-parity.md) for what stays under direct user control.
 
 ## Create a browser view
 
@@ -122,4 +144,4 @@ Inspect the card with `board inspect --id ID` for `details.preview` (`closed`, `
 
 Omitting `color` uses opaque black. Metadata saves with the drawing and is undoable; its HTTP(S) links are references only, not fetched or opened by the edit.
 
-Send 1–128 edits per batch within the 64 KiB request limit. Use the app UI for clipboard actions, grouping, resizing, and playback. Live Board accepts drawing edits and explicit reloads of approved previews, not shell commands. Rejected batches make no changes.
+Send 1–128 edits per batch within the 64 KiB request limit. Use the app UI for the system clipboard and playback. Live Board accepts drawing edits and explicit reloads of approved previews, not shell commands. Rejected batches make no changes.

@@ -308,6 +308,7 @@ pub(crate) fn run_in_context(
 
     let mut color_picker_info: Option<GuiColorPickerInfo> = None;
     let mut background_picker: Option<GuiColorPickerInfo> = None;
+    let mut background_before = None;
 
     let font = crate::render::CanvasFonts {
         pixel: rl.get_font_default(),
@@ -823,6 +824,15 @@ pub(crate) fn run_in_context(
                         "Command {command:?} is unavailable in a background replay"
                     );
                 }
+                if matches!(command, PressCommand::Undo | PressCommand::Redo | PressCommand::Save
+                    | PressCommand::SaveAs | PressCommand::Load | PressCommand::Quit)
+                    && let Some(before) = background_before.take()
+                {
+                    state.drawing.commit_background_with_undo(before);
+                    if state.mode == Mode::PickingBackgroundColor {
+                        state.mode = Mode::default();
+                    }
+                }
                 match command.apply(&mut state, &mut brush) {
                     Some(Effect::ToggleDebugging) => tools.toggle_monitor(),
                     Some(Effect::ToggleBounds) => tools.bounds = !tools.bounds,
@@ -1101,10 +1111,14 @@ pub(crate) fn run_in_context(
                 _ => {}
             }
             if state.mode == Mode::PickingBackgroundColor {
+                background_before.get_or_insert(state.drawing.background_color.0);
                 background_picker.get_or_insert_with(|| {
                     GuiColorPickerInfo::new(state.mouse_pos, screen_width, screen_height)
                 });
             } else {
+                if let Some(before) = background_before.take() {
+                    state.drawing.commit_background_with_undo(before);
+                }
                 background_picker = None;
             }
             if let Some(picker) = background_picker.as_mut().or(color_picker_info.as_mut()) {
@@ -1133,6 +1147,7 @@ pub(crate) fn run_in_context(
             let busy = quit
                 || canvas.pointer_down()
                 || canvas.text().is_some()
+                || background_before.is_some()
                 || state.is_playing_inputs
                 || state.is_recording_inputs;
             board.poll(&mut state, busy, &measure_text, &mut media);
@@ -1391,6 +1406,9 @@ pub(crate) fn run_in_context(
         }
 
         if quit && !canvas.pointer_down() {
+            if let Some(before) = background_before.take() {
+                state.drawing.commit_background_with_undo(before);
+            }
             if test_options.is_some() {
                 assert!(
                     !background,

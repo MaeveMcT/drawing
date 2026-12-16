@@ -1,4 +1,7 @@
-use std::collections::HashSet;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use raylib::{
     check_collision_circles,
@@ -11,8 +14,8 @@ use slotmap::SlotMap;
 use crate::board_metadata::BoardMetadata;
 use crate::geometry::rrect;
 use crate::document::{
-    Action, Renderable, ResizeChange, ResizeGeometry, Text, TextColor, TextSize, Thing, ThingKey,
-    Typeface,
+    Action, Location, Renderable, ResizeChange, ResizeGeometry, Text, TextColor, TextSize, Thing,
+    ThingKey, Typeface,
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -57,6 +60,7 @@ pub struct Drawing {
 /// Edits already checked against the drawing by the command adapter.
 pub(crate) enum BoardEdit {
     Add(Thing),
+    AddWebPreview(Thing),
     SetText(ThingKey, String),
     SetTextStyle {
         key: ThingKey,
@@ -65,27 +69,177 @@ pub(crate) enum BoardEdit {
         font: Option<Typeface>,
     },
     SetMetadata(Box<BoardMetadata>),
+    SetBackground(Color),
+    AddLocation(Location),
+    RenameLocation(usize, String),
     Move(Vec<ThingKey>, Vector2),
     Delete(Vec<ThingKey>),
+    ChangeGroups(GroupChange),
+    Duplicate(Vec<ThingKey>, Vector2),
+    Resize(Vec<ThingKey>, Vector2, f32),
+}
+
+#[derive(Default)]
+pub(crate) struct BatchResult {
+    pub created: Vec<ThingKey>,
+    pub open_web: Vec<ThingKey>,
+}
+
+pub(crate) struct GroupChange {
+    before: Vec<Vec<ThingKey>>,
+    after: Vec<Vec<ThingKey>>,
+}
+
+impl GroupChange {
+    fn new(groups: &[Vec<ThingKey>], keys: &[ThingKey], group: bool) -> Self {
+        let before: Vec<_> = intersecting_groups(groups, keys).cloned().collect();
+        let after = if group {
+            let mut members = keys.to_vec();
+            members.extend(before.iter().flatten().copied());
+            members.sort_unstable();
+            members.dedup();
+            vec![members]
+        } else {
+            Vec::new()
+        };
+        Self { before, after }
+    }
+
+    fn action(self) -> Option<Action> {
+        (self.before != self.after).then_some(Action::ChangeGroups {
+            before: self.before,
+            after: self.after,
+        })
+    }
+}
+
+fn intersecting_groups<'a>(
+    groups: &'a [Vec<ThingKey>],
+    keys: &[ThingKey],
+) -> impl Iterator<Item = &'a Vec<ThingKey>> + use<'a> {
+    let keys: HashSet<_> = keys.iter().copied().collect();
+    groups
+        .iter()
+        .filter(move |group| group.iter().any(|key| keys.contains(key)))
+}
+
+fn expand_groups(
+    groups: &[Vec<ThingKey>],
+    mut keys: Vec<ThingKey>,
+    visible: impl Fn(ThingKey) -> bool,
+) -> Vec<ThingKey> {
+    if !keys.is_empty() && !groups.is_empty() {
+        let initial_len = keys.len();
+        let members: Vec<_> = intersecting_groups(groups, &keys)
+            .flatten()
+            .copied()
+            .filter(|&key| visible(key))
+            .collect();
+        keys.extend(members);
+        if keys.len() != initial_len {
+            keys.sort_unstable();
+            keys.dedup();
+        }
+    }
+    keys
+}
+
+fn replace_groups(
+    groups: &mut Vec<Vec<ThingKey>>,
+    removed: &[Vec<ThingKey>],
+    added: &[Vec<ThingKey>],
+) {
+    // The first member identifies the group even if hidden.
+    let removed: HashSet<_> = removed.iter().filter_map(|group| group.first()).collect();
+    groups.retain(|group| group.first().is_none_or(|key| !removed.contains(key)));
+    groups.extend_from_slice(added);
+}
+
+/// Projects only visibility and group membership while validating a batch.
+/// New objects cannot be referenced until their IDs are returned on commit.
+pub(crate) struct GroupPlan<'a> {
+    drawing: &'a Drawing,
+    groups: Cow<'a, [Vec<ThingKey>]>,
+    deleted: HashSet<ThingKey>,
+}
+
+impl GroupPlan<'_> {
+    pub fn was_deleted(&self, key: ThingKey) -> bool {
+        self.deleted.contains(&key)
+    }
+
+    pub fn expand(&self, keys: Vec<ThingKey>) -> Vec<ThingKey> {
+        expand_groups(&self.groups, keys, |key| {
+            !self.was_deleted(key) && self.drawing.thing(key).is_some()
+        })
+    }
+
+    pub fn delete(&mut self, keys: &[ThingKey]) {
+        self.deleted.extend(keys.iter().copied());
+    }
+
+    pub fn change(&mut self, keys: &[ThingKey], group: bool) -> GroupChange {
+        let change = GroupChange::new(&self.groups, keys, group);
+        if change.before != change.after {
+            replace_groups(self.groups.to_mut(), &change.before, &change.after);
+        }
+        change
+    }
 }
 
 impl Drawing {
+    pub fn group_plan(&self) -> GroupPlan<'_> {
+        GroupPlan {
+            drawing: self,
+            groups: Cow::Borrowed(&self.groups),
+            deleted: HashSet::new(),
+        }
+    }
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    pub fn name_location(&mut self, index: usize, name: &str) {
-        let name: String = name
-            .trim()
+    pub fn location_name(name: &str) -> String {
+        name.trim()
             .chars()
             .filter(|c| !c.is_control())
             .take(80)
-            .collect();
-        if self.locations[index].name != name {
-            self.locations[index].name = name;
-            self.checkpoint = None;
-            self.revision += 1;
+            .collect()
+    }
+
+    pub fn name_location(&mut self, index: usize, name: &str) {
+        if let Some(action) = self.rename_location(index, Self::location_name(name)) {
+            self.apply_action(&action, true);
+            self.record(action);
         }
+    }
+
+    fn rename_location(&self, index: usize, after: String) -> Option<Action> {
+        let before = &self.locations.get(index)?.name;
+        (*before != after).then(|| Action::RenameLocation {
+            index,
+            before: before.clone(),
+            after,
+        })
+    }
+
+    pub fn add_location_with_undo(&mut self, location: Location) {
+        let action = Action::AddLocation {
+            index: self.locations.len(),
+            location,
+        };
+        self.apply_action(&action, true);
+        self.record(action);
+    }
+
+    pub fn commit_background_with_undo(&mut self, before: Color) {
+        if let Some(action) = Self::background_change(before, self.background_color.0) {
+            self.record(action);
+        }
+    }
+
+    fn background_change(before: Color, after: Color) -> Option<Action> {
+        (before != after).then_some(Action::BoardBackground { before, after })
     }
 
     pub fn mark_saved(&mut self) {
@@ -165,25 +319,51 @@ impl Drawing {
 
     pub fn add_objects_with_undo(
         &mut self,
-        mut things: Vec<Thing>,
+        things: Vec<Thing>,
         groups: Vec<Vec<usize>>,
     ) -> Vec<ThingKey> {
-        if things.len() == 1 {
-            return vec![self.add_thing_with_undo(things.pop().unwrap())];
+        let keys = self.import_objects(things, groups);
+        match keys.as_slice() {
+            [] => {}
+            [key] => self.record(Action::AddThing(*key)),
+            _ => self.record(Action::AddGroup(keys.clone())),
         }
+        keys
+    }
+
+    fn import_objects(&mut self, things: Vec<Thing>, groups: Vec<Vec<usize>>) -> Vec<ThingKey> {
         let keys: Vec<_> = things
             .into_iter()
             .map(|thing| self.import_thing(thing, true))
             .collect();
-        if !keys.is_empty() {
-            self.groups.extend(groups.into_iter().map(|group| {
-                let mut members: Vec<_> = group.into_iter().map(|index| keys[index]).collect();
-                members.sort_unstable();
-                members
-            }));
-            self.record(Action::AddGroup(keys.clone()));
-        }
+        self.groups.extend(groups.into_iter().map(|group| {
+            let mut members: Vec<_> = group.into_iter().map(|index| keys[index]).collect();
+            members.sort_unstable();
+            members
+        }));
         keys
+    }
+
+    pub fn copy_objects(&self, keys: &[ThingKey]) -> (Vec<Thing>, Vec<Vec<usize>>) {
+        let mut indices = HashMap::new();
+        let mut things = Vec::new();
+        for &key in keys {
+            if let Some(thing) = self.thing(key) {
+                indices.insert(key, things.len());
+                things.push(thing.clone());
+            }
+        }
+        let groups = self
+            .groups_intersecting(keys)
+            .map(|group| {
+                group
+                    .iter()
+                    .filter_map(|key| indices.get(key).copied())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|group| group.len() > 1)
+            .collect();
+        (things, groups)
     }
 
     pub fn groups(&self) -> impl Iterator<Item = &[ThingKey]> {
@@ -194,62 +374,28 @@ impl Drawing {
         &'a self,
         keys: &[ThingKey],
     ) -> impl Iterator<Item = &'a Vec<ThingKey>> + use<'a> {
-        let keys: HashSet<_> = keys.iter().copied().collect();
-        self.groups
-            .iter()
-            .filter(move |group| group.iter().any(|key| keys.contains(key)))
+        intersecting_groups(&self.groups, keys)
     }
 
-    pub fn expand_selection(&self, mut keys: Vec<ThingKey>) -> Vec<ThingKey> {
-        if keys.is_empty() || self.groups.is_empty() {
-            return keys;
-        }
-        let initial_len = keys.len();
-        let grouped: Vec<_> = self
-            .groups_intersecting(&keys)
-            .flatten()
-            .copied()
-            .filter(|&key| self.thing(key).is_some())
-            .collect();
-        keys.extend(grouped);
-        if keys.len() != initial_len {
-            // Keep the same stacking order as a marquee selection.
-            keys.sort_unstable();
-            keys.dedup();
-        }
-        keys
+    pub fn expand_selection(&self, keys: Vec<ThingKey>) -> Vec<ThingKey> {
+        expand_groups(&self.groups, keys, |key| self.thing(key).is_some())
     }
 
     pub fn group_with_undo(&mut self, keys: &[ThingKey]) {
-        if keys.len() < 2 {
-            return;
+        if keys.len() >= 2 {
+            self.change_groups_with_undo(keys, true);
         }
-        let before: Vec<_> = self.groups_intersecting(keys).cloned().collect();
-        let mut members = keys.to_vec();
-        members.extend(before.iter().flatten().copied());
-        members.sort_unstable();
-        members.dedup();
-        self.change_groups_with_undo(before, vec![members]);
     }
 
     pub fn ungroup_with_undo(&mut self, keys: &[ThingKey]) {
-        let before = self.groups_intersecting(keys).cloned().collect();
-        self.change_groups_with_undo(before, Vec::new());
+        self.change_groups_with_undo(keys, false);
     }
 
-    fn change_groups_with_undo(&mut self, before: Vec<Vec<ThingKey>>, after: Vec<Vec<ThingKey>>) {
-        if before != after {
-            self.replace_groups(&before, &after);
-            self.record(Action::ChangeGroups { before, after });
+    fn change_groups_with_undo(&mut self, keys: &[ThingKey], group: bool) {
+        if let Some(action) = GroupChange::new(&self.groups, keys, group).action() {
+            self.apply_action(&action, true);
+            self.record(action);
         }
-    }
-
-    fn replace_groups(&mut self, removed: &[Vec<ThingKey>], added: &[Vec<ThingKey>]) {
-        // The first member identifies the group being replaced, even if hidden.
-        let removed: HashSet<_> = removed.iter().filter_map(|group| group.first()).collect();
-        self.groups
-            .retain(|group| group.first().is_none_or(|key| !removed.contains(key)));
-        self.groups.extend_from_slice(added);
     }
 
     pub fn remove_group_with_undo(&mut self, mut keys: Vec<ThingKey>) {
@@ -329,6 +475,13 @@ impl Drawing {
     }
 
     pub fn preview_resize(&mut self, changes: &mut [ResizeChange], anchor: Vector2, scale: f32) {
+        Self::scale_geometry(changes, anchor, scale);
+        for change in changes {
+            self.apply_resize(change.key, &change.after);
+        }
+    }
+
+    fn scale_geometry(changes: &mut [ResizeChange], anchor: Vector2, scale: f32) {
         let coordinate = |value: f32, origin: f32| {
             if scale == 1. {
                 value
@@ -378,7 +531,6 @@ impl Drawing {
                 }
                 _ => unreachable!("resize preserves the geometry type"),
             }
-            self.apply_resize(change.key, &change.after);
         }
     }
 
@@ -439,16 +591,47 @@ impl Drawing {
         })
     }
 
-    pub(crate) fn commit_batch(&mut self, edits: Vec<BoardEdit>) -> Vec<ThingKey> {
-        let mut created = Vec::new();
+    pub(crate) fn commit_batch(&mut self, edits: Vec<BoardEdit>) -> BatchResult {
+        let mut result = BatchResult::default();
         let mut actions = Vec::new();
         for edit in edits {
+            let open_web = matches!(&edit, BoardEdit::AddWebPreview(_));
             let action = match edit {
-                BoardEdit::Add(thing) => {
+                BoardEdit::Add(thing) | BoardEdit::AddWebPreview(thing) => {
                     let key = self.import_thing(thing, true);
-                    created.push(key);
+                    result.created.push(key);
+                    if open_web {
+                        result.open_web.push(key);
+                    }
                     actions.push(Action::AddThing(key));
                     continue;
+                }
+                BoardEdit::Duplicate(keys, delta) => {
+                    let (mut things, groups) = self.copy_objects(&keys);
+                    for thing in &mut things {
+                        thing.translate(delta);
+                    }
+                    let keys = self.import_objects(things, groups);
+                    result.created.extend(keys.iter().copied());
+                    match keys.as_slice() {
+                        [] => {}
+                        [key] => actions.push(Action::AddThing(*key)),
+                        _ => actions.push(Action::AddGroup(keys)),
+                    }
+                    continue;
+                }
+                BoardEdit::ChangeGroups(change) => match change.action() {
+                    Some(action) => action,
+                    None => continue,
+                },
+                BoardEdit::Resize(keys, anchor, scale) => {
+                    let mut changes = self.capture_resize_changes(&keys);
+                    Self::scale_geometry(&mut changes, anchor, scale);
+                    changes.retain(|change| change.before != change.after);
+                    if changes.is_empty() {
+                        continue;
+                    }
+                    Action::ResizeThings(changes)
                 }
                 BoardEdit::SetText(key, content) => {
                     let Some(edit) = self.text_edit(key, |text| text.content = content) else {
@@ -476,6 +659,20 @@ impl Drawing {
                     after,
                 },
                 BoardEdit::SetMetadata(_) => continue,
+                BoardEdit::SetBackground(after) => {
+                    match Self::background_change(self.background_color.0, after) {
+                        Some(action) => action,
+                        None => continue,
+                    }
+                }
+                BoardEdit::AddLocation(location) => Action::AddLocation {
+                    index: self.locations.len(),
+                    location,
+                },
+                BoardEdit::RenameLocation(index, name) => match self.rename_location(index, name) {
+                    Some(action) => action,
+                    None => continue,
+                },
                 BoardEdit::Move(keys, delta) if delta != Vector2::zero() => {
                     Action::MoveThings(keys, delta)
                 }
@@ -489,7 +686,7 @@ impl Drawing {
         if !actions.is_empty() {
             self.record(Action::Batch(actions));
         }
-        created
+        result
     }
 
     pub fn undo(&mut self) {
@@ -549,9 +746,9 @@ impl Drawing {
             }
             Action::ChangeGroups { before, after } => {
                 if forward {
-                    self.replace_groups(before, after);
+                    replace_groups(&mut self.groups, before, after);
                 } else {
-                    self.replace_groups(after, before);
+                    replace_groups(&mut self.groups, after, before);
                 }
                 true
             }
@@ -572,6 +769,28 @@ impl Drawing {
             }
             Action::BoardMetadata { before, after } => {
                 self.metadata = (**if forward { after } else { before }).clone();
+                true
+            }
+            Action::BoardBackground { before, after } => {
+                self.background_color.0 = if forward { *after } else { *before };
+                true
+            }
+            Action::AddLocation { index, location } => {
+                if forward && *index <= self.locations.len() {
+                    self.locations.insert(*index, location.clone());
+                    true
+                } else if !forward && *index < self.locations.len() {
+                    self.locations.remove(*index);
+                    true
+                } else {
+                    false
+                }
+            }
+            Action::RenameLocation { index, before, after } => {
+                let Some(location) = self.locations.get_mut(*index) else {
+                    return false;
+                };
+                location.name = if forward { after } else { before }.clone();
                 true
             }
             Action::ResizeThings(changes) => {

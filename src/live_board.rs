@@ -4,7 +4,7 @@ mod socket;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io,
+    io::{self, Read},
     path::Path,
     time::Instant,
 };
@@ -19,9 +19,9 @@ use slotmap::{Key, KeyData};
 use crate::geometry::{rvec2, Camera2D};
 use crate::{
     board_metadata::BoardMetadata,
-    document::{Point, Renderable, Stroke, Text, TextColor, TextSize, Thing, ThingKey, Typeface},
-    drawing::BoardEdit,
-    state::State,
+    document::{Location, Point, Renderable, Stroke, Text, TextColor, TextSize, Thing, ThingKey, Typeface},
+    drawing::{BoardEdit, Drawing},
+    state::{BrushType, State},
 };
 
 pub(crate) const MAX_REQUEST: usize = 64 * 1024;
@@ -40,6 +40,9 @@ pub(crate) enum Request {
         #[serde(default)]
         offset: usize,
     },
+    Locations { offset: usize },
+    Undo { revision: u64 },
+    Redo { revision: u64 },
     ReloadHtml {
         revision: u64,
         id: String,
@@ -72,6 +75,9 @@ pub(crate) enum Edit {
         at: [f32; 2],
         path: String,
     },
+    AddLink { at: [f32; 2], url: String },
+    AddFile { at: [f32; 2], path: String },
+    AddImage { at: [f32; 2], path: String },
     AddText {
         at: [f32; 2],
         text: String,
@@ -88,6 +94,15 @@ pub(crate) enum Edit {
         width: Option<f32>,
         #[serde(default)]
         color: Option<[u8; 4]>,
+        #[serde(default)]
+        smooth: bool,
+    },
+    AddShape {
+        shape: ShapeKind,
+        from: [f32; 2],
+        to: [f32; 2],
+        width: Option<f32>,
+        color: Option<[u8; 4]>,
     },
     SetText {
         id: String,
@@ -102,6 +117,9 @@ pub(crate) enum Edit {
     SetMetadata {
         metadata: Box<BoardMetadata>,
     },
+    SetBackground { color: [u8; 4] },
+    AddLocation { at: [f32; 2], zoom: f32, name: Option<String> },
+    RenameLocation { index: usize, name: String },
     Move {
         id: String,
         by: [f32; 2],
@@ -109,6 +127,30 @@ pub(crate) enum Edit {
     Delete {
         id: String,
     },
+    Group { ids: Vec<String> },
+    Ungroup { ids: Vec<String> },
+    Duplicate { ids: Vec<String>, by: Option<[f32; 2]> },
+    Resize { ids: Vec<String>, anchor: [f32; 2], scale: f32 },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ShapeKind {
+    Line,
+    Arrow,
+    Box,
+    Oval,
+}
+
+impl From<ShapeKind> for BrushType {
+    fn from(value: ShapeKind) -> Self {
+        match value {
+            ShapeKind::Line => Self::Line,
+            ShapeKind::Arrow => Self::Arrow,
+            ShapeKind::Box => Self::Box,
+            ShapeKind::Oval => Self::Oval,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -126,6 +168,12 @@ pub(crate) enum Reply {
     Unchanged {
         revision: u64,
     },
+    Locations {
+        revision: u64,
+        active_index: Option<usize>,
+        locations: Vec<SavedLocation>,
+        next_offset: Option<usize>,
+    },
     ReloadRequested {
         revision: u64,
         id: String,
@@ -139,6 +187,13 @@ pub(crate) enum Reply {
         code: ErrorCode,
         message: String,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SavedLocation {
+    index: usize,
+    #[serde(flatten)]
+    location: Location,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -501,7 +556,19 @@ impl Board {
             Request::Query { scope, offset, .. } => self
                 .query(state, scope, offset, measure, media)
                 .unwrap_or_else(|err| Reply::error(Some(self.revision), ErrorCode::Invalid, err)),
+            Request::Locations { offset } => {
+                let limit = 64;
+                Reply::Locations {
+                    revision: self.revision,
+                    active_index: state.current_location(),
+                    locations: state.drawing.locations.iter().cloned().enumerate().skip(offset).take(limit)
+                        .map(|(index, location)| SavedLocation { index, location }).collect(),
+                    next_offset: (offset.saturating_add(limit) < state.drawing.locations.len())
+                        .then(|| offset + limit),
+                }
+            }
             Request::Apply { revision, .. } | Request::ReloadHtml { revision, .. }
+            | Request::Undo { revision } | Request::Redo { revision }
                 if revision != self.revision => Reply::error(
                 Some(self.revision),
                 ErrorCode::Conflict,
@@ -510,6 +577,20 @@ impl Board {
                     self.revision
                 ),
             ),
+            Request::Undo { .. } | Request::Redo { .. } => {
+                let before = state.drawing.revision();
+                if matches!(request, Request::Undo { .. }) {
+                    state.drawing.undo();
+                } else {
+                    state.drawing.redo();
+                }
+                if before == state.drawing.revision() {
+                    Reply::Unchanged { revision: self.revision }
+                } else {
+                    self.after_edit(state);
+                    Reply::Applied { revision: self.revision, created: Vec::new() }
+                }
+            }
             Request::ReloadHtml { revision, id } => {
                 match self.key(state, &id).and_then(|key| {
                     media.reload_html_card(state, key).map_err(str::to_owned)
@@ -520,32 +601,13 @@ impl Board {
             }
             Request::Apply { edits, .. } => match self.prepare(state, edits) {
                 Ok(edits) => {
-                    let created = state.drawing.commit_batch(edits);
-                    // Queue remote views only after the entire batch commits. Local scripts
-                    // require explicit activation and consent in the UI.
-                    self.pending_web_views.extend(created.iter().copied().filter(|&key| {
-                        matches!(state.card_target(key), Some(crate::card::CardTarget::Web(_)))
-                    }));
-                    // Do not take over the user's selection or active tool. Just
-                    // remove selected objects that no longer exist on the board.
-                    if state
-                        .selected_things
-                        .iter()
-                        .any(|&key| state.drawing.thing(key).is_none())
-                    {
-                        state.select(
-                            state
-                                .selected_things
-                                .iter()
-                                .copied()
-                                .filter(|&key| state.drawing.thing(key).is_some())
-                                .collect(),
-                        );
-                    }
-                    self.observe(state);
+                    let result = state.drawing.commit_batch(edits);
+                    // Explicit web creation can open a view; copying a card must not.
+                    self.pending_web_views.extend(result.open_web);
+                    self.after_edit(state);
                     Reply::Applied {
                         revision: self.revision,
-                        created: created.into_iter().map(|key| self.id(key)).collect(),
+                        created: result.created.into_iter().map(|key| self.id(key)).collect(),
                     }
                 }
                 Err(message) => Reply::error(Some(self.revision), ErrorCode::Invalid, message),
@@ -553,19 +615,33 @@ impl Board {
         }
     }
 
+    fn after_edit(&mut self, state: &mut State) {
+        // Preserve the user's focus and tool without leaving stale keys or
+        // partially selected groups after topology changes.
+        let mut selection = std::mem::take(&mut state.selected_things);
+        selection.retain(|&key| state.drawing.thing(key).is_some());
+        state.selected_things = state.drawing.expand_selection(selection);
+        self.observe(state);
+    }
+
     fn prepare(&self, state: &State, edits: Vec<Edit>) -> Result<Vec<BoardEdit>, String> {
         if edits.is_empty() || edits.len() > MAX_EDITS {
             return Err(format!("send between 1 and {MAX_EDITS} edits"));
         }
-        let mut deleted = HashSet::new();
+        let mut groups = state.drawing.group_plan();
+        let mut resize_bounds = edits.iter().any(|edit| matches!(edit, Edit::Resize { .. }))
+            .then(HashMap::new);
         if edits.iter().filter(|e| matches!(e, Edit::AddWebView { .. })).count() > 8 {
             return Err("send at most 8 web views per batch".into());
+        }
+        if edits.iter().filter(|e| matches!(e, Edit::AddImage { .. })).count() > 1 {
+            return Err("send at most one image per batch".into());
         }
         let mut prepared = Vec::with_capacity(edits.len());
         for (index, edit) in edits.into_iter().enumerate() {
             let key = |id: &str| {
                 let key = self.key(state, id)?;
-                if deleted.contains(&key) {
+                if groups.was_deleted(key) {
                     Err(format!("object {id:?} was deleted earlier in this batch"))
                 } else {
                     Ok(key)
@@ -582,23 +658,24 @@ impl Board {
                     Err(format!("object {id:?} is not text"))
                 }
             };
+            let keys = |ids: Vec<String>, min| {
+                if ids.len() > MAX_EDITS {
+                    return Err(format!("send at most {MAX_EDITS} object IDs"));
+                }
+                let mut keys = ids.iter().map(|id| key(id)).collect::<Result<Vec<_>, _>>()?;
+                keys.sort_unstable();
+                keys.dedup();
+                if keys.len() < min {
+                    return Err(format!("send at least {min} distinct object IDs"));
+                }
+                Ok(keys)
+            };
             let item = match edit {
-                Edit::AddWebView { at, url } => add_web_view(state, at, url),
-                Edit::AddHtmlFile { at, path } => {
-                    use crate::card::{resolve_html, CardTarget};
-                    check_text(&path).and_then(|()| {
-                        let path = std::path::PathBuf::from(path);
-                        resolve_html(&path)?;
-                        let card = crate::canvas::card_at(
-                            state,
-                            check_vector(at)?,
-                            CardTarget::File(path),
-                        );
-                        Ok(BoardEdit::Add(Thing {
-                            kind: Renderable::Card(card),
-                        }))
-                    })
-                },
+                Edit::AddWebView { at, url } => add_web_card(state, at, url, true),
+                Edit::AddLink { at, url } => add_web_card(state, at, url, false),
+                Edit::AddHtmlFile { at, path } => add_file_card(state, at, path, true),
+                Edit::AddFile { at, path } => add_file_card(state, at, path, false),
+                Edit::AddImage { at, path } => add_image(state, at, &path),
                 Edit::AddText {
                     at,
                     text,
@@ -610,7 +687,20 @@ impl Board {
                     points,
                     width,
                     color,
-                } => add_stroke(points, width, color),
+                    smooth,
+                } => add_stroke(points, width, color, smooth),
+                Edit::AddShape { shape, from, to, width, color } => (|| {
+                    let from = check_vector(from)?;
+                    let to = check_vector(to)?;
+                    let mut stroke = Stroke {
+                        points: Vec::new(),
+                        color: ink(color),
+                        brush_size: check_stroke_width(width)?,
+                        straight: true,
+                    };
+                    crate::canvas::shape(&mut stroke, shape.into(), from, to, state.units_per_pixel());
+                    Ok(BoardEdit::Add(Thing { kind: Renderable::Stroke(stroke) }))
+                })(),
                 Edit::SetText { id, text } => text_key(&id).and_then(|key| {
                     check_text(&text)?;
                     Ok(BoardEdit::SetText(key, text))
@@ -629,24 +719,92 @@ impl Board {
                 Edit::SetMetadata { metadata } => metadata
                     .validate()
                     .map(|()| BoardEdit::SetMetadata(metadata)),
+                Edit::SetBackground { color } => Ok(BoardEdit::SetBackground(ink(Some(color)))),
+                Edit::AddLocation { at, zoom, name } => check_vector(at).and_then(|at| {
+                    if !(1. / 4096. ..=4096.).contains(&zoom) {
+                        return Err("location zoom must be between 1/4096 and 4096".into());
+                    }
+                    let mut location = Location::new(at, zoom);
+                    location.name = Drawing::location_name(name.as_deref().unwrap_or_default());
+                    Ok(BoardEdit::AddLocation(location))
+                }),
+                Edit::RenameLocation { index, name } => {
+                    if index >= state.drawing.locations.len() {
+                        Err("location index not found; inspect with board locations".into())
+                    } else {
+                        Ok(BoardEdit::RenameLocation(index, Drawing::location_name(&name)))
+                    }
+                },
                 Edit::Move { id, by } => key(&id).and_then(|key| {
                     Ok(BoardEdit::Move(
-                        state.drawing.expand_selection(vec![key]),
+                        groups.expand(vec![key]),
                         check_vector(by)?,
                     ))
                 }),
-                Edit::Delete { id } => {
-                    key(&id).map(|key| BoardEdit::Delete(state.drawing.expand_selection(vec![key])))
-                }
+                Edit::Delete { id } => key(&id).map(|key| BoardEdit::Delete(groups.expand(vec![key]))),
+                Edit::Group { ids } => keys(ids, 2)
+                    .map(|keys| BoardEdit::ChangeGroups(groups.change(&keys, true))),
+                Edit::Ungroup { ids } => keys(ids, 1)
+                    .map(|keys| BoardEdit::ChangeGroups(groups.change(&keys, false))),
+                Edit::Duplicate { ids, by } => keys(ids, 1).and_then(|keys| {
+                    let by = by.map(check_vector).transpose()?
+                        .unwrap_or_else(|| rvec2(24., 24.) * state.units_per_pixel());
+                    Ok(BoardEdit::Duplicate(groups.expand(keys), by))
+                }),
+                Edit::Resize { ids, anchor, scale } => keys(ids, 1).and_then(|keys| {
+                    if !(0.05..=100.).contains(&scale) {
+                        return Err("resize scale must be between 0.05 and 100".into());
+                    }
+                    Ok(BoardEdit::Resize(groups.expand(keys), check_vector(anchor)?, scale))
+                }),
             }
             .map_err(|error| format!("edit {}: {error}", index + 1))?;
             if let BoardEdit::Delete(keys) = &item {
-                deleted.extend(keys.iter().copied());
+                groups.delete(keys);
+            }
+            if let Some(bounds) = &mut resize_bounds {
+                project_resize_bounds(state, bounds, &item)
+                    .map_err(|error| format!("edit {}: {error}", index + 1))?;
             }
             prepared.push(item);
         }
         Ok(prepared)
     }
+}
+
+// Validate the geometry of sequential transforms before changing the drawing.
+// Text is represented by its origin: its integer font size is handled separately
+// by Drawing, not used to transform its position.
+fn project_resize_bounds(
+    state: &State,
+    projected: &mut HashMap<ThingKey, Option<crate::document::BoundingBox2D>>,
+    edit: &BoardEdit,
+) -> Result<(), String> {
+    let keys = match edit {
+        BoardEdit::Move(keys, _) | BoardEdit::Resize(keys, ..) => keys,
+        _ => return Ok(()),
+    };
+    let point = |p: Vector2| match edit {
+        BoardEdit::Move(_, delta) => p + *delta,
+        BoardEdit::Resize(_, anchor, scale) if *scale != 1. => *anchor + (p - *anchor) * *scale,
+        _ => p,
+    };
+    for key in keys {
+        let bounds = projected.entry(*key).or_insert_with(|| {
+            state.drawing.thing(*key)?.bounding_box(&|_| Vector2::zero())
+        });
+        if let Some(bounds) = bounds {
+            let min = point(bounds.min);
+            let max = point(bounds.max);
+            if matches!(edit, BoardEdit::Resize(..)) {
+                check_vector([min.x, min.y])?;
+                check_vector([max.x, max.y])?;
+            }
+            bounds.min = min;
+            bounds.max = max;
+        }
+    }
+    Ok(())
 }
 
 fn object_kind(renderable: &Renderable) -> ObjectKind {
@@ -753,7 +911,7 @@ fn ink(color: Option<[u8; 4]>) -> Color {
         .unwrap_or(Color::BLACK)
 }
 
-fn add_web_view(state: &State, at: [f32; 2], url: String) -> Result<BoardEdit, String> {
+fn add_web_card(state: &State, at: [f32; 2], url: String, preview: bool) -> Result<BoardEdit, String> {
     use crate::card::CardTarget;
     check_text(&url)?;
     let parsed = CardTarget::web_url(&url)
@@ -761,8 +919,59 @@ fn add_web_view(state: &State, at: [f32; 2], url: String) -> Result<BoardEdit, S
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("web view URLs must not contain credentials".into());
     }
-    let card = crate::canvas::preview_at(state, check_vector(at)?, CardTarget::Web(url));
-    Ok(BoardEdit::Add(Thing { kind: Renderable::Card(card) }))
+    let at = check_vector(at)?;
+    let target = CardTarget::Web(url);
+    if preview {
+        let card = crate::canvas::preview_at(state, at, target);
+        Ok(BoardEdit::AddWebPreview(Thing { kind: Renderable::Card(card) }))
+    } else {
+        let card = crate::canvas::card_at(state, at, target);
+        Ok(BoardEdit::Add(Thing { kind: Renderable::Card(card) }))
+    }
+}
+
+fn local_file(path: &str) -> Result<&Path, String> {
+    check_text(path)?;
+    let path = Path::new(path);
+    if !path.is_absolute() || !path.is_file() {
+        return Err("provide an absolute path to an existing file".into());
+    }
+    Ok(path)
+}
+
+fn add_file_card(state: &State, at: [f32; 2], path: String, html_required: bool) -> Result<BoardEdit, String> {
+    use crate::card::{CardTarget, resolve_html};
+    let at = check_vector(at)?;
+    let target = CardTarget::File(local_file(&path)?.to_path_buf());
+    if html_required || target.html_path().is_some() {
+        resolve_html(Path::new(&path))?;
+    }
+    Ok(BoardEdit::Add(Thing { kind: Renderable::Card(crate::canvas::card_at(state, at, target)) }))
+}
+
+fn add_image(state: &State, at: [f32; 2], path: &str) -> Result<BoardEdit, String> {
+    const MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let at = check_vector(at)?;
+    let path = local_file(path)?;
+    // Decoding runs on the canvas thread. Bound input and output separately.
+    let decode = || -> image::ImageResult<_> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "image exceeds 16 MiB").into());
+        }
+        let mut reader = image::ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        crate::clipboard::embedded_image(reader.decode()?)
+    };
+    let crate::canvas::Paste::Image { width, height, png_data } = decode().map_err(|error| format!("cannot import image: {error}"))?
+    else { unreachable!("image embedding always creates an image") };
+    let image = crate::canvas::image_at(state, at, width, height, png_data);
+    Ok(BoardEdit::Add(Thing { kind: Renderable::Image(image) }))
 }
 
 fn check_text_size(size: u32) -> Result<TextSize, String> {
@@ -799,15 +1008,22 @@ fn add_text(
     }))
 }
 
+fn check_stroke_width(width: Option<f32>) -> Result<f32, String> {
+    let width = width.unwrap_or(3.);
+    if (0.1..=1024.).contains(&width) {
+        Ok(width)
+    } else {
+        Err("stroke width must be between 0.1 and 1024 world units".into())
+    }
+}
+
 fn add_stroke(
     points: Vec<[f32; 2]>,
     width: Option<f32>,
     color: Option<[u8; 4]>,
+    smooth: bool,
 ) -> Result<BoardEdit, String> {
-    let width = width.unwrap_or(3.);
-    if !(0.1..=1024.).contains(&width) {
-        return Err("stroke width must be between 0.1 and 1024 world units".into());
-    }
+    let width = check_stroke_width(width)?;
     if !(2..=1024).contains(&points.len()) {
         return Err("stroke must have between 2 and 1024 points".into());
     }
@@ -820,7 +1036,7 @@ fn add_stroke(
             points,
             color: ink(color),
             brush_size: width,
-            straight: true,
+            straight: !smooth,
         }),
     }))
 }
@@ -1165,6 +1381,7 @@ mod tests {
             points: vec![[120., 120.], [130., 130.]],
             width: Some(2.),
             color: None,
+            smooth: false,
         });
         edits.push(Edit::SetMetadata { metadata: Box::new(serde_json::from_value(serde_json::json!({
             "title": "Ticket 123",
@@ -1457,6 +1674,191 @@ mod tests {
             human_label(&state),
             ("Reworded".into(), Some(rvec2(35., 10.)))
         );
+    }
+
+    #[test]
+    fn agents_can_edit_inspect_and_restore_background_and_saved_locations() {
+        let mut state = State::default();
+        state.drawing.add_location_with_undo(Location::new(state.camera.target, state.camera.zoom));
+        let mut board = Board::default();
+        let list = || Request::Locations { offset: 0 };
+        let Reply::Locations { revision, active_index: Some(0), .. } =
+            board.respond(&mut state, list(), false, &measure)
+        else { panic!("expected the current location") };
+        let request = Request::Apply {
+            revision,
+            edits: serde_json::from_value(serde_json::json!([
+                {"op":"rename_location","index":0,"name":"Sketch"},
+                {"op":"add_location","at":[120,140],"zoom":2,"name":"Details"},
+                {"op":"set_background","color":[240,242,246,255]}
+            ])).unwrap(),
+        };
+        let Reply::Applied { revision: edited, .. } = board.respond(&mut state, request, false, &measure)
+        else { panic!("board edit failed") };
+        let Reply::Locations { locations, .. } = board.respond(&mut state, list(), false, &measure)
+        else { panic!("expected saved locations") };
+        assert_eq!(locations[0].location.name, "Sketch");
+        assert_eq!(locations[1].index, 1);
+        assert_eq!(locations[1].location.name, "Details");
+        assert_eq!(locations[1].location.zoom, 2.);
+        let inspect = |board: &mut Board, state: &mut State| {
+            let request = Request::Query { since: None, scope: Scope::Overview, offset: 0 };
+            let Reply::Board { context: Some(context), .. } = board.respond(state, request, false, &measure)
+            else { panic!("expected board context") };
+            context.background_rgba
+        };
+        assert_eq!(inspect(&mut board, &mut state), [240, 242, 246, 255]);
+        assert!(matches!(board.respond(&mut state, Request::Undo { revision }, false, &measure),
+            Reply::Error { code: ErrorCode::Conflict, .. }));
+        let Reply::Applied { revision: undone, .. } = board.respond(
+            &mut state, Request::Undo { revision: edited }, false, &measure)
+        else { panic!("undo failed") };
+        assert_eq!(inspect(&mut board, &mut state), [255; 4]);
+        assert_eq!(state.drawing.locations.len(), 1);
+        assert!(state.drawing.locations[0].name.is_empty());
+        let redo = Request::Redo { revision: undone };
+        assert!(matches!(board.respond(&mut state, redo, false, &measure), Reply::Applied { .. }));
+        assert_eq!(state.drawing.locations.len(), 2);
+        assert_eq!(state.drawing.locations[0].name, "Sketch");
+    }
+
+    #[test]
+    fn agent_geometry_batches_resolve_groups_in_order_and_undo_as_one_edit() {
+        let mut state = State::default();
+        let mut board = Board::default();
+        let apply = |revision, edits| Request::Apply {
+            revision,
+            edits: serde_json::from_value(edits).unwrap(),
+        };
+        let start = apply(0, serde_json::json!([
+            {"op":"add_text","text":"A","at":[10,10]},
+            {"op":"add_text","text":"B","at":[30,10]}
+        ]));
+        let Reply::Applied { revision, created } = board.respond(&mut state, start, false, &measure)
+        else { panic!("labels not created") };
+        let (a, b) = (&created[0], &created[1]);
+        let group = serde_json::json!({"op":"group", "ids":[a,b]});
+        let invalid = apply(revision, serde_json::json!([
+            group, {"op":"delete","id":b}, {"op":"move","id":a,"by":[1,1]}
+        ]));
+        assert!(matches!(board.respond(&mut state, invalid, false, &measure),
+            Reply::Error { code: ErrorCode::Invalid, .. }));
+        assert_eq!(state.drawing.groups().count(), 0);
+        assert_eq!(state.drawing.things().count(), 2);
+        let transform = apply(revision, serde_json::json!([
+            group,
+            {"op":"resize","ids":[a,b],"anchor":[10,10],"scale":2},
+            {"op":"duplicate","ids":[b],"by":[0,100]},
+            {"op":"ungroup","ids":[a]},
+            {"op":"move","id":b,"by":[5,0]}
+        ]));
+        let Reply::Applied { revision: edited, created: copies } = board.respond(&mut state, transform, false, &measure)
+        else { panic!("geometry batch failed") };
+        assert_eq!(edited, revision + 1);
+        assert_eq!(copies.len(), 2);
+        assert!(state.selected_things.is_empty());
+        let inspect = |board: &mut Board, state: &mut State, ids: Vec<String>| {
+            let query = Request::Query { since: None, scope: Scope::Ids(ids), offset: 0 };
+            let Reply::Board { objects, .. } = board.respond(state, query, false, &measure)
+            else { panic!("expected object details") };
+            objects
+        };
+        let original = inspect(&mut board, &mut state, created.clone());
+        let copied = inspect(&mut board, &mut state, copies.clone());
+        let position_and_size = |object: &Object| match &object.details {
+            Some(Details::Text { at: Some(at), size, .. }) => (*at, *size),
+            _ => panic!("expected a positioned label"),
+        };
+        assert_eq!(position_and_size(&original[0]), ([10., 10.], 48));
+        assert_eq!(position_and_size(&original[1]), ([55., 10.], 48));
+        assert!(original.iter().all(|obj| obj.group.is_none()));
+        assert_eq!(position_and_size(&copied[0]), ([10., 110.], 48));
+        assert_eq!(position_and_size(&copied[1]), ([50., 110.], 48));
+        assert!(copied[0].group.is_some() && copied[0].group == copied[1].group);
+        assert_eq!(state.drawing.history_depths(), (2, 0));
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 2);
+        let restored = inspect(&mut board, &mut state, created);
+        assert_eq!(position_and_size(&restored[1]), ([30., 10.], 24));
+        state.drawing.redo();
+        assert_eq!(inspect(&mut board, &mut state, copies)[1].bounds, copied[1].bounds);
+    }
+
+    #[test]
+    fn agents_can_import_an_image_and_create_shapes_and_inert_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.png");
+        image::DynamicImage::new_rgb8(12, 8).save(&path).unwrap();
+        let mut state = State::default();
+        state.camera.zoom = 2.;
+        let mut board = Board::default();
+        let request = Request::Apply {
+            revision: 0,
+            edits: serde_json::from_value(serde_json::json!([
+                {"op":"add_image","at":[20,30],"path":path},
+                {"op":"add_shape","shape":"box","from":[10,11],"to":[30,31],"width":2},
+                {"op":"add_link","at":[90,100],"url":"https://example.com/"},
+                {"op":"add_file","at":[90,110],"path":path}
+            ])).unwrap(),
+        };
+        let Reply::Applied { created, .. } = board.respond(&mut state, request, false, &measure)
+        else { panic!("creation failed") };
+        assert!(board.pending_web_views.is_empty());
+        // The image is embedded, not a link to the original file.
+        std::fs::remove_file(&path).unwrap();
+        let query = Request::Query { since: None, scope: Scope::Ids(created), offset: 0 };
+        let Reply::Board { objects, .. } = board.respond(&mut state, query, false, &measure)
+        else { panic!("objects not inspectable") };
+        assert_eq!(objects[0].bounds, Some(Rectangle::new(20., 30., 6., 4.)));
+        assert!(matches!(objects[0].details, Some(Details::Image { embedded_bytes }) if embedded_bytes > 0));
+        assert!(matches!(&objects[1].details, Some(Details::Stroke { points, width: 2., straight: true, .. })
+            if points == &[[10., 11.], [30., 11.], [30., 31.], [10., 31.], [10., 11.]]));
+        assert!(matches!(objects[2].details, Some(Details::Card { .. })));
+        assert!(matches!(objects[3].details, Some(Details::Card { .. })));
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 0);
+    }
+
+    #[test]
+    fn a_resize_that_exceeds_world_limits_after_a_move_does_not_apply_either_edit() {
+        let mut state = State::default();
+        let mut board = Board::default();
+        let create = Request::Apply { revision: 0, edits: vec![label("A")] };
+        let Reply::Applied { revision, created } = board.respond(&mut state, create, false, &measure)
+        else { panic!("label not created") };
+        let invalid = Request::Apply {
+            revision,
+            edits: serde_json::from_value(serde_json::json!([
+                {"op":"move","id":created[0],"by":[8_000_000,0]},
+                {"op":"resize","ids":created,"anchor":[0,0],"scale":2}
+            ])).unwrap(),
+        };
+        assert!(matches!(board.respond(&mut state, invalid, false, &measure),
+            Reply::Error { code: ErrorCode::Invalid, .. }));
+        assert_eq!(state.drawing.history_depths(), (1, 0));
+        assert_eq!(state.drawing.things().next().unwrap().1.bounding_box(&measure).unwrap().min, rvec2(20., 30.));
+    }
+
+    #[test]
+    fn agent_copying_a_browser_card_does_not_open_it() {
+        let mut state = State::default();
+        let mut board = Board::default();
+        let request = |revision, edits| Request::Apply {
+            revision,
+            edits: serde_json::from_value(edits).unwrap(),
+        };
+        let add = request(0, serde_json::json!([
+            {"op":"add_web_view","at":[0,0],"url":"https://example.com/"}
+        ]));
+        let Reply::Applied { revision, created } = board.respond(&mut state, add, false, &measure)
+        else { panic!("web card not created") };
+        assert_eq!(std::mem::take(&mut board.pending_web_views).len(), 1);
+        let duplicate = request(revision, serde_json::json!([
+            {"op":"duplicate","ids":created,"by":[800,0]}
+        ]));
+        assert!(matches!(board.respond(&mut state, duplicate, false, &measure),
+            Reply::Applied { created, .. } if created.len() == 1));
+        assert!(board.pending_web_views.is_empty());
     }
 
     #[test]

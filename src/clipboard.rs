@@ -229,7 +229,7 @@ fn dropped_jpeg_becomes_a_portable_png() {
     assert_eq!(image::guess_format(&png_data).unwrap(), ImageFormat::Png);
 }
 
-fn embedded_image(image: DynamicImage) -> image::ImageResult<Paste> {
+pub(crate) fn embedded_image(image: DynamicImage) -> image::ImageResult<Paste> {
     let mut png_data = Vec::new();
     image.write_to(&mut Cursor::new(&mut png_data), ImageFormat::Png)?;
     Ok(Paste::Image {

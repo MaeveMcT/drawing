@@ -52,8 +52,8 @@ Verify three labels and three bars. `Done: 18` should have the longest bar (144 
 
 ## Group a box and label, then move and rename them
 
-1. Start with the flow. Ask the user to press **G**, drag a selection around only the `Request` outline and label, then use **Group selection** (**Ctrl/Cmd+G** by default). The socket can't create or dissolve groups; **Ungroup selection** (**Ctrl/Cmd+Shift+G**) is also a UI command.
-2. Inspect the selection. Verify there are exactly two objects, the outline and the `Request` label, with the same non-null `group`. Use the label's **object ID** for both edits. On another drawing, check there is room for the moved group first.
+1. Inspect the `Request` outline and label. If they're not already grouped, apply `{"op":"group","ids":["OUTLINE_ID","LABEL_ID"]}` using their object IDs. Ask the user to select the objects only if the intended pair isn't clear.
+2. Inspect those IDs again. Verify there are exactly two intended objects, the outline and the `Request` label, with the same non-null `group`. Use the label's **object ID** for both edits. Check there is room for the moved group first.
 3. Send one `move` for the group and one `set_text` for the label. Moving each member separately would apply the delta more than once.
 
 ```sh
@@ -69,7 +69,7 @@ edits=$(jq -cn --arg id "$id" '[
 printf '%s\n' "$edits" | board apply --revision "$revision"
 ```
 
-Inspect the selection again. Both members should be 80 units left, their y positions unchanged, with the same group ID and only the label renamed. The connector stays put because it wasn't grouped. In a real layout change, plan the connector update too. A `delete` against either member would remove the whole group; inspect group membership before deleting anything.
+Inspect both IDs again. Both members should be 80 units left, their y positions unchanged, with the same group ID and only the label renamed. The connector stays put because it wasn't grouped. In a real layout change, plan the connector update too. A `delete` against either member would remove the whole group; inspect group membership before deleting anything.
 
 ## Record context and name an area
 
