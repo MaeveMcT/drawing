@@ -19,7 +19,7 @@ use slotmap::{Key, KeyData};
 use crate::geometry::{rvec2, Camera2D};
 use crate::{
     board_metadata::BoardMetadata,
-    document::{Point, Renderable, Stroke, Text, TextColor, TextSize, Thing, ThingKey},
+    document::{Point, Renderable, Stroke, Text, TextColor, TextSize, Thing, ThingKey, Typeface},
     drawing::BoardEdit,
     state::State,
 };
@@ -79,6 +79,8 @@ pub(crate) enum Edit {
         size: Option<u32>,
         #[serde(default)]
         color: Option<[u8; 4]>,
+        #[serde(default)]
+        font: Option<String>,
     },
     AddStroke {
         points: Vec<[f32; 2]>,
@@ -90,6 +92,12 @@ pub(crate) enum Edit {
     SetText {
         id: String,
         text: String,
+    },
+    SetTextStyle {
+        id: String,
+        size: Option<u32>,
+        color: Option<[u8; 4]>,
+        font: Option<String>,
     },
     SetMetadata {
         metadata: Box<BoardMetadata>,
@@ -563,6 +571,17 @@ impl Board {
                     Ok(key)
                 }
             };
+            let text_key = |id: &str| {
+                let key = key(id)?;
+                if matches!(
+                    state.drawing.thing(key).map(|thing| &thing.kind),
+                    Some(Renderable::Text(_))
+                ) {
+                    Ok(key)
+                } else {
+                    Err(format!("object {id:?} is not text"))
+                }
+            };
             let item = match edit {
                 Edit::AddWebView { at, url } => add_web_view(state, at, url),
                 Edit::AddHtmlFile { at, path } => {
@@ -585,21 +604,27 @@ impl Board {
                     text,
                     size,
                     color,
-                } => add_text(at, text, size, color),
+                    font,
+                } => add_text(at, text, size, color, font.as_deref()),
                 Edit::AddStroke {
                     points,
                     width,
                     color,
                 } => add_stroke(points, width, color),
-                Edit::SetText { id, text } => key(&id).and_then(|key| {
-                    if !matches!(
-                        state.drawing.thing(key).map(|thing| &thing.kind),
-                        Some(Renderable::Text(_))
-                    ) {
-                        return Err(format!("object {id:?} is not text"));
-                    }
+                Edit::SetText { id, text } => text_key(&id).and_then(|key| {
                     check_text(&text)?;
                     Ok(BoardEdit::SetText(key, text))
+                }),
+                Edit::SetTextStyle { id, size, color, font } => text_key(&id).and_then(|key| {
+                    if size.is_none() && color.is_none() && font.is_none() {
+                        return Err("set_text_style requires size, color, or font".into());
+                    }
+                    Ok(BoardEdit::SetTextStyle {
+                        key,
+                        size: size.map(check_text_size).transpose()?,
+                        color: color.map(|rgba| TextColor(ink(Some(rgba)))),
+                        font: font.as_deref().map(check_font).transpose()?,
+                    })
                 }),
                 Edit::SetMetadata { metadata } => metadata
                     .validate()
@@ -740,24 +765,35 @@ fn add_web_view(state: &State, at: [f32; 2], url: String) -> Result<BoardEdit, S
     Ok(BoardEdit::Add(Thing { kind: Renderable::Card(card) }))
 }
 
+fn check_text_size(size: u32) -> Result<TextSize, String> {
+    if (10..=512).contains(&size) {
+        Ok(TextSize(size))
+    } else {
+        Err("font size must be between 10 and 512".into())
+    }
+}
+
+fn check_font(font: &str) -> Result<Typeface, String> {
+    Typeface::ALL.into_iter()
+        .find(|face| face.label().eq_ignore_ascii_case(font))
+        .ok_or_else(|| format!("unknown font {font:?}; use Pixel, Plex Sans, Plex Serif, or Plex Mono"))
+}
+
 fn add_text(
     at: [f32; 2],
     text: String,
     size: Option<u32>,
     color: Option<[u8; 4]>,
+    font: Option<&str>,
 ) -> Result<BoardEdit, String> {
     check_text(&text)?;
-    let size = size.unwrap_or(24);
-    if !(10..=512).contains(&size) {
-        return Err("font size must be between 10 and 512".into());
-    }
     Ok(BoardEdit::Add(Thing {
         kind: Renderable::Text(Text {
             content: text,
             position: Some(check_vector(at)?),
-            size: TextSize(size),
+            size: check_text_size(size.unwrap_or(24))?,
             color: TextColor(ink(color)),
-            font: crate::document::Typeface::Plex,
+            font: font.map(check_font).transpose()?.unwrap_or_default(),
             scale: 1.,
         }),
     }))
@@ -887,7 +923,8 @@ impl LiveBoard {
             card.target.html_path()?;
             intersects(card.rect, view.bounds).then(|| self.board.id(key))
         }).take(16).collect();
-        serde_json::json!({"viewport":view,"pointer_world":[pointer.x,pointer.y],"bounds_at_pointer":under_pointer,"selection":selected,"visible_locations":nearby,"visible_html_cards":prototypes})
+        let current_location = state.current_location().map(|i| &state.drawing.locations[i]);
+        serde_json::json!({"viewport":view,"pointer_world":[pointer.x,pointer.y],"bounds_at_pointer":under_pointer,"selection":selected,"current_location":current_location,"visible_locations":nearby,"visible_html_cards":prototypes})
     }
 
     pub fn take_web_views(&mut self) -> Vec<ThingKey> {
@@ -973,6 +1010,7 @@ mod tests {
             text: text.into(),
             size: None,
             color: None,
+            font: None,
         }
     }
 
@@ -1419,6 +1457,52 @@ mod tests {
             human_label(&state),
             ("Reworded".into(), Some(rvec2(35., 10.)))
         );
+    }
+
+    #[test]
+    fn an_agent_can_inspect_restyle_and_undo_a_label() {
+        let mut state = State::default();
+        let mut board = Board::default();
+        let apply = |revision, edits| Request::Apply {
+            revision,
+            edits: serde_json::from_value(edits).unwrap(),
+        };
+        let create = apply(0, serde_json::json!([
+            {"op":"add_text", "text":"Original", "at":[20,30], "font":"Pixel"}
+        ]));
+        let Reply::Applied { revision, created } = board.respond(&mut state, create, false, &measure)
+        else {
+            panic!("label creation failed")
+        };
+        let id = &created[0];
+        let rename = serde_json::json!({"op":"set_text", "id":id, "text":"Renamed"});
+        let invalid = apply(revision, serde_json::json!([
+            rename, {"op":"set_text_style", "id":id, "font":"Missing Font"}
+        ]));
+        assert!(matches!(board.respond(&mut state, invalid, false, &measure),
+            Reply::Error { code: ErrorCode::Invalid, .. }));
+        assert_eq!(state.drawing.history_depths(), (1, 0));
+        let valid = apply(revision, serde_json::json!([
+            rename, {"op":"set_text_style", "id":id, "font":"Plex Serif", "size":36, "color":[1,2,3,255]}
+        ]));
+        assert!(matches!(board.respond(&mut state, valid, false, &measure), Reply::Applied { .. }));
+        let inspect = |board: &mut Board, state: &mut State| {
+            let request = Request::Query { since: None, scope: Scope::Ids(created.clone()), offset: 0 };
+            let Reply::Board { mut objects, .. } = board.respond(state, request, false, &measure)
+            else {
+                panic!("expected label details")
+            };
+            objects.remove(0)
+        };
+        let edited = inspect(&mut board, &mut state);
+        assert_eq!(edited.text.as_deref(), Some("Renamed"));
+        assert!(matches!(edited.details, Some(Details::Text { at: Some([20., 30.]), size: 36,
+            ref font, rgba: [1, 2, 3, 255], .. }) if font == "Plex Serif"));
+        assert!(state.selected_things.is_empty());
+        state.drawing.undo();
+        let restored = inspect(&mut board, &mut state);
+        assert_eq!(restored.text.as_deref(), Some("Original"));
+        assert!(matches!(restored.details, Some(Details::Text { size: 24, ref font, .. }) if font == "Pixel"));
     }
 
     #[test]

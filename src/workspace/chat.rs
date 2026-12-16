@@ -95,6 +95,7 @@ struct Layout {
     bounds: Rectangle,
     header: Rectangle,
     close: Rectangle,
+    context: Rectangle,
     transcript: Rectangle,
     input: Rectangle,
     send: Rectangle,
@@ -105,8 +106,8 @@ impl Layout {
         let w = (screen.x * 0.55)
             .clamp(320., 560.)
             .min(screen.x - 2. * MARGIN);
-        let h = (screen.y * 0.75)
-            .clamp(260., 460.)
+        let h = (screen.y * 0.75 + 50.)
+            .clamp(310., 510.)
             .min(screen.y - 2. * MARGIN);
         let origin = origin.unwrap_or(rvec2(screen.x - w - MARGIN, screen.y - h - MARGIN));
         let x = origin.x.clamp(MARGIN, (screen.x - w - MARGIN).max(MARGIN));
@@ -115,7 +116,8 @@ impl Layout {
             bounds: rrect(x, y, w, h),
             header: rrect(x, y, w - 44., 44.),
             close: rrect(x + w - 44., y, 44., 44.),
-            transcript: rrect(x + 16., y + 56., w - 32., h - 158.),
+            context: rrect(x + 16., y + 48., w - 32., 51.),
+            transcript: rrect(x + 16., y + 106., w - 32., h - 208.),
             input: rrect(x + 16., y + h - 86., w - 116., 42.),
             send: rrect(x + w - 92., y + h - 86., 76., 42.),
         }
@@ -334,7 +336,14 @@ impl Chat {
         self.wrapped_width = Some(width);
     }
 
-    pub fn draw(&mut self, d: &mut RaylibDrawHandle, font: &Font, sharing: bool, running: bool) {
+    pub fn draw(
+        &mut self,
+        d: &mut RaylibDrawHandle,
+        font: &Font,
+        sharing: bool,
+        running: bool,
+        context_lines: &[String; 3],
+    ) {
         let layout = Layout::new(
             rvec2(d.get_screen_width(), d.get_screen_height()),
             self.origin,
@@ -342,6 +351,7 @@ impl Chat {
         let Layout {
             bounds,
             close,
+            context,
             transcript,
             input,
             send,
@@ -370,6 +380,28 @@ impl Chat {
             (bounds.y + 44.) as i32,
             gui::BORDER,
         );
+
+        {
+            let mut clip = d.begin_scissor_mode(
+                context.x as i32,
+                context.y as i32,
+                context.width as i32,
+                context.height as i32,
+            );
+            for (index, line) in context_lines.iter().enumerate() {
+                let value = gui::font_text(font, line);
+                let width = font.measure_text(&value, 13., 0.).x.max(1.);
+                let size = 13. * (context.width / width).clamp(0.77, 1.);
+                clip.draw_text_ex(
+                    font,
+                    &value,
+                    rvec2(context.x, context.y + index as f32 * 17.),
+                    size,
+                    0.,
+                    gui::SECONDARY,
+                );
+            }
+        }
 
         self.reflow(font, transcript.width - 10.);
         let n = layout.lines();

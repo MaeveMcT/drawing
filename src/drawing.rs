@@ -11,7 +11,8 @@ use slotmap::SlotMap;
 use crate::board_metadata::BoardMetadata;
 use crate::geometry::rrect;
 use crate::document::{
-    Action, Renderable, ResizeChange, ResizeGeometry, Text, TextSize, Thing, ThingKey,
+    Action, Renderable, ResizeChange, ResizeGeometry, Text, TextColor, TextSize, Thing, ThingKey,
+    Typeface,
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -57,6 +58,12 @@ pub struct Drawing {
 pub(crate) enum BoardEdit {
     Add(Thing),
     SetText(ThingKey, String),
+    SetTextStyle {
+        key: ThingKey,
+        size: Option<TextSize>,
+        color: Option<TextColor>,
+        font: Option<Typeface>,
+    },
     SetMetadata(Box<BoardMetadata>),
     Move(Vec<ThingKey>, Vector2),
     Delete(Vec<ThingKey>),
@@ -419,6 +426,19 @@ impl Drawing {
         }
     }
 
+    fn text_edit(&self, key: ThingKey, patch: impl FnOnce(&mut Text)) -> Option<Action> {
+        let Renderable::Text(before) = &self.thing(key)?.kind else {
+            return None;
+        };
+        let mut after = before.clone();
+        patch(&mut after);
+        (after != *before).then(|| Action::EditText {
+            key,
+            before: before.clone(),
+            after,
+        })
+    }
+
     pub(crate) fn commit_batch(&mut self, edits: Vec<BoardEdit>) -> Vec<ThingKey> {
         let mut created = Vec::new();
         let mut actions = Vec::new();
@@ -431,24 +451,25 @@ impl Drawing {
                     continue;
                 }
                 BoardEdit::SetText(key, content) => {
-                    let Some(Thing {
-                        kind: Renderable::Text(before),
-                    }) = self.thing(key)
-                    else {
+                    let Some(edit) = self.text_edit(key, |text| text.content = content) else {
                         continue;
                     };
-                    if before.content == content {
+                    edit
+                }
+                BoardEdit::SetTextStyle {
+                    key,
+                    size,
+                    color,
+                    font,
+                } => {
+                    let Some(edit) = self.text_edit(key, |text| {
+                        text.size = size.unwrap_or(text.size);
+                        text.color = color.unwrap_or(text.color);
+                        text.font = font.unwrap_or(text.font);
+                    }) else {
                         continue;
-                    }
-                    let after = Text {
-                        content,
-                        ..before.clone()
                     };
-                    Action::EditText {
-                        key,
-                        before: before.clone(),
-                        after,
-                    }
+                    edit
                 }
                 BoardEdit::SetMetadata(after) if *after != self.metadata => Action::BoardMetadata {
                     before: Box::new(self.metadata.clone()),

@@ -30,7 +30,7 @@ The socket takes geometry, not a tool name or mouse gesture. For hand-drawn ink,
 
 `width` and `size` are in world units. In this example the title is 32 and the notes are 22; the mark widths are 6, 3, and 9. `color` takes `[red, green, blue, alpha]` bytes: `255` alpha is opaque, `96` is translucent. Check `context.background_rgba` for contrast before reusing this light-background palette. Verify three labels and three strokes; `board inspect --id ID` shows `details.size` or `details.width`, and `details.rgba` for either kind.
 
-**Change the font in the UI.** Socket-created labels use IBM Plex Sans; there is no `font` field on `add_text` and `set_text` only changes the words. For a Serif heading, ask the user to press **T**, click `Review notes`, choose **IBM Plex Serif** from the dock's font dropdown, then press **Enter** to commit. Inspect the same ID to verify `details.font`. The dock also offers Pixel and IBM Plex Mono. In the text draft the user can change color with the dock swatch or size by scrolling before committing.
+**Style a heading.** New labels default to IBM Plex Sans. Add `"font":"Plex Serif"` to `add_text`, or apply `{"op":"set_text_style","id":"OBJECT_ID","font":"Plex Serif"}` to `Review notes` after creation. You can also set `size` and `color` using that operation; `set_text` still changes only the words. Inspect the same ID to verify `details.font` and the new bounds.
 
 ## Generate a chart from data
 

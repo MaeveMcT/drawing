@@ -110,6 +110,15 @@ pub struct OpenedDrawing {
 }
 
 impl State {
+    pub(crate) fn current_location(&self) -> Option<usize> {
+        let camera = self.camera;
+        self.drawing.locations.iter().rposition(|location| {
+            location.zoom == camera.zoom
+                && (location.x - camera.target.x).abs() * location.zoom < 1.
+                && (location.y - camera.target.y).abs() * location.zoom < 1.
+        })
+    }
+
     pub(crate) fn select(&mut self, keys: Vec<ThingKey>) {
         let keys = self.drawing.expand_selection(keys);
         if let [key] = keys.as_slice() {

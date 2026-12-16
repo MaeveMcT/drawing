@@ -1329,7 +1329,7 @@ pub(crate) fn run_in_context(
             }
             lock_widgets(&mut drawing, false);
 
-            workspace.draw(&mut drawing, &ui_font, sharing);
+            workspace.draw(&mut drawing, &ui_font, &state, sharing);
             notice.draw(&mut drawing, &ui_font);
             if let Some(writer) = trace
                 .as_mut()

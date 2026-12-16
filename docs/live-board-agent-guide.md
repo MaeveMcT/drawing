@@ -56,9 +56,19 @@ For repeated queries during a session, run the already-built `./target/debug/dra
 
 ## Drawing and editing recipes
 
-Use the [live board recipes](live-board-examples.md) to draw a box-and-arrow flow, sketch colored brush marks and style labels, generate a chart from data, move and rename a grouped object, or record metadata and named regions. The recipes show what to send over the socket and when to hand off to the UI for fonts or grouping.
+Use the [live board recipes](live-board-examples.md) to draw a box-and-arrow flow, sketch colored brush marks and style labels, generate a chart from data, move and rename a grouped object, or record metadata and named regions. The recipes show what to send over the socket and when to hand off to the UI for grouping.
 
 To annotate an object, place the note relative to its inspected bounds (e.g. `x`, `y + height + 12` for a label below). To revise a label, send `set_text` with its text-object ID, then inspect that ID again to check the new bounds for overlap. Text bounds use the same world-space layout as canvas selection, including multiline spacing and any visible missing-glyph placeholders. The reported `text` is still the original content.
+
+Ask Pi previews the selection, last canvas pointer, viewport center and zoom, and active saved location before sending. It captures these at Send, with the full viewport bounds, up to 32 visible locations, and candidate IDs under the pointer and for visible HTML cards. A preview is a summary; the captured IDs should still be verified with `board inspect --id ID`.
+
+For styling, `add_text` accepts an optional `font`, and `set_text_style` changes only the fields you supply (`font`, `size`, `color`). Use the names returned by inspection: `Pixel`, `Plex Sans`, `Plex Serif`, or `Plex Mono`. For example:
+
+```json
+[{"op":"set_text_style","id":"OBJECT_ID","font":"Plex Serif","size":28,"color":[32,64,100,255]}]
+```
+
+Inspect `details.font`, `details.size`, `details.rgba`, and `bounds` after applying. Changing one label’s style does not restyle its group. See the [parity plan](live-board-editing-parity.md) for edits not yet exposed.
 
 ## Create a browser view
 
@@ -112,4 +122,4 @@ Inspect the card with `board inspect --id ID` for `details.preview` (`closed`, `
 
 Omitting `color` uses opaque black. Metadata saves with the drawing and is undoable; its HTTP(S) links are references only, not fetched or opened by the edit.
 
-Send 1–128 edits per batch within the 64 KiB request limit. Use the app UI for clipboard actions, font changes, grouping, resizing, and playback. Live Board accepts drawing edits and explicit reloads of approved previews, not shell commands. Rejected batches make no changes.
+Send 1–128 edits per batch within the 64 KiB request limit. Use the app UI for clipboard actions, grouping, resizing, and playback. Live Board accepts drawing edits and explicit reloads of approved previews, not shell commands. Rejected batches make no changes.
