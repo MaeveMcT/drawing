@@ -1,22 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
 
 use crate::{clipboard::BoardClipboard, gui::Notice, live_board::LiveBoard};
-
-pub(crate) fn agent_prompt(endpoint: &Path) -> String {
-    format!(
-        "Help me with my open Draw-app board. First read the live board guide at `{}`.\n\n\
-         From that checkout, run `cargo run --locked --quiet -- board inspect` with \
-         `DRAW_APP_BOARD_SOCKET` set to `{}` to confirm you can see my board.\n\n\
-         Follow the guide for any edits I ask for. If I haven't given you a task, \
-         just confirm the connection without editing.",
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/live-board-agent-guide.md")
-            .display(),
-        endpoint.display(),
-    )
-}
 
 pub(crate) fn show(
     board: &mut Option<LiveBoard>,
@@ -28,7 +14,7 @@ pub(crate) fn show(
         let result = MessageDialog::new()
             .set_title("Enable Live Board?")
             .set_description(
-                "Allow a coding agent running under your account on this machine to read and edit drawings you open in this window and load web views or refresh approved HTML previews on macOS and Windows. You can stop sharing at any time from the LIVE button or View → Live Board.",
+                "This is separate from Ask Pi. Allow local clients running under your account to read and edit drawings you open in this window and load web views or refresh approved HTML previews on macOS and Windows. You can stop sharing at any time from the LIVE button or View → Live Board.",
             )
             .set_buttons(MessageButtons::OkCancelCustom("Enable".into(), "Cancel".into()))
             .show();
@@ -49,28 +35,28 @@ pub(crate) fn show(
     }
 
     let Some(board_session) = board.as_ref() else { return };
-    let prompt = agent_prompt(dev_endpoint.unwrap_or_else(|| board_session.endpoint()));
+    let path = dev_endpoint.unwrap_or_else(|| board_session.endpoint()).display().to_string();
     let sharing = if dev_endpoint.is_some() {
         "This development runner keeps sharing on until it exits."
     } else {
         "Sharing stays on until you stop it here or close this window."
     };
     let buttons = if dev_endpoint.is_some() {
-        MessageButtons::OkCancelCustom("Copy prompt".into(), "Done".into())
+        MessageButtons::OkCancelCustom("Copy socket".into(), "Done".into())
     } else {
-        MessageButtons::YesNoCancelCustom("Copy prompt".into(), "Stop sharing".into(), "Done".into())
+        MessageButtons::YesNoCancelCustom("Copy socket".into(), "Stop sharing".into(), "Done".into())
     };
     let result = MessageDialog::new()
         .set_title("Live Board is on")
         .set_description(format!(
-            "{sharing}\n\nCopy this prompt into your coding agent on this machine, then add your task:\n\n{prompt}"
+            "{sharing}\n\nSocket for trusted local clients only. Ask Pi does not need this connection.\n\n{path}"
         ))
         .set_buttons(buttons)
         .show();
     match result {
-        MessageDialogResult::Custom(label) if label == "Copy prompt" => {
-            match clipboard.copy_text(&prompt, false) {
-                Ok(()) => notice.show("Agent prompt copied"),
+        MessageDialogResult::Custom(label) if label == "Copy socket" => {
+            match clipboard.copy_text(&path, false) {
+                Ok(()) => notice.show("Board socket path copied"),
                 Err(error) => notice.show(error),
             }
         }
@@ -95,10 +81,7 @@ mod tests {
         assert!(!old_path.exists());
 
         let new_session = LiveBoard::start().unwrap();
-        let prompt = agent_prompt(new_session.endpoint());
         assert_ne!(new_session.endpoint(), old_path);
-        assert!(prompt.contains(&new_session.endpoint().display().to_string()));
-        assert!(prompt.contains("board inspect"));
-        assert!(prompt.contains("without editing"));
+        assert!(new_session.endpoint().exists());
     }
 }

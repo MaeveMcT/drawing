@@ -12,7 +12,7 @@ Distinguish *inline* (where the media plays) from *embedded* (whether the projec
 
 ## Editing a live board with an agent
 
-**View → Live Board…** lets the user enable a private Unix-domain socket and copy an agent prompt. Use the path in the prompt with `board --socket PATH inspect`, `apply --revision N`, or `watch`; `DRAW_APP_BOARD_SOCKET` is equivalent to `--socket`. There is no TCP listener or shell execution. Other programs running as the same OS user can use the endpoint while it is enabled. Stopping sharing or closing the window removes it. `watch` emits a JSON line for the initial inspection and subsequent revision changes.
+**View → Live Board…** lets the user enable a private Unix-domain socket and copy its path for a trusted local client. Ask Pi does not use this socket. Use the copied path with `board --socket PATH inspect`, `apply --revision N`, or `watch`; `DRAW_APP_BOARD_SOCKET` is equivalent to `--socket`. There is no TCP listener or shell execution. Other programs running as the same OS user can use the endpoint while it is enabled. Stopping sharing or closing the window removes it. `watch` emits a JSON line for the initial inspection and subsequent revision changes.
 
 See the [live board guide for agents](live-board-agent-guide.md) for the edit reference, a diagram example, and the clipboard handoff. Accepted batches remain a single undo step after save and reopen.
 

@@ -20,7 +20,11 @@ Native builds use CMake, a C toolchain, and bindgen/libclang through `raylib-sys
 
 ## Agent support for new features
 
-Ship agent support alongside every new or changed whiteboard feature. Through Live Board (`src/live_board.rs`), agents should be able to inspect relevant state, perform the action, and verify the result. Reuse the UI’s validation and undo behavior. Add regression tests for the agent workflow and update both the [agent guide](docs/live-board-agent-guide.md) and Pi’s built-in instructions (`src/workspace.rs`). If a step requires human interaction or permission, document the handoff and explain why.
+Every new, changed, or removed whiteboard feature must be reflected in Ask Pi’s built-in `INSTRUCTIONS` (`src/workspace.rs`) in the same change. Updating the [agent guide](docs/live-board-agent-guide.md) alone is not enough.
+
+- **Prompt:** Keep it brief and self-contained. Describe the snapshot fields Pi needs, the exact JSON operation and required/optional fields, and any limits or units that affect its use. Include a compact example for unfamiliar formats. For user-only actions, explain the handoff and return no edits. Remove obsolete instructions.
+- **Execution:** Ask Pi receives a snapshot and returns only `{"message":"…","edits":[]}`. Never direct it to read docs, run a CLI, access files, or connect to a socket. Keep `PromptBoard::prompt_context` and `PromptBoard::finish` in `src/live_board.rs` aligned with the prompt. Draw-app alone validates and applies allowlisted whiteboard edits using shared validation and undo. Separately enabled Live Board clients have broader permissions.
+- **Verification:** Test a prompt-shaped reply against the captured state. Verify the result and undo, and that invalid or unauthorized edits leave the board unchanged. Update the agent guide, including how authorized Live Board clients inspect, perform, and verify the feature or where the user must take over.
 
 ## Where changes belong
 

@@ -324,10 +324,6 @@ fn board_startup(launch: io::Result<Option<autosave::Launch>>) -> app::Startup {
 
 fn print_live_board_prompt(endpoint: &std::path::Path) {
     eprintln!("Live board socket: {}", endpoint.display());
-    eprintln!(
-        "\nCopy this prompt to your agent and add your task:\n\n{}\n",
-        live_board_ui::agent_prompt(endpoint),
-    );
 }
 
 fn board_command(socket: Option<PathBuf>, command: BoardCommand) -> io::Result<bool> {

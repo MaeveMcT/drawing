@@ -527,7 +527,6 @@ impl Board {
         })
     }
 
-    #[cfg(test)]
     fn respond(&mut self, state: &mut State, request: Request, busy: bool,
         measure: &impl Fn(&Text) -> Vector2) -> Reply {
         self.respond_with_media(state, request, busy, measure, &mut crate::media::Media::default())
@@ -1100,19 +1099,36 @@ impl LiveBoard {
             Transport::Host(_) => unreachable!("the reload host owns the endpoint"),
         }
     }
+}
 
+/// Private to one conversation. No listener, path, or transport.
+#[derive(Default)]
+pub(crate) struct PromptBoard {
+    board: Board,
+    pending_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proposal {
+    message: String,
+    edits: Vec<Edit>,
+}
+
+impl PromptBoard {
     pub fn prompt_context(
-        &self,
+        &mut self,
         state: &State,
         pointer: Vector2,
         measure: &impl Fn(&Text) -> Vector2,
     ) -> serde_json::Value {
+        self.board.observe(state);
+        self.pending_revision = Some(self.board.revision);
+        let overview = self.board.query(state, Scope::Overview, 0, measure, &crate::media::Media::default());
+        let Ok(Reply::Board { objects, selection, .. }) = overview else {
+            unreachable!("overview always returns a board")
+        };
         let view = viewport(state.camera);
-        let selected: Vec<_> = state
-            .selected_things
-            .iter()
-            .map(|&k| self.board.id(k))
-            .collect();
         let under_pointer: Vec<_> = state
             .drawing
             .things()
@@ -1128,11 +1144,10 @@ impl LiveBoard {
             .drawing
             .locations
             .iter()
-            .filter(|p| {
-                view.bounds
-                    .check_collision_point_rec(Vector2::new(p.x, p.y))
-            })
+            .enumerate()
+            .filter(|(_, p)| view.bounds.check_collision_point_rec(Vector2::new(p.x, p.y)))
             .take(32)
+            .map(|(index, p)| serde_json::json!({"index":index, "name":p.name, "x":p.x, "y":p.y, "zoom":p.zoom}))
             .collect();
         let prototypes: Vec<_> = state.drawing.things().filter_map(|(key, thing)| {
             let Renderable::Card(card) = &thing.kind else { return None };
@@ -1140,9 +1155,46 @@ impl LiveBoard {
             intersects(card.rect, view.bounds).then(|| self.board.id(key))
         }).take(16).collect();
         let current_location = state.current_location().map(|i| &state.drawing.locations[i]);
-        serde_json::json!({"viewport":view,"pointer_world":[pointer.x,pointer.y],"bounds_at_pointer":under_pointer,"selection":selected,"current_location":current_location,"visible_locations":nearby,"visible_html_cards":prototypes})
+        serde_json::json!({
+            "objects": objects, "viewport": view, "selection": selection,
+            "pointer_world": [pointer.x, pointer.y], "bounds_at_pointer": under_pointer,
+            "current_location": current_location, "visible_locations": nearby,
+            "visible_html_cards": prototypes,
+        })
     }
 
+    pub fn finish(&mut self, state: &mut State, busy: bool, measure: &impl Fn(&Text) -> Vector2, output: &str) -> String {
+        let Some(revision) = self.pending_revision.take() else {
+            return "No pending request. No edits applied.".into();
+        };
+        let Ok(Proposal { message, edits }) = serde_json::from_str(output) else {
+            return "Invalid Pi response. No edits applied.".into();
+        };
+        if edits.is_empty() {
+            return message;
+        }
+        // Positive allowlist BEFORE prepare(): even preparing an import can read disk.
+        if !edits.iter().all(|edit| matches!(edit,
+            Edit::AddText { .. } | Edit::AddStroke { .. } | Edit::AddShape { .. }
+            | Edit::SetText { .. } | Edit::SetTextStyle { .. } | Edit::SetBackground { .. }
+            | Edit::Move { .. } | Edit::Delete { .. } | Edit::Group { .. } | Edit::Ungroup { .. }
+            | Edit::Duplicate { .. } | Edit::Resize { .. } | Edit::AddLocation { .. }
+            | Edit::RenameLocation { .. }
+        )) {
+            return "Only whiteboard edits are allowed. No edits applied.".into();
+        }
+        let request = Request::Apply { revision, edits };
+        match self.board.respond(state, request, busy, measure) {
+            Reply::Applied { .. } => format!("{message}\nApplied to board · Undo to revert"),
+            Reply::Error { code: ErrorCode::Conflict, .. } =>
+                "The board changed. No edits applied. Send again to retry.".into(),
+            Reply::Error { message, .. } => format!("No edits applied: {message}"),
+            _ => unreachable!("apply returns Applied or Error"),
+        }
+    }
+}
+
+impl LiveBoard {
     pub fn take_web_views(&mut self) -> Vec<ThingKey> {
         std::mem::take(&mut self.board.pending_web_views)
     }
@@ -1228,6 +1280,46 @@ mod tests {
             color: None,
             font: None,
         }
+    }
+
+    #[test]
+    fn prompt_rejects_non_board_actions_before_applying_any_edit() {
+        let mut state = State::default();
+        let mut board = PromptBoard::default();
+        let before = state.drawing.revision();
+        for forbidden in [
+            serde_json::json!({"op":"add_image","at":[0,0],"path":"/test.png"}),
+            serde_json::json!({"op":"add_file","at":[0,0],"path":"/test"}),
+            serde_json::json!({"op":"add_html_file","at":[0,0],"path":"/test.html"}),
+            serde_json::json!({"op":"add_web_view","at":[0,0],"url":"https://example.com"}),
+            serde_json::json!({"op":"add_link","at":[0,0],"url":"https://example.com"}),
+            serde_json::json!({"op":"shell","command":"echo test"}),
+        ] {
+            board.prompt_context(&state, Vector2::zero(), &measure);
+            let response = serde_json::json!({"message":"Done", "edits":[label("No"), forbidden]});
+            let result = board.finish(&mut state, false, &measure, &response.to_string());
+            assert!(result.contains("No edits applied"));
+            assert_eq!(state.drawing.revision(), before);
+            assert!(board.board.pending_web_views.is_empty());
+        }
+    }
+
+    #[test]
+    fn prompt_applies_once_with_undo_and_rejects_busy_or_stale_turns() {
+        let mut state = State::default();
+        let mut board = PromptBoard::default();
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        let response = serde_json::json!({"message":"Two notes", "edits":[label("A"),label("B")]}).to_string();
+        assert!(board.finish(&mut state, true, &measure, &response).contains("No edits applied"));
+        assert_eq!(state.drawing.things().count(), 0);
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        assert!(board.finish(&mut state, false, &measure, &response).contains("Applied to board"));
+        assert!(board.finish(&mut state, false, &measure, &response).contains("No pending request"));
+        let snapshot = board.prompt_context(&state, Vector2::zero(), &measure);
+        assert_eq!(snapshot["objects"].as_array().unwrap().len(), 2);
+        state.drawing.undo();
+        assert!(board.finish(&mut state, false, &measure, &response).contains("board changed"));
+        assert_eq!(state.drawing.things().count(), 0);
     }
 
     #[test]
@@ -1351,7 +1443,7 @@ mod tests {
         let Reply::Applied { created, revision } = live.board.respond(&mut state, request, false, &measure)
         else { panic!("creation failed") };
         let id = created[0].clone();
-        let context = live.prompt_context(&state, Vector2::zero(), &measure);
+        let context = PromptBoard::default().prompt_context(&state, Vector2::zero(), &measure);
         assert_eq!(context["visible_html_cards"], serde_json::json!([id]));
         assert_eq!(context["bounds_at_pointer"], serde_json::json!([id]));
         let query = Request::Query { since: None, scope: Scope::Near(id.clone()), offset: 0 };

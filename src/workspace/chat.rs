@@ -340,7 +340,6 @@ impl Chat {
         &mut self,
         d: &mut RaylibDrawHandle,
         font: &Font,
-        sharing: bool,
         running: bool,
         context_lines: &[String; 3],
     ) {
@@ -484,10 +483,8 @@ impl Chat {
             "Pi is working. You can keep editing the board."
         } else if self.transcript_focused {
             "Drag to select reply text · Cmd/Ctrl+C to copy"
-        } else if !sharing {
-            "Sending enables Live Board and Pi’s shell access."
         } else {
-            "Pi has shell access · Enter to send · Esc to hide"
+            "Board edits only · Enter to send · Esc to hide"
         });
         let hint_size = 14.
             * ((bounds.width - 32.) / font.measure_text(hint, 14., 0.).x.max(1.)).clamp(0.8, 1.);

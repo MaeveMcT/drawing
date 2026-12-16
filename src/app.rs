@@ -139,7 +139,7 @@ pub(crate) fn run_in_context(
     } else {
         None
     };
-    let mut load_font = |data: &[u8], name| {
+    let mut load_font = |data: &[u8], name, size| {
         let face = ttf_parser::Face::parse(data, 0).expect("bundled font is valid");
         let mut codepoints = Vec::new();
         for table in face.tables().cmap.expect("bundled font cmap").subtables {
@@ -157,23 +157,25 @@ pub(crate) fn run_in_context(
         codepoints.dedup();
         let codepoints: String = codepoints.into_iter().collect();
         let font = rl
-            .load_font_from_memory(rl_thread, ".ttf", data, 48, Some(&codepoints))
+            .load_font_from_memory(rl_thread, ".ttf", data, size, Some(&codepoints))
             .unwrap_or_else(|error| panic!("Could not load {name}: {error}"));
         font.texture()
             .set_texture_filter(rl_thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
         font
     };
-    let ui_font = load_font(
-        include_bytes!("../assets/ibm-plex-sans-regular.ttf"),
-        "Plex Sans",
-    );
+    // Bilinear sampling skips thin strokes when shrinking the canvas atlas to 12–15 px.
+    let sans = include_bytes!("../assets/ibm-plex-sans-regular.ttf");
+    let ui_font = load_font(sans, "Plex Sans UI", 15);
+    let plex_sans = load_font(sans, "Plex Sans", 48);
     let plex_serif = load_font(
         include_bytes!("../assets/ibm-plex-serif-regular.ttf"),
         "Plex Serif",
+        48,
     );
     let plex_mono = load_font(
         include_bytes!("../assets/ibm-plex-mono-regular.ttf"),
         "Plex Mono",
+        48,
     );
     style_widgets(rl, &ui_font);
 
@@ -312,7 +314,7 @@ pub(crate) fn run_in_context(
 
     let font = crate::render::CanvasFonts {
         pixel: rl.get_font_default(),
-        plex: &ui_font,
+        plex: &plex_sans,
         plex_serif: &plex_serif,
         plex_mono: &plex_mono,
     };
@@ -418,9 +420,6 @@ pub(crate) fn run_in_context(
         let mut pick_ink = false;
         let mut stress_seeds = Vec::new();
 
-        if workspace.poll() && !workspace.pi_visible() {
-            notice.show("Pi replied — open Ask Pi to read it");
-        }
         if media.fullscreen() {
             // The native page owns the content area. Only the return strip and
             // dismissal keys reach the board; never start a gesture underneath.
@@ -463,13 +462,10 @@ pub(crate) fn run_in_context(
                 if toggle {
                     workspace.toggle_pi();
                 } else if !quit {
-                    let endpoint = dev_reload.as_ref().map(|reload| reload.board_endpoint());
                     workspace.input(
                         rl,
                         &mut state,
                         &mut clipboard,
-                        &mut live_board,
-                        endpoint.as_deref(),
                         &measure_text,
                         &mut notice,
                         &ui_font,
@@ -863,7 +859,7 @@ pub(crate) fn run_in_context(
                     }
                     Some(Effect::Quit) => quit = true,
                     Some(Effect::Open) if workspace.running() => {
-                        notice.show("Wait for Pi to finish or stop sharing first")
+                        notice.show("Wait for Pi to finish before opening another drawing")
                     }
                     Some(Effect::Open) => {
                         if let Some(save) = &mut autosave {
@@ -982,9 +978,6 @@ pub(crate) fn run_in_context(
                             &mut clipboard,
                             &mut notice,
                         );
-                        if live_board.is_none() {
-                            workspace = Default::default();
-                        }
                     }
                     Some(Effect::ResetChrome) => ui.reset_positions(),
                     Some(Effect::CycleUiScale) => ui.cycle_scale(),
@@ -1143,13 +1136,16 @@ pub(crate) fn run_in_context(
 
         ui.save_positions();
 
+        let busy = quit
+            || canvas.pointer_down()
+            || canvas.text().is_some()
+            || background_before.is_some()
+            || state.is_playing_inputs
+            || state.is_recording_inputs;
+        if workspace.poll(&mut state, busy, &measure_text) && !workspace.pi_visible() {
+            notice.show("Pi replied — open Ask Pi to read it");
+        }
         if let Some(board) = &mut live_board {
-            let busy = quit
-                || canvas.pointer_down()
-                || canvas.text().is_some()
-                || background_before.is_some()
-                || state.is_playing_inputs
-                || state.is_recording_inputs;
             board.poll(&mut state, busy, &measure_text, &mut media);
             for key in board.take_web_views() {
                 if normal_session && crate::media::HTML_PREVIEW_AVAILABLE {
@@ -1344,7 +1340,7 @@ pub(crate) fn run_in_context(
             }
             lock_widgets(&mut drawing, false);
 
-            workspace.draw(&mut drawing, &ui_font, &state, sharing);
+            workspace.draw(&mut drawing, &ui_font, &state);
             notice.draw(&mut drawing, &ui_font);
             if let Some(writer) = trace
                 .as_mut()
