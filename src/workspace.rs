@@ -621,7 +621,8 @@ mod tests {
         let mut board = PromptBoard::default();
         let mut state = State::default();
         let measure = |_: &Text| Vector2::new(60., 24.);
-        board.prompt_context(&state, Vector2::zero(), &measure);
+        let snapshot = board.prompt_context(&state, Vector2::zero(), &measure);
+        assert_eq!(snapshot.get("project_root"), Some(&serde_json::Value::Null));
         let reply = board.finish(&mut state, false, &measure, example);
         assert!(reply.contains("Applied to board"), "{reply}");
         assert_eq!(state.drawing.things().count(), 2);
@@ -668,6 +669,12 @@ mod tests {
     fn pi_shares_one_session_across_turns_and_receives_literal_stdin() {
         let mut ws = Workspace::default();
         let mut state = State::default();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let _board = crate::autosave::Launch::default_board(&root)
+            .unwrap()
+            .install(&mut state)
+            .unwrap();
         state.camera.offset = Vector2::new(300., 200.);
         state
             .drawing
@@ -689,6 +696,7 @@ mod tests {
                 test "$7" = --no-tools && test "$8" = --no-extensions && test "$9" = --no-mcp || exit 4
                 test "${10}" = --no-prompt-templates && test "${11}" = --system-prompt || exit 5
                 test -z "$DRAW_APP_BOARD_SOCKET$DRAW_APP_BIN" || exit 6
+                test "$PWD" -ef "$3" || exit 7
                 cat >> "$3/mock.jsonl"
                 echo '{"message":"Noted","edits":[{"op":"add_text","at":[10,10],"text":"OK"}]}'"#,
                 "fake-pi",
@@ -714,6 +722,7 @@ mod tests {
                 })
                 .unwrap();
             let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+            assert_eq!(payload["project_root"].as_str(), root.to_str());
             assert_eq!(payload["pointer_world"], serde_json::json!([pointer, 12.]));
             assert_eq!(payload["current_location"]["name"], "Review area");
             assert_eq!(payload["selection"].as_array().unwrap().len(), 1);
@@ -738,7 +747,7 @@ const INSTRUCTIONS: &str = r#"You are a tool-free whiteboard assistant. Follow o
 {"message":"Start label with an arrow","edits":[{"op":"add_text","at":[20,40],"text":"Start"},{"op":"add_shape","shape":"arrow","from":[100,52],"to":[180,52]}]}
 For questions, ambiguity or unsupported actions return {"message":"Brief answer or clarification","edits":[]}. Ask the user to select missing targets or paste/drop files. For undo, redo, or switching branches, ask the user to use Edit > History (hover to preview, click to restore); return no edits. The snapshot shows the live state, not the hover preview. Project boards autosave committed edits and the history position; ordinary files need Save and have separate crash recovery. Draw-app validates and applies up to 128 edits in order as one undo step (64 KiB response limit).
 
-Use the latest snapshot. For 'this', prefer selection then bounds_at_pointer. objects contains up to 40 summaries with id, kind, bounds and optional text excerpt/group. Use exact existing IDs; never guess omitted text or IDs. Place new items inside viewport.bounds near pointer_world when relevant, avoiding overlaps. World points [x,y], +y down, coordinates within ±10000000. by=[dx,dy]. color=[r,g,b,a] bytes (255 opaque).
+Use the latest snapshot. project_root is the open board's project directory, or null for a standalone board. It is context only, not file access. For source-code investigation, tell the user to use their coding session in that directory (if known) and return no edits. For 'this', prefer selection then bounds_at_pointer. objects contains up to 40 summaries with id, kind, bounds and optional text excerpt/group. Use exact existing IDs; never guess omitted text or IDs. Place new items inside viewport.bounds near pointer_world when relevant, avoiding overlaps. World points [x,y], +y down, coordinates within ±10000000. by=[dx,dy]. color=[r,g,b,a] bytes (255 opaque).
 
 Allowed op names and JSON fields (? means optional; omit the ? in JSON):
 add_text(at,text,size?,font?,color?), set_text(id,text), set_text_style(id,size?,font?,color?) with at least one style. Nonblank text up to 8192 bytes; size integer 10–512 (default 24); font Pixel, Plex Sans, Plex Serif or Plex Mono.

@@ -1125,8 +1125,8 @@ impl PromptBoard {
         self.board.observe(state);
         self.pending_revision = Some(self.board.revision);
         let overview = self.board.query(state, Scope::Overview, 0, measure, &crate::media::Media::default());
-        let Ok(Reply::Board { objects, selection, .. }) = overview else {
-            unreachable!("overview always returns a board")
+        let Ok(Reply::Board { objects, selection, context: Some(context), .. }) = overview else {
+            unreachable!("overview always returns a board with context")
         };
         let view = viewport(state.camera);
         let under_pointer: Vec<_> = state
@@ -1157,6 +1157,7 @@ impl PromptBoard {
         let current_location = state.current_location().map(|i| &state.drawing.locations[i]);
         serde_json::json!({
             "objects": objects, "viewport": view, "selection": selection,
+            "project_root": context.project_root,
             "pointer_world": [pointer.x, pointer.y], "bounds_at_pointer": under_pointer,
             "current_location": current_location, "visible_locations": nearby,
             "visible_html_cards": prototypes,
