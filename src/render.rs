@@ -601,7 +601,13 @@ impl CanvasRenderer {
                 Color::WHITE,
             );
         }
-        let mut drawing_camera = drawing.begin_mode2D(state.camera);
+        // Raylib 6.0 resets the window's HiDPI transform in BeginMode2D.
+        // Scale only the drawing camera; input and world geometry stay logical.
+        let scale = crate::desktop::framebuffer_scale(drawing);
+        let mut camera = state.camera;
+        camera.offset *= scale;
+        camera.zoom *= scale;
+        let mut drawing_camera = drawing.begin_mode2D(camera);
         if self.surface.is_none() {
             self.draw_objects(
                 &mut drawing_camera,

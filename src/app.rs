@@ -139,7 +139,7 @@ pub(crate) fn run_in_context(
     } else {
         None
     };
-    let mut load_font = |data: &[u8], name, size| {
+    let load_font = |rl: &mut RaylibHandle, data: &[u8], name, size| {
         let face = ttf_parser::Face::parse(data, 0).expect("bundled font is valid");
         let mut codepoints = Vec::new();
         for table in face.tables().cmap.expect("bundled font cmap").subtables {
@@ -163,16 +163,22 @@ pub(crate) fn run_in_context(
             .set_texture_filter(rl_thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
         font
     };
-    // Bilinear sampling skips thin strokes when shrinking the canvas atlas to 12–15 px.
+    // Rasterize for the framebuffer; chrome still uses logical sizes for layout and drawing.
+    let ui_atlas_size = |rl: &RaylibHandle| {
+        (15. * crate::desktop::framebuffer_scale(rl)).round().max(15.) as i32
+    };
     let sans = include_bytes!("../assets/ibm-plex-sans-regular.ttf");
-    let ui_font = load_font(sans, "Plex Sans UI", 15);
-    let plex_sans = load_font(sans, "Plex Sans", 48);
+    let mut ui_pixels = ui_atlas_size(rl);
+    let mut ui_font = load_font(rl, sans, "Plex Sans UI", ui_pixels);
+    let plex_sans = load_font(rl, sans, "Plex Sans", 48);
     let plex_serif = load_font(
+        rl,
         include_bytes!("../assets/ibm-plex-serif-regular.ttf"),
         "Plex Serif",
         48,
     );
     let plex_mono = load_font(
+        rl,
         include_bytes!("../assets/ibm-plex-mono-regular.ttf"),
         "Plex Mono",
         48,
@@ -370,6 +376,13 @@ pub(crate) fn run_in_context(
         let start_time = Instant::now();
         screen_width = rl.get_screen_width();
         screen_height = rl.get_screen_height();
+        let next_ui_pixels = ui_atlas_size(rl);
+        if next_ui_pixels != ui_pixels {
+            let next_font = load_font(rl, sans, "Plex Sans UI", next_ui_pixels);
+            style_widgets(rl, &next_font);
+            ui_font = next_font;
+            ui_pixels = next_ui_pixels;
+        }
         state.camera.offset = rvec2(screen_width / 2, screen_height / 2);
 
         let live_mouse_pos = rl.get_mouse_position();

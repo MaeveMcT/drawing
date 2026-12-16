@@ -24,6 +24,9 @@ impl DesktopWindow {
             .resizable()
             .msaa_4x()
             .title("Draw app");
+        // Cocoa otherwise stretches a 1× framebuffer on Retina displays.
+        #[cfg(target_os = "macos")]
+        builder.highdpi();
         if background {
             builder.hidden().unfocused();
         }
@@ -36,6 +39,11 @@ impl DesktopWindow {
     pub(crate) fn context(&mut self) -> (&mut RaylibHandle, &RaylibThread) {
         (&mut self.handle, &self.thread)
     }
+}
+
+/// Raster scale for drawing to the window, not for input or layout.
+pub(crate) fn framebuffer_scale(rl: &RaylibHandle) -> f32 {
+    rl.get_render_width() as f32 / rl.get_screen_width().max(1) as f32
 }
 
 #[cfg(target_os = "macos")]

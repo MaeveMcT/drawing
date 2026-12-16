@@ -1568,8 +1568,9 @@ impl WhiteboardUi {
         if layout.scale == 1.0 {
             self.draw_controls(drawing, font, layout, state, brush, mouse);
         } else {
+            let scale = crate::desktop::framebuffer_scale(drawing);
             let mut drawing = drawing.begin_mode2D(Camera2D {
-                zoom: layout.scale,
+                zoom: layout.scale * scale,
                 ..Camera2D::default()
             });
             self.draw_controls(&mut drawing, font, layout, state, brush, mouse);
