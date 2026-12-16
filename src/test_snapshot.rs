@@ -77,7 +77,7 @@ impl<'a> From<&'a Text> for SnapshotText<'a> {
             position: text.position,
             size: text.size,
             color: text.color,
-            font: (text.font != Default::default()).then_some(text.font),
+            font: (text.font != crate::document::Typeface::Pixel).then_some(text.font),
             scale: (text.scale != 1.).then_some(text.scale),
         }
     }

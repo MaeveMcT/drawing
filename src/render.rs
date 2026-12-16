@@ -76,9 +76,13 @@ pub(crate) struct CanvasFonts<'a> {
 }
 
 trait CanvasFace: AsRef<raylib::ffi::Font> {
+    fn display<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str>;
     fn measure_text(&self, text: &str, size: f32, spacing: f32) -> Vector2;
 }
 impl<T: RaylibFont> CanvasFace for T {
+    fn display<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        crate::gui::font_text(self, text)
+    }
     fn measure_text(&self, text: &str, size: f32, spacing: f32) -> Vector2 {
         RaylibFont::measure_text(self, text, size, spacing)
     }
@@ -120,7 +124,7 @@ impl<'a> Label<'a> {
         }
     }
     fn measure(&self, content: &str) -> Vector2 {
-        self.font.measure_text(content, self.size, self.spacing) * self.scale
+        self.font.measure_text(&self.font.display(content), self.size, self.spacing) * self.scale
     }
     fn line_height(&self) -> f32 {
         (self.size + 2.) * self.scale
@@ -131,7 +135,7 @@ impl<'a> Label<'a> {
         for line in content.split('\n') {
             drawing.draw_text_ex(
                 self.font,
-                line,
+                &self.font.display(line),
                 pos,
                 self.size * self.scale,
                 self.spacing * self.scale,
@@ -342,9 +346,8 @@ pub(crate) fn measure_drawn_text(font: &CanvasFonts, text: &Text) -> Vector2 {
 }
 
 pub(crate) fn measure_canvas_text(font: &CanvasFonts, text: &Text) -> Vector2 {
-    font.get(text.font)
-        .measure_text(&text.content, text.size.0 as f32, 0.0)
-        * text.scale
+    let face = font.get(text.font);
+    face.measure_text(&face.display(&text.content), text.size.0 as f32, 0.0) * text.scale
 }
 
 use crate::document::RenderLayer;

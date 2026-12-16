@@ -28,7 +28,7 @@ struct DrawingFile<D> {
 
 #[derive(Deserialize, Serialize)]
 struct SavedView {
-    #[serde(default)]
+    #[serde(default = "crate::document::legacy_pixel_font")]
     font: crate::document::Typeface,
     target: Vector2,
     rotation: f32,
@@ -149,7 +149,7 @@ impl LegacyFile {
         OpenedDrawing {
             drawing,
             camera: self.camera,
-            font: Default::default(),
+            font: crate::document::legacy_pixel_font(),
             foreground_color: self.foreground_color,
             text_size: self.text_size,
             text_color: self.text_color,

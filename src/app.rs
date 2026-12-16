@@ -140,8 +140,24 @@ pub(crate) fn run_in_context(
         None
     };
     let mut load_font = |data: &[u8], name| {
+        let face = ttf_parser::Face::parse(data, 0).expect("bundled font is valid");
+        let mut codepoints = Vec::new();
+        for table in face.tables().cmap.expect("bundled font cmap").subtables {
+            if table.is_unicode() {
+                table.codepoints(|cp| {
+                    if let Some(ch) = char::from_u32(cp).filter(|ch| !ch.is_control()) {
+                        if face.glyph_index(ch).is_some() {
+                            codepoints.push(ch);
+                        }
+                    }
+                });
+            }
+        }
+        codepoints.sort_unstable();
+        codepoints.dedup();
+        let codepoints: String = codepoints.into_iter().collect();
         let font = rl
-            .load_font_from_memory(rl_thread, ".ttf", data, 48, None)
+            .load_font_from_memory(rl_thread, ".ttf", data, 48, Some(&codepoints))
             .unwrap_or_else(|error| panic!("Could not load {name}: {error}"));
         font.texture()
             .set_texture_filter(rl_thread, TextureFilter::TEXTURE_FILTER_BILINEAR);
@@ -304,6 +320,7 @@ pub(crate) fn run_in_context(
 
     let mut left_was_down = false;
     let mut middle_gesture = CanvasGesture::default();
+    let mut last_pan_mouse = last_mouse_pos;
     let mut right_gesture = CanvasGesture::default();
     let mut overlay_keys = OverlayKeys::default();
     let mut quit = false;
@@ -366,13 +383,42 @@ pub(crate) fn run_in_context(
             &brush,
             live_board_indicator(live_board.is_some()),
         );
-        let over_ui = layout.contains(simulated_mouse_pos);
+        let over_chrome = layout.contains(simulated_mouse_pos);
+        let workspace_pointer = if normal_session {
+            workspace.pointer_frame(
+                rvec2(screen_width, screen_height),
+                simulated_mouse_pos,
+                (!over_chrome).then_some(mouse_drawing_pos),
+                rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT),
+                rl.get_mouse_wheel_move(),
+                media.fullscreen()
+                    || dismissing_panel
+                    || state.is_playing_inputs
+                    || state.is_recording_inputs,
+            )
+        } else {
+            Default::default()
+        };
+        let over_ui = over_chrome || workspace_pointer.over_panel;
+        let pan_delta = if did_simulate {
+            middle_gesture.start(
+                rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_MIDDLE),
+                !over_ui && !media.fullscreen() && !dismissing_panel
+                    && workspace.allows_canvas_pan()
+                    && color_picker_info.is_none() && state.mode != Mode::PickingBackgroundColor,
+            );
+            let delta = last_pan_mouse - simulated_mouse_pos;
+            last_pan_mouse = simulated_mouse_pos;
+            if middle_gesture.canvas_owned { delta } else { Vector2::zero() }
+        } else {
+            Vector2::zero()
+        };
         let mut picker_owned = false;
         let mut pick_ink = false;
         let mut stress_seeds = Vec::new();
 
-        if workspace.poll() {
-            notice.show("Pi finished — open Ask Pi for the reply");
+        if workspace.poll() && !workspace.pi_visible() {
+            notice.show("Pi replied — open Ask Pi to read it");
         }
         if media.fullscreen() {
             // The native page owns the content area. Only the return strip and
@@ -390,26 +436,47 @@ pub(crate) fn run_in_context(
                 media.restore();
                 dismissing_panel = true;
             }
-        } else if workspace.active() || dismissing_panel {
-            // Consume the closing key and mouse release before returning input to the canvas.
-            ui.keys.resolve(|key| rl.is_key_down(key));
+        } else if workspace.captures_keyboard() || workspace_pointer.owns_left || dismissing_panel {
+            // Middle drag stays a canvas gesture even while Pi has keyboard focus.
+            if pan_delta != Vector2::zero() {
+                navigation.pan(pan_delta);
+                navigation.project(&mut state.camera);
+            }
+            // A panel press owns its eventual release, even outside the panel.
+            let keys = ui.keys.resolve(|key| rl.is_key_down(key));
+            let toggle = keys.pressed.contains(&PressCommand::AskPi);
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            if let Some(menu) = &native_menu {
-                let _ = menu.take_commands(&state);
+            let toggle = if let Some(menu) = &native_menu {
+                let commands = menu.take_commands(&state);
+                quit |= commands.contains(&PressCommand::Quit);
+                toggle || commands.contains(&PressCommand::AskPi)
+            } else {
+                toggle
+            };
+            if workspace.captures_keyboard() {
+                if state.mode == Mode::TypingText {
+                    // Clicking the Pi panel leaves the canvas text editor normally.
+                    canvas.edit_text(&mut state, TextInput::Commit);
+                    color_picker_info = None;
+                }
+                if toggle {
+                    workspace.toggle_pi();
+                } else if !quit {
+                    let endpoint = dev_reload.as_ref().map(|reload| reload.board_endpoint());
+                    workspace.input(
+                        rl,
+                        &mut state,
+                        &mut clipboard,
+                        &mut live_board,
+                        endpoint.as_deref(),
+                        &measure_text,
+                        &mut notice,
+                        &ui_font,
+                        &workspace_pointer,
+                    );
+                }
             }
-            if workspace.active() {
-                let endpoint = dev_reload.as_ref().map(|reload| reload.board_endpoint());
-                workspace.input(
-                    rl,
-                    &mut state,
-                    &mut clipboard,
-                    &mut live_board,
-                    endpoint.as_deref(),
-                    &measure_text,
-                    &mut notice,
-                );
-            }
-            dismissing_panel = !workspace.active()
+            dismissing_panel = !workspace.captures_keyboard()
                 && (rl.is_key_down(KeyboardKey::KEY_ESCAPE)
                     || rl.is_key_down(KeyboardKey::KEY_ENTER)
                     || rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT));
@@ -446,10 +513,6 @@ pub(crate) fn run_in_context(
             let right_pressed = right_gesture.start(
                 rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_RIGHT),
                 !over_ui,
-            );
-            middle_gesture.start(
-                rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_MIDDLE),
-                !over_ui && !picker_is_open,
             );
             let capturing = ui.keys.capture.is_some();
             // The simulation uses the recording, never the keys operating its debugger.
@@ -835,7 +898,10 @@ pub(crate) fn run_in_context(
                     }
                     Some(Effect::ToggleKeymapWindow) => ui.toggle_help(),
                     Some(Effect::ToggleRecording) => {
-                        toggle_recording(rl, &mut state, &automation_events_list)
+                        toggle_recording(rl, &mut state, &automation_events_list);
+                        if state.is_recording_inputs {
+                            workspace.hide_pi();
+                        }
                     }
                     Some(Effect::PlayRecording) if !state.is_recording_inputs => {
                         if load_replay(
@@ -846,6 +912,7 @@ pub(crate) fn run_in_context(
                         )
                         .is_some()
                         {
+                            workspace.hide_pi();
                             media.clear();
                             play_replay(&mut state);
                             replay_input = RecordedInput::default();
@@ -889,16 +956,17 @@ pub(crate) fn run_in_context(
                         if normal_session
                             && !state.is_playing_inputs
                             && !state.is_recording_inputs
-                            && !picker_is_open
+                            && (!picker_is_open
+                                || matches!(effect, Effect::AskPi) && workspace.pi_visible())
                             && !left_down
                             && !middle_gesture.canvas_owned
                             && !right_gesture.canvas_owned
                         {
-                            workspace.open(
-                                &state,
-                                mouse_drawing_pos,
-                                matches!(effect, Effect::NameLocation),
-                            );
+                            if matches!(effect, Effect::NameLocation) {
+                                workspace.open_name(&state);
+                            } else {
+                                workspace.toggle_pi();
+                            }
                         }
                     }
                     Some(Effect::LiveBoard)
@@ -972,10 +1040,10 @@ pub(crate) fn run_in_context(
                 }
             }
             if middle_gesture.canvas_owned {
-                navigation.pan(last_mouse_pos - state.mouse_pos);
+                navigation.pan(pan_delta);
             }
 
-            let wheel = if opened {
+            let wheel = if opened || workspace_pointer.over_panel {
                 0.0
             } else {
                 rl.get_mouse_wheel_move()
@@ -1142,7 +1210,7 @@ pub(crate) fn run_in_context(
             &state,
             rl,
             rl_thread,
-            workspace.active()
+            workspace.visible()
                 || ui.popup_open()
                 || color_picker_info.is_some()
                 || state.mode == Mode::PickingBackgroundColor
@@ -1202,6 +1270,7 @@ pub(crate) fn run_in_context(
             let mut layout = ui.layout(screen_width, screen_height, &state, &brush, indicator);
             let mut ink_preview = None;
             if state.mode == Mode::UsingTool(Tool::ColorPicker)
+                && !workspace_pointer.over_panel
                 && !layout.contains(simulated_mouse_pos)
             {
                 let color = sample_canvas_pixel(&drawing, rl_thread, simulated_mouse_pos);
@@ -1267,7 +1336,7 @@ pub(crate) fn run_in_context(
             }
             lock_widgets(&mut drawing, false);
 
-            workspace.draw(&mut drawing, &ui_font, &state, sharing);
+            workspace.draw(&mut drawing, &ui_font, sharing);
             notice.draw(&mut drawing, &ui_font);
             if let Some(writer) = trace
                 .as_mut()

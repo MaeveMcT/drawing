@@ -11,6 +11,10 @@ Use the live board when the user asks you to draw, annotate, or revise their **o
 
 Keep the same socket path for a dev session. [In-place reload](../README.md#in-place-development-reload-macos) keeps the listener open; the [restart runner](../README.md#checkpoint-and-restart-development-reload) briefly disconnects it. In both modes, inspect again before submitting edits after a reload because the revision advances. Start `board watch` again if it disconnected.
 
+## Ask Pi in the app
+
+The user can toggle **Ask Pi** with **Cmd/Ctrl+K**, move it by dragging the header, and send a message with **Enter** or **Send**. Each turn captures the current selection, viewport, and last pointer position over the canvas. Ask the user to select specific objects if the pointer context is ambiguous. The user can drag-select replies and copy them with **Cmd/Ctrl+C**, including Unicode shown as a fallback on screen. Middle-drag pans the canvas without taking focus from Ask Pi. Click the board to draw while keeping the panel open; **Esc** while focused hides it without ending the conversation. The working indicator stays visible while a request runs. Panel focus and visibility are local UI actions, not socket commands. Use `board inspect` to verify the board, not the panel’s transcript.
+
 ## Read the board state
 
 Choose the query from the user's wording. Every scope includes the same board-level context, so skip the overview when you already know the scope.

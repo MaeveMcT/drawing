@@ -316,7 +316,7 @@ pub(crate) struct Text {
     pub size: TextSize,
     #[serde(default)]
     pub color: TextColor,
-    #[serde(default)]
+    #[serde(default = "legacy_pixel_font")]
     pub font: Typeface,
     /// World units per logical font pixel when the label was placed.
     #[serde(default = "unit_scale")]
@@ -355,11 +355,22 @@ fn unit_scale() -> f32 {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Typeface {
-    #[default]
     Pixel,
+    #[default]
     Plex,
     PlexSerif,
     PlexMono,
+}
+
+pub(crate) fn legacy_pixel_font() -> Typeface {
+    Typeface::Pixel
+}
+
+#[test]
+fn missing_saved_font_still_uses_pixel_but_new_text_uses_plex() {
+    assert_eq!(crate::state::State::default().font, Typeface::Plex);
+    let loaded: Text = serde_json::from_value(serde_json::json!({"content":"text", "position":null})).unwrap();
+    assert_eq!(loaded.font, Typeface::Pixel);
 }
 
 impl Typeface {

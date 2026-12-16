@@ -8,7 +8,7 @@ use raylib::{
     RaylibHandle,
 };
 
-use std::ffi::{c_char, c_int, CString};
+use std::{borrow::Cow, ffi::{c_char, c_int, CString}};
 
 use crate::geometry::{rrect, rvec2};
 use crate::state::State;
@@ -18,6 +18,41 @@ pub(crate) const TEXT: Color = Color::new(22, 22, 22, 255);
 pub(crate) const SECONDARY: Color = Color::new(82, 82, 82, 255);
 pub(crate) const BORDER: Color = Color::new(141, 141, 141, 255);
 pub(crate) const FOCUS: Color = Color::new(15, 98, 254, 255);
+
+/// Raylib otherwise substitutes `?` for glyphs outside the loaded atlas.
+/// The fallback changes only the display, not the saved or copied text.
+pub(crate) fn font_text<'a>(font: &impl RaylibFont, text: &'a str) -> Cow<'a, str> {
+    display_text(text, |ch| font.get_glyph_info(ch).value == ch as i32)
+}
+
+fn display_text(text: &str, supports: impl Fn(char) -> bool) -> Cow<'_, str> {
+    let visible = |ch: char| matches!(ch, '\n' | ' '..='~') || !ch.is_control() && supports(ch);
+    let Some((index, _)) = text.char_indices().find(|&(_, ch)| !visible(ch)) else {
+        return Cow::Borrowed(text);
+    };
+    use std::fmt::Write;
+    let mut out = text[..index].to_owned();
+    for ch in text[index..].chars() {
+        if visible(ch) {
+            out.push(ch);
+        } else {
+            match ch {
+                '\t' => out.push_str("    "),
+                '\r' | '\u{fe0e}' | '\u{fe0f}' | '\u{200d}' => {},
+                _ if ch.is_whitespace() => out.push(' '),
+                _ => { let _ = write!(out, "[U+{:04X}]", ch as u32); },
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+#[test]
+fn unsupported_glyphs_get_a_readable_visual_fallback() {
+    let raw = "café → 🙂\tx";
+    assert_eq!(display_text(raw, |ch| matches!(ch, 'é' | '→')), "café → [U+1F642]    x");
+    assert_eq!(raw, "café → 🙂\tx");
+}
 
 // The hot editor's prebuilt Raylib mode omits raylib-rs's raygui wrappers.
 // Both build modes link the same C API from the locked raygui.h.

@@ -42,8 +42,8 @@ e 40 7 190 340 0 0 // Event: INPUT_MOUSE_POSITION
 e 41 6 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_DOWN
 e 42 7 700 430 0 0 // Event: INPUT_MOUSE_POSITION
 e 43 5 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_UP
-e 45 7 619 400 0 0 // Event: INPUT_MOUSE_POSITION
+e 45 7 448 400 0 0 // Plex Sans resize handle
 e 46 6 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_DOWN
-e 47 7 829 425 0 0 // Event: INPUT_MOUSE_POSITION
+e 47 7 572 425 0 0 // Scale to 150%
 e 48 5 0 0 0 0 // Event: INPUT_MOUSE_BUTTON_UP
 e 50 0 0 0 0 0 // Event: trailing no-op

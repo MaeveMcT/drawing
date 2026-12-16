@@ -1287,14 +1287,16 @@ mod tests {
     #[test]
     fn resize_uses_original_geometry_and_commits_on_release() {
         let (mut canvas, mut state) = select_text();
-        let (_, handle) = selection_handle(&state, &measure_text).unwrap();
+        let (anchor, handle) = selection_handle(&state, &measure_text).unwrap();
         assert_eq!(handle.width, 7.0);
-        pointer(&mut canvas, &mut state, rvec2(45, 50), true);
-        pointer(&mut canvas, &mut state, rvec2(70, 70), true);
+        let center = rvec2(handle.x + handle.width / 2., handle.y + handle.height / 2.);
+        let diagonal = center - anchor;
+        pointer(&mut canvas, &mut state, center, true);
+        pointer(&mut canvas, &mut state, anchor + diagonal * 2., true);
         assert_eq!(only_text(&state).size, TextSize(40));
         assert_eq!(state.drawing.history_counts().0, 1);
 
-        pointer(&mut canvas, &mut state, rvec2(95, 90), false);
+        pointer(&mut canvas, &mut state, anchor + diagonal * 3., false);
         assert_eq!(only_text(&state).size, TextSize(60));
         state.drawing.undo();
         assert_eq!(only_text(&state).size, TextSize(20));
