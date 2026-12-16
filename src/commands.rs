@@ -5,6 +5,7 @@ use crate::state::{Brush, BrushType, Mode, State, Tool};
 pub(crate) enum PressCommand {
     Undo,
     Redo,
+    RestoreHistory(crate::history::HistoryId),
     UseTextTool,
     ToggleDebugging,
     ToggleBounds,
@@ -34,6 +35,7 @@ pub(crate) enum PressCommand {
     ReloadHtml,
     ToggleClean,
     ToggleLocations,
+    ToggleHistory,
     ToggleDock,
     ResetChrome,
     CycleUiScale,
@@ -74,6 +76,7 @@ pub(crate) enum Effect {
     ReloadHtml,
     ToggleClean,
     ToggleLocations,
+    ToggleHistory,
     ToggleDock,
     ResetChrome,
     CycleUiScale,
@@ -89,6 +92,7 @@ impl PressCommand {
             self,
             ToggleClean
                 | ToggleLocations
+                | ToggleHistory
                 | ToggleDock
                 | ToggleKeymapWindow
                 | ToggleDebugging
@@ -130,6 +134,11 @@ impl PressCommand {
             UngroupSelection => state.drawing.ungroup_with_undo(&state.selected_things),
             Undo => state.drawing.undo(),
             Redo => state.drawing.redo(),
+            RestoreHistory(id) => {
+                if state.drawing.restore_history(id) {
+                    state.select(Vec::new());
+                }
+            }
             CycleShape => {
                 brush.brush_type = brush.brush_type.next();
                 state.mode = Mode::UsingTool(Tool::Brush);
@@ -165,6 +174,7 @@ impl PressCommand {
             ReloadHtml => return Some(Effect::ReloadHtml),
             ToggleClean => return Some(Effect::ToggleClean),
             ToggleLocations => return Some(Effect::ToggleLocations),
+            ToggleHistory => return Some(Effect::ToggleHistory),
             ToggleDock => return Some(Effect::ToggleDock),
             ResetChrome => return Some(Effect::ResetChrome),
             CycleUiScale => return Some(Effect::CycleUiScale),

@@ -33,7 +33,7 @@ use crate::diagnostics::{FrameInfo, Monitor, ReplayTrace};
 use crate::document::{Point, Renderable, Stroke, Text, TextSize, Thing};
 use crate::navigation::Navigation;
 use crate::render::{
-    measure_canvas_text, sample_canvas_pixel, CanvasRenderer, CanvasView,
+    CanvasRenderer, CanvasView, HistoryPreview, measure_canvas_text, sample_canvas_pixel,
 };
 use crate::state::{Brush, BrushType, Mode, State, Tool};
 
@@ -298,6 +298,7 @@ pub(crate) fn run_in_context(
     let mut navigation = Navigation::from_camera(&state.camera);
     let mut canvas = Canvas::default();
     let mut renderer = CanvasRenderer::default();
+    let mut history_preview = HistoryPreview::default();
     let mut media = crate::media::Media::default();
     let mut workspace = crate::workspace::Workspace::default();
     let mut dismissing_panel = false;
@@ -379,6 +380,7 @@ pub(crate) fn run_in_context(
         let simulated_mouse_pos = replay_mouse_pos.unwrap_or(live_mouse_pos);
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
 
+        ui.sync_history(&state.drawing);
         let layout = ui.layout(
             screen_width,
             screen_height,
@@ -820,14 +822,24 @@ pub(crate) fn run_in_context(
                         "Command {command:?} is unavailable in a background replay"
                     );
                 }
-                if matches!(command, PressCommand::Undo | PressCommand::Redo | PressCommand::Save
-                    | PressCommand::SaveAs | PressCommand::Load | PressCommand::Quit)
-                    && let Some(before) = background_before.take()
+                if matches!(
+                    command,
+                    PressCommand::Undo
+                        | PressCommand::Redo
+                        | PressCommand::RestoreHistory(_)
+                        | PressCommand::Save
+                        | PressCommand::SaveAs
+                        | PressCommand::Load
+                        | PressCommand::Quit
+                ) && let Some(before) = background_before.take()
                 {
                     state.drawing.commit_background_with_undo(before);
                     if state.mode == Mode::PickingBackgroundColor {
                         state.mode = Mode::default();
                     }
+                }
+                if matches!(command, PressCommand::RestoreHistory(_)) {
+                    ui.history_restored();
                 }
                 match command.apply(&mut state, &mut brush) {
                     Some(Effect::ToggleDebugging) => tools.toggle_monitor(),
@@ -883,6 +895,7 @@ pub(crate) fn run_in_context(
                                     }
                                     navigation = Navigation::from_camera(&state.camera);
                                     renderer = CanvasRenderer::default();
+                                    history_preview = HistoryPreview::default();
                                     media.clear();
                                     canvas = Canvas::default();
                                     ui.drawing_changed();
@@ -982,6 +995,7 @@ pub(crate) fn run_in_context(
                     Some(Effect::ResetChrome) => ui.reset_positions(),
                     Some(Effect::CycleUiScale) => ui.cycle_scale(),
                     Some(Effect::ToggleLocations) => ui.toggle_locations(),
+                    Some(Effect::ToggleHistory) => ui.toggle_history(),
                     Some(Effect::ToggleClean) => {
                         ui.toggle_clean();
                         color_picker_info = None;
@@ -1178,10 +1192,11 @@ pub(crate) fn run_in_context(
         }
 
         if let Some(save) = &mut autosave {
-            let committed = !canvas.pointer_down() && !state.is_playing_inputs;
+            let committed =
+                !canvas.pointer_down() && background_before.is_none() && !state.is_playing_inputs;
             save.tick(&mut state, committed);
         }
-        let dirty = state.drawing.dirty() || canvas.text().is_some();
+        let dirty = state.drawing.unsaved() || canvas.text().is_some();
         let save_status = autosave
             .as_ref()
             .map_or(SaveStatus::Manual, |save| save.status(&state));
@@ -1210,11 +1225,31 @@ pub(crate) fn run_in_context(
         // Camera input runs after the canvas update. Draw the cursor against
         // the final view, not the previous frame's world coordinates.
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
+        ui.sync_history(&state.drawing);
+        let indicator = live_board_indicator(sharing);
+        let mut layout = ui.layout(screen_width, screen_height, &state, &brush, indicator);
+        let preview_id = if !workspace_pointer.over_panel
+            && color_picker_info.is_none()
+            && background_before.is_none()
+            && !media.fullscreen()
+            && !canvas.pointer_down()
+            && canvas.text().is_none()
+            && !state.is_playing_inputs
+        {
+            ui.hovered_history(&layout, simulated_mouse_pos)
+                .filter(|&id| history_preview.prepare(&state, id, &font, rl, rl_thread))
+        } else {
+            None
+        };
+        if !layout.shows_history() {
+            history_preview = HistoryPreview::default();
+        }
         media.tick(
             &state,
             rl,
             rl_thread,
             workspace.visible()
+                || preview_id.is_some()
                 || ui.popup_open()
                 || color_picker_info.is_some()
                 || state.mode == Mode::PickingBackgroundColor
@@ -1235,7 +1270,9 @@ pub(crate) fn run_in_context(
                 &ui_font, "<   Back to board", rvec2(16., 10.), 18., 0., crate::gui::FOCUS,
             );
         } else {
-            renderer.prepare(&mut state, &canvas, &font, rl, rl_thread);
+            if preview_id.is_none() {
+                renderer.prepare(&mut state, &canvas, &font, rl, rl_thread);
+            }
             let mut drawing = rl.begin_drawing(rl_thread);
             // EndDrawing swaps buffers before blocking in GLFW. Never sleep
             // through a held command, recording, close request or replay step.
@@ -1255,23 +1292,35 @@ pub(crate) fn run_in_context(
             } else {
                 drawing.disable_event_waiting();
             }
-            renderer.draw(
-                &mut drawing,
-                &font,
-                &state,
-                &canvas,
-                &brush,
-                CanvasView {
-                    position: mouse_drawing_pos,
-                    media: media.view(),
-                    show_brush: (!over_ui || canvas.pointer_down()) && color_picker_info.is_none(),
-                    show_text: !over_ui,
-                    show_bounds: tools.bounds && !ui.is_clean(),
-                },
-            );
-
-            let indicator = live_board_indicator(sharing);
-            let mut layout = ui.layout(screen_width, screen_height, &state, &brush, indicator);
+            if let Some(id) = preview_id {
+                history_preview.draw(&mut drawing, &font, &brush);
+                let bounds = rrect(16., screen_height as f32 - 52., 188., 36.);
+                surface(&mut drawing, bounds);
+                drawing.draw_text_ex(
+                    &ui_font,
+                    &format!("Previewing state #{id}"),
+                    rvec2(bounds.x + 10., bounds.y + 9.),
+                    15.,
+                    0.,
+                    TEXT,
+                );
+            } else {
+                renderer.draw(
+                    &mut drawing,
+                    &font,
+                    &state,
+                    &canvas,
+                    &brush,
+                    CanvasView {
+                        position: mouse_drawing_pos,
+                        media: media.view(),
+                        show_brush: (!over_ui || canvas.pointer_down())
+                            && color_picker_info.is_none(),
+                        show_text: !over_ui,
+                        show_bounds: tools.bounds && !ui.is_clean(),
+                    },
+                );
+            }
             let mut ink_preview = None;
             if state.mode == Mode::UsingTool(Tool::ColorPicker)
                 && !workspace_pointer.over_panel
@@ -1562,7 +1611,7 @@ fn file_error(action: &str, path: &Path, err: impl std::fmt::Display) {
 
 fn confirm_leave(state: &mut State, reason: &str) -> bool {
     use rfd::{MessageButtons, MessageDialog, MessageDialogResult::*};
-    if !state.drawing.dirty() {
+    if !state.drawing.unsaved() {
         return true;
     }
     match MessageDialog::new()

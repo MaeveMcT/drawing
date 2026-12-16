@@ -192,7 +192,7 @@ cargo run --locked -- run --project /path/to/project --board PROJ-123
 
 The first command opens or creates `/path/to/project/.draw-app/boards/default.draw`; the second uses `PROJ-123.draw`. Use **View → Live Board…** to share either board with an agent. Project boards are local by default: Draw-app creates a `.draw-app/.gitignore` if one doesn't exist. If you want to share a board in Git, explicitly add its `.draw` file. Only one Draw-app window can open a given board at a time in project mode. **Open** or **Save As** to a different file leaves project mode in that window.
 
-Project boards save automatically after committed edits and undo/redo, including agent batches. The title shows **Saving…**, **Saved**, or **Autosave failed**. Wait for **Saved** before forcibly terminating the process. Geometry previews and text drafts aren't saved. Draw-app writes an atomic replacement off the canvas thread and waits for the latest project save on a normal close.
+Project boards autosave committed edits, agent batches, undo/redo and history jumps. The first unsaved change starts a two-second batch; subsequent edits don't restart the timer. Writes run in the background, appending only changes between occasional atomic checkpoints. The title shows **Saving…**, **Saved**, or **Autosave failed**. Wait for **Saved** before forcibly terminating the process. Geometry previews and text drafts aren't saved. Draw-app waits for the latest project save on a normal close.
 
 Ordinary drawings keep a separate recovery snapshot after committed changes; this never overwrites a manually saved file. To recover after a crash:
 
@@ -202,6 +202,12 @@ cargo run --locked -- run --recover /path/printed/by/recovery/recovery.draw
 ```
 
 Recovery opens a copy as an unsaved, untitled drawing. Save it wherever you want and remove the old snapshot when you no longer need it. Recovery files are stored in the user's application state directory, not the system temp directory; `DRAW_APP_RECOVERY_DIR` overrides that location.
+
+### History
+
+Open **Edit → History** (default **Ctrl+Shift+H**) to see the current path, newest edits first. Hover a row to preview that state on the canvas; click to restore it. Use the numbered marker at a fork to see its branches, and **Browse** to preview a branch's later states without switching to it. Drag the scrollbar to move quickly through long histories.
+
+Editing after Undo makes a new branch rather than deleting the old future. Undo goes to the parent state; Redo follows the last-used branch. Saves keep all branches and the current position, with no fixed edit-count limit. Older drawings open with their existing undo and redo steps on one path. Use **Save As** for a standalone copy of a journaled project board; the copy keeps the same history.
 
 ### In-place development reload (macOS)
 

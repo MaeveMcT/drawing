@@ -92,7 +92,8 @@ Geometry edits resolve groups in order within the batch. For example, ungroup th
 
 - `set_background` takes `color: [r,g,b,a]`; verify `context.background_rgba` with `board inspect`.
 - `board locations` lists saved camera positions and their zero-based `index` values; follow `next_offset` with `--offset`. Use `add_location` with `at: [x,y]`, `zoom`, and optional `name`, or `rename_location` with `index` and `name`. Use the revision from that listing and inspect again after editing. Saving a location doesn't move the user's camera.
-- Use `board undo --revision N` or `board redo --revision N` only when requested or when reverting your own just-applied batch at its returned revision. These act on the board’s shared history, not only agent changes. Inspect again to verify the result.
+- Use `board undo --revision N` or `board redo --revision N` only when requested or when reverting your own just-applied batch at its returned revision. Undo goes to the parent; redo follows the last-used branch of the board’s shared history. Inspect again to verify the result. Alternate branches, arbitrary jumps and hover previews are user-only: ask the user to open **Edit → History**, use a branch marker and **Browse** if needed, and click the desired state. Inspect after the user restores it; hover alone doesn't change the snapshot or revision.
+- Project boards autosave edits and the history position in batches; let the user confirm **Saved** in the window title before force-closing. Ordinary drawings opened by the user need a manual save; their separate autosave is for crash recovery.
 
 See [editing parity](live-board-editing-parity.md) for what stays under direct user control.
 

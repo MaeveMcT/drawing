@@ -161,26 +161,27 @@ impl BoundingBox2D {
 
 impl Thing {
     pub fn translate(&mut self, offset: Vector2) {
+        self.map_positions(|_, p| p + offset);
+    }
+
+    pub(crate) fn map_positions(&mut self, mut map: impl FnMut(usize, Vector2) -> Vector2) {
+        let mut apply = |i, x: &mut f32, y: &mut f32| {
+            let p = map(i, Vector2::new(*x, *y));
+            (*x, *y) = (p.x, p.y);
+        };
         match &mut self.kind {
             Renderable::Stroke(stroke) => {
-                for point in &mut stroke.points {
-                    point.x += offset.x;
-                    point.y += offset.y;
+                for (i, point) in stroke.points.iter_mut().enumerate() {
+                    apply(i, &mut point.x, &mut point.y);
                 }
             }
             Renderable::Text(text) => {
                 if let Some(p) = &mut text.position {
-                    *p += offset;
+                    apply(0, &mut p.x, &mut p.y);
                 }
             }
-            Renderable::Image(image) => {
-                image.rect.x += offset.x;
-                image.rect.y += offset.y;
-            }
-            Renderable::Card(card) => {
-                card.rect.x += offset.x;
-                card.rect.y += offset.y;
-            }
+            Renderable::Image(image) => apply(0, &mut image.rect.x, &mut image.rect.y),
+            Renderable::Card(card) => apply(0, &mut card.rect.x, &mut card.rect.y),
         }
     }
 
@@ -273,6 +274,14 @@ pub(crate) struct ResizeChange {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct MoveChange {
+    pub key: ThingKey,
+    // Only positions that cannot be recovered by subtraction need extra storage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undo_corrections: Vec<(usize, Vector2)>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) enum Action {
     Batch(Vec<Action>),
     AddThing(ThingKey),
@@ -283,7 +292,8 @@ pub(crate) enum Action {
         before: Vec<Vec<ThingKey>>,
         after: Vec<Vec<ThingKey>>,
     },
-    MoveThings(Vec<ThingKey>, Vector2),
+    MoveThings(Vec<ThingKey>, Vector2), // Legacy rounded translations.
+    TranslateThings(Vec<MoveChange>, Vector2),
     ResizeThings(Vec<ResizeChange>),
     EditText {
         key: ThingKey,
@@ -294,9 +304,41 @@ pub(crate) enum Action {
         before: Box<crate::board_metadata::BoardMetadata>,
         after: Box<crate::board_metadata::BoardMetadata>,
     },
-    BoardBackground { before: Color, after: Color },
-    AddLocation { index: usize, location: Location },
-    RenameLocation { index: usize, before: String, after: String },
+    BoardBackground {
+        before: Color,
+        after: Color,
+    },
+    AddLocation {
+        index: usize,
+        location: Location,
+    },
+    RenameLocation {
+        index: usize,
+        before: String,
+        after: String,
+    },
+}
+
+impl Action {
+    pub(crate) fn history_label(&self) -> &'static str {
+        match self {
+            Self::Batch(actions) if actions.len() == 1 => actions[0].history_label(),
+            Self::Batch(_) => "Batch edit",
+            Self::AddThing(_) => "Add object",
+            Self::RemoveThing(_) => "Remove object",
+            Self::AddGroup(_) => "Add objects",
+            Self::RemoveGroup(_) => "Remove objects",
+            Self::ChangeGroups { after, .. } if after.is_empty() => "Ungroup objects",
+            Self::ChangeGroups { .. } => "Group objects",
+            Self::MoveThings(..) | Self::TranslateThings(..) => "Move objects",
+            Self::ResizeThings(_) => "Resize objects",
+            Self::EditText { .. } => "Edit text",
+            Self::BoardMetadata { .. } => "Edit board details",
+            Self::BoardBackground { .. } => "Change background",
+            Self::AddLocation { .. } => "Save location",
+            Self::RenameLocation { .. } => "Rename location",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

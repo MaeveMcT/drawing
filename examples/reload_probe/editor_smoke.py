@@ -97,7 +97,8 @@ def check(checkout, log_path):
     os.kill(pid, 0)
     assert f'Switching editor in place (PID {pid})' in log()
     session = json.loads((path.parent / 'session.json').read_text())
-    assert len(session['board']['drawing']['undo_actions']) == 2
+    history = session['board']['drawing']['history']
+    assert history['current'] == history['tip'] == len(history['edits']) == 2
     print('Full editor changed behavior in place; PID, socket, objects, and undo history survived.')
 
 

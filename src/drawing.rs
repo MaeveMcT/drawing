@@ -1,22 +1,24 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    sync::Arc,
 };
 
 use raylib::{
     check_collision_circles,
     color::Color,
-    math::Vector2,
+    math::{Rectangle, Vector2},
 };
 use serde::{Deserialize, Serialize};
-use slotmap::SlotMap;
+use slotmap::{Key, SlotMap};
 
 use crate::board_metadata::BoardMetadata;
-use crate::geometry::rrect;
 use crate::document::{
-    Action, Location, Renderable, ResizeChange, ResizeGeometry, Text, TextColor, TextSize, Thing,
-    ThingKey, Typeface,
+    Action, Location, MoveChange, Renderable, ResizeChange, ResizeGeometry, Text, TextColor,
+    TextSize, Thing, ThingKey, Typeface,
 };
+use crate::geometry::rrect;
+use crate::history::{History, HistoryDelta, HistoryId};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct BackgroundColor(pub Color);
@@ -31,13 +33,13 @@ impl Default for BackgroundColor {
 /// and selection can refer to the same key for the life of the drawing.
 #[derive(Clone, Deserialize, Serialize)]
 struct Object {
-    thing: Thing,
+    thing: Arc<Thing>,
     visible: bool,
 }
 
-pub(crate) type SaveCheckpoint = Option<(usize, Color, usize)>;
+pub(crate) type SaveCheckpoint = Option<(HistoryId, HistoryId, usize, Color, usize)>;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct Drawing {
     #[serde(skip)]
     pub(crate) checkpoint: SaveCheckpoint,
@@ -49,12 +51,50 @@ pub struct Drawing {
     groups: Vec<Vec<ThingKey>>,
     #[serde(skip)]
     changed: Vec<ThingKey>,
+    #[serde(default)]
+    pub(crate) history: History,
+    #[serde(default, skip_serializing)]
     undo_actions: Vec<Action>,
+    #[serde(default, skip_serializing)]
     redo_actions: Vec<Action>,
+    #[serde(skip)]
+    journal_objects: HashMap<ThingKey, ObjectChange>,
+    #[serde(skip)]
+    journal_groups: bool,
+    #[serde(skip)]
+    journal_metadata: bool,
+    #[serde(skip)]
+    journal_locations: bool,
     pub background_color: BackgroundColor,
     pub locations: Vec<crate::document::Location>,
     #[serde(default, skip_serializing_if = "BoardMetadata::is_empty")]
     pub(crate) metadata: BoardMetadata,
+}
+
+/// A committed patch for autosave: only touched objects, new history and changed properties.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct DrawingDelta {
+    history: HistoryDelta,
+    objects: Vec<(ThingKey, ObjectPatch)>,
+    groups: Option<Vec<Vec<ThingKey>>>,
+    metadata: Option<BoardMetadata>,
+    locations: Option<Vec<Location>>,
+    background: BackgroundColor,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ObjectChange {
+    Visibility,
+    Geometry,
+    Added,
+}
+
+#[derive(Deserialize, Serialize)]
+enum ObjectPatch {
+    Added(Object),
+    Visibility(bool),
+    ImageRect { rect: Rectangle, visible: bool },
+    Replace(Object),
 }
 
 /// Edits already checked against the drawing by the command adapter.
@@ -243,45 +283,57 @@ impl Drawing {
     }
 
     pub fn mark_saved(&mut self) {
-        self.checkpoint = Some((
-            self.undo_actions.len(),
-            self.background_color.0,
-            self.locations.len(),
-        ));
+        self.checkpoint = Some(self.save_position());
     }
 
     pub fn dirty(&self) -> bool {
         self.checkpoint
-            != Some((
-                self.undo_actions.len(),
-                self.background_color.0,
-                self.locations.len(),
-            ))
+            .is_none_or(|(current, _, _, background, locations)| {
+                current != self.history.current()
+                    || background != self.background_color.0
+                    || locations != self.locations.len()
+            })
+    }
+
+    /// The canvas can look unchanged while a new branch still needs saving.
+    pub fn unsaved(&self) -> bool {
+        self.checkpoint != Some(self.save_position())
+    }
+
+    fn save_position(&self) -> (HistoryId, HistoryId, usize, Color, usize) {
+        (
+            self.history.current(),
+            self.history.tip(),
+            self.history.len(),
+            self.background_color.0,
+            self.locations.len(),
+        )
     }
 
     fn record(&mut self, action: Action) {
-        if self
-            .checkpoint
-            .is_some_and(|(depth, _, _)| depth > self.undo_actions.len())
-        {
-            self.checkpoint = None;
-        }
-        self.redo_actions.clear();
-        self.undo_actions.push(action);
+        self.history.record(action);
         self.revision += 1;
     }
 
     pub fn things(&self) -> impl Iterator<Item = (ThingKey, &Thing)> {
         self.objects
             .iter()
-            .filter_map(|(key, object)| object.visible.then_some((key, &object.thing)))
+            .filter_map(|(key, object)| object.visible.then_some((key, object.thing.as_ref())))
     }
 
     pub fn thing(&self, key: ThingKey) -> Option<&Thing> {
         self.objects
             .get(key)
             .filter(|object| object.visible)
-            .map(|object| &object.thing)
+            .map(|object| object.thing.as_ref())
+    }
+
+    fn mark_changed(&mut self, key: ThingKey, change: ObjectChange) {
+        self.changed.push(key);
+        self.journal_objects
+            .entry(key)
+            .and_modify(|prior| *prior = (*prior).max(change))
+            .or_insert(change);
     }
 
     pub fn take_changed(&mut self) -> Vec<ThingKey> {
@@ -289,21 +341,23 @@ impl Drawing {
     }
 
     fn thing_mut(&mut self, key: ThingKey) -> Option<&mut Thing> {
-        self.changed.push(key);
+        self.mark_changed(key, ObjectChange::Geometry);
         self.objects
             .get_mut(key)
             .filter(|object| object.visible)
-            .map(|object| &mut object.thing)
+            .map(|object| Arc::make_mut(&mut object.thing))
     }
 
     pub fn history_depths(&self) -> (usize, usize) {
-        (self.undo_actions.len(), self.redo_actions.len())
+        let undo = self.history.depth(self.history.current());
+        (undo, self.history.depth(self.history.tip()) - undo)
     }
 
     pub fn history_counts(&self) -> (usize, usize, usize) {
+        let (undo, redo) = self.history_depths();
         (
-            self.undo_actions.len(),
-            self.redo_actions.len(),
+            undo,
+            redo,
             self.objects
                 .values()
                 .filter(|object| !object.visible)
@@ -322,26 +376,48 @@ impl Drawing {
         things: Vec<Thing>,
         groups: Vec<Vec<usize>>,
     ) -> Vec<ThingKey> {
-        let keys = self.import_objects(things, groups);
-        match keys.as_slice() {
-            [] => {}
-            [key] => self.record(Action::AddThing(*key)),
-            _ => self.record(Action::AddGroup(keys.clone())),
+        let (keys, action) = self.import_objects(things, groups);
+        if let Some(action) = action {
+            self.record(action);
         }
         keys
     }
 
-    fn import_objects(&mut self, things: Vec<Thing>, groups: Vec<Vec<usize>>) -> Vec<ThingKey> {
+    fn import_objects(
+        &mut self,
+        things: Vec<Thing>,
+        groups: Vec<Vec<usize>>,
+    ) -> (Vec<ThingKey>, Option<Action>) {
         let keys: Vec<_> = things
             .into_iter()
             .map(|thing| self.import_thing(thing, true))
             .collect();
-        self.groups.extend(groups.into_iter().map(|group| {
-            let mut members: Vec<_> = group.into_iter().map(|index| keys[index]).collect();
-            members.sort_unstable();
-            members
-        }));
-        keys
+        let action = match keys.as_slice() {
+            [] => None,
+            [key] => Some(Action::AddThing(*key)),
+            _ if groups.is_empty() => Some(Action::AddGroup(keys.clone())),
+            _ => {
+                let after = groups
+                    .into_iter()
+                    .map(|group| {
+                        let mut members: Vec<_> =
+                            group.into_iter().map(|index| keys[index]).collect();
+                        members.sort_unstable();
+                        members
+                    })
+                    .collect();
+                let grouping = Action::ChangeGroups {
+                    before: Vec::new(),
+                    after,
+                };
+                self.apply_action(&grouping, true);
+                Some(Action::Batch(vec![
+                    Action::AddGroup(keys.clone()),
+                    grouping,
+                ]))
+            }
+        };
+        (keys, action)
     }
 
     pub fn copy_objects(&self, keys: &[ThingKey]) -> (Vec<Thing>, Vec<Vec<usize>>) {
@@ -408,14 +484,126 @@ impl Drawing {
     }
 
     pub(crate) fn import_thing(&mut self, thing: Thing, visible: bool) -> ThingKey {
-        let key = self.objects.insert(Object { thing, visible });
-        self.changed.push(key);
+        let key = self.objects.insert(Object {
+            thing: Arc::new(thing),
+            visible,
+        });
+        self.mark_changed(key, ObjectChange::Added);
         key
     }
 
     pub(crate) fn import_history(&mut self, undo: Vec<Action>, redo: Vec<Action>) {
-        self.undo_actions = undo;
-        self.redo_actions = redo;
+        let current = undo.len();
+        for action in undo.into_iter().chain(redo.into_iter().rev()) {
+            self.history.record(action);
+        }
+        self.history.arrive(current, &[]);
+        self.clear_journal_changes();
+    }
+
+    pub(crate) fn prepare_history(&mut self) -> bool {
+        let undo = std::mem::take(&mut self.undo_actions);
+        let redo = std::mem::take(&mut self.redo_actions);
+        if !undo.is_empty() || !redo.is_empty() {
+            if self.history.len() != 0 {
+                return false;
+            }
+            self.import_history(undo, redo);
+        }
+        if !self.history.valid() {
+            return false;
+        }
+        self.history.rebuild_forks();
+        true
+    }
+
+    pub(crate) fn clear_journal_changes(&mut self) {
+        self.journal_objects.clear();
+        self.journal_groups = false;
+        self.journal_locations = false;
+        self.journal_metadata = false;
+        self.history.clear_changes();
+    }
+
+    pub(crate) fn checkpoint_copy(&self) -> Self {
+        Self {
+            objects: self.objects.clone(),
+            groups: self.groups.clone(),
+            history: self.history.checkpoint_copy(),
+            background_color: self.background_color.clone(),
+            locations: self.locations.clone(),
+            metadata: self.metadata.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn capture_delta(&mut self, start: usize, locations_changed: bool) -> DrawingDelta {
+        let mut objects: Vec<_> = self
+            .journal_objects
+            .drain()
+            .filter_map(|(key, change)| {
+                let object = self.objects.get(key)?;
+                let patch = match (change, &object.thing.kind) {
+                    (ObjectChange::Added, _) => ObjectPatch::Added(object.clone()),
+                    (ObjectChange::Visibility, _) => ObjectPatch::Visibility(object.visible),
+                    (ObjectChange::Geometry, Renderable::Image(image)) => ObjectPatch::ImageRect {
+                        rect: image.rect,
+                        visible: object.visible,
+                    },
+                    (ObjectChange::Geometry, _) => ObjectPatch::Replace(object.clone()),
+                };
+                Some((key, patch))
+            })
+            .collect();
+        // New objects must be inserted in their original slot order on recovery.
+        objects.sort_unstable_by_key(|(key, _)| key.data().as_ffi());
+        DrawingDelta {
+            history: self.history.capture(start),
+            objects,
+            groups: std::mem::take(&mut self.journal_groups).then(|| self.groups.clone()),
+            metadata: std::mem::take(&mut self.journal_metadata).then(|| self.metadata.clone()),
+            locations: (std::mem::take(&mut self.journal_locations) || locations_changed)
+                .then(|| self.locations.clone()),
+            background: self.background_color.clone(),
+        }
+    }
+
+    pub(crate) fn apply_delta(&mut self, delta: DrawingDelta) -> bool {
+        for (key, patch) in delta.objects {
+            if let ObjectPatch::Added(object) = patch {
+                if self.objects.insert(object) != key {
+                    return false;
+                }
+                continue;
+            }
+            let Some(existing) = self.objects.get_mut(key) else {
+                return false;
+            };
+            match patch {
+                ObjectPatch::Added(_) => unreachable!(),
+                ObjectPatch::Visibility(visible) => existing.visible = visible,
+                ObjectPatch::Replace(object) => *existing = object,
+                ObjectPatch::ImageRect { rect, visible } => {
+                    let Renderable::Image(image) = &mut Arc::make_mut(&mut existing.thing).kind
+                    else {
+                        return false;
+                    };
+                    image.rect = rect;
+                    existing.visible = visible;
+                }
+            }
+        }
+        if let Some(groups) = delta.groups {
+            self.groups = groups;
+        }
+        if let Some(metadata) = delta.metadata {
+            self.metadata = metadata;
+        }
+        if let Some(locations) = delta.locations {
+            self.locations = locations;
+        }
+        self.background_color = delta.background;
+        self.history.apply(delta.history)
     }
 
     fn set_visible(&mut self, key: ThingKey, visible: bool) -> bool {
@@ -425,21 +613,40 @@ impl Drawing {
         let changed = object.visible != visible;
         object.visible = visible;
         if changed {
-            self.changed.push(key);
+            self.mark_changed(key, ObjectChange::Visibility);
         }
         changed
     }
 
     pub fn move_things_with_undo(&mut self, keys: &[ThingKey], offset: Vector2) {
-        let keys: Vec<_> = keys
-            .iter()
-            .copied()
-            .filter(|&key| self.thing(key).is_some())
-            .collect();
-        if !keys.is_empty() && offset != Vector2::zero() {
-            self.apply_move(&keys, offset);
-            self.record(Action::MoveThings(keys, offset));
+        if let Some(action) = self.translate_action(keys, offset) {
+            self.record(action);
         }
+    }
+
+    fn translate_action(&mut self, keys: &[ThingKey], offset: Vector2) -> Option<Action> {
+        if offset == Vector2::zero() {
+            return None;
+        }
+        let mut changes = Vec::new();
+        for &key in keys {
+            let Some(thing) = self.thing_mut(key) else {
+                continue;
+            };
+            let mut undo_corrections = Vec::new();
+            thing.map_positions(|i, before| {
+                let after = before + offset;
+                if after - offset != before {
+                    undo_corrections.push((i, before));
+                }
+                after
+            });
+            changes.push(MoveChange {
+                key,
+                undo_corrections,
+            });
+        }
+        (!changes.is_empty()).then_some(Action::TranslateThings(changes, offset))
     }
 
     fn apply_move(&mut self, keys: &[ThingKey], offset: Vector2) {
@@ -611,13 +818,9 @@ impl Drawing {
                     for thing in &mut things {
                         thing.translate(delta);
                     }
-                    let keys = self.import_objects(things, groups);
-                    result.created.extend(keys.iter().copied());
-                    match keys.as_slice() {
-                        [] => {}
-                        [key] => actions.push(Action::AddThing(*key)),
-                        _ => actions.push(Action::AddGroup(keys)),
-                    }
+                    let (keys, action) = self.import_objects(things, groups);
+                    result.created.extend(keys);
+                    actions.extend(action);
                     continue;
                 }
                 BoardEdit::ChangeGroups(change) => match change.action() {
@@ -673,10 +876,10 @@ impl Drawing {
                     Some(action) => action,
                     None => continue,
                 },
-                BoardEdit::Move(keys, delta) if delta != Vector2::zero() => {
-                    Action::MoveThings(keys, delta)
+                BoardEdit::Move(keys, delta) => {
+                    actions.extend(self.translate_action(&keys, delta));
+                    continue;
                 }
-                BoardEdit::Move(_, _) => continue,
                 BoardEdit::Delete(keys) => Action::RemoveGroup(keys),
             };
             if self.apply_action(&action, true) {
@@ -690,33 +893,66 @@ impl Drawing {
     }
 
     pub fn undo(&mut self) {
-        self.swap_history(false);
+        if let Some(edit) = self.history.edit(self.history.current()) {
+            self.restore_history(edit.parent);
+        }
     }
 
     pub fn redo(&mut self) {
-        self.swap_history(true);
+        if let Some(next) = self.history.preferred(self.history.current()) {
+            self.restore_history(next);
+        }
     }
 
-    fn swap_history(&mut self, forward: bool) {
-        loop {
-            let action = if forward {
-                self.redo_actions.pop()
-            } else {
-                self.undo_actions.pop()
-            };
-            let Some(action) = action else {
-                return;
-            };
-            if self.apply_action(&action, forward) {
-                self.revision += 1;
-                if forward {
-                    self.undo_actions.push(action);
-                } else {
-                    self.redo_actions.push(action);
-                }
-                return;
+    pub(crate) fn restore_history(&mut self, target: HistoryId) -> bool {
+        let Some((undo, redo)) = self.history.route(target) else {
+            return false;
+        };
+        if undo.is_empty() && redo.is_empty() {
+            return false;
+        }
+        for (ids, forward) in [(&undo, false), (&redo, true)] {
+            for &id in ids {
+                let action = Arc::clone(&self.history.edit(id).unwrap().action);
+                self.apply_action(&action, forward);
             }
         }
+        self.history.arrive(target, &redo);
+        self.revision += 1;
+        true
+    }
+
+    /// A disposable canvas state, sharing geometry until a historical edit touches it.
+    /// The live board, edit tree, dirty state and revision never change.
+    pub(crate) fn preview_history(&self, target: HistoryId) -> Option<Self> {
+        let mut view = Self {
+            objects: self.objects.clone(),
+            groups: self.groups.clone(),
+            background_color: self.background_color.clone(),
+            locations: self.locations.clone(),
+            metadata: self.metadata.clone(),
+            ..Self::default()
+        };
+        self.update_history_preview(&mut view, self.history.current(), target)
+            .then_some(view)
+    }
+
+    pub(crate) fn update_history_preview(
+        &self,
+        view: &mut Self,
+        from: HistoryId,
+        target: HistoryId,
+    ) -> bool {
+        let Some((undo, redo)) = self.history.route_from(from, target) else {
+            return false;
+        };
+        for (ids, forward) in [(undo, false), (redo, true)] {
+            for id in ids {
+                view.apply_action(&self.history.edit(id).unwrap().action, forward);
+            }
+        }
+        view.clear_journal_changes();
+        true
     }
 
     fn apply_action(&mut self, action: &Action, forward: bool) -> bool {
@@ -745,6 +981,7 @@ impl Drawing {
                 changed
             }
             Action::ChangeGroups { before, after } => {
+                self.journal_groups = true;
                 if forward {
                     replace_groups(&mut self.groups, before, after);
                 } else {
@@ -755,6 +992,34 @@ impl Drawing {
             Action::MoveThings(keys, delta) => {
                 self.apply_move(keys, if forward { *delta } else { -*delta });
                 true
+            }
+            Action::TranslateThings(changes, delta) => {
+                let mut changed = false;
+                // Undo in reverse order, even if a legacy caller supplied duplicate keys.
+                let mut order = changes.iter();
+                while let Some(change) = if forward {
+                    order.next()
+                } else {
+                    order.next_back()
+                } {
+                    let Some(thing) = self.thing_mut(change.key) else {
+                        continue;
+                    };
+                    changed = true;
+                    if forward {
+                        thing.translate(*delta);
+                    } else {
+                        let mut corrections = change.undo_corrections.iter().peekable();
+                        thing.map_positions(|i, point| {
+                            if corrections.peek().is_some_and(|(index, _)| *index == i) {
+                                corrections.next().unwrap().1
+                            } else {
+                                point - *delta
+                            }
+                        });
+                    }
+                }
+                changed
             }
             Action::EditText { key, before, after } => {
                 if let Some(Thing {
@@ -768,6 +1033,7 @@ impl Drawing {
                 }
             }
             Action::BoardMetadata { before, after } => {
+                self.journal_metadata = true;
                 self.metadata = (**if forward { after } else { before }).clone();
                 true
             }
@@ -776,6 +1042,7 @@ impl Drawing {
                 true
             }
             Action::AddLocation { index, location } => {
+                self.journal_locations = true;
                 if forward && *index <= self.locations.len() {
                     self.locations.insert(*index, location.clone());
                     true
@@ -786,7 +1053,12 @@ impl Drawing {
                     false
                 }
             }
-            Action::RenameLocation { index, before, after } => {
+            Action::RenameLocation {
+                index,
+                before,
+                after,
+            } => {
+                self.journal_locations = true;
                 let Some(location) = self.locations.get_mut(*index) else {
                     return false;
                 };
@@ -897,6 +1169,32 @@ mod tests {
         drawing.redo();
         assert!(drawing.thing(a).is_none());
         assert!(drawing.thing(b).is_some());
+    }
+
+    #[test]
+    fn jumping_between_move_branches_does_not_accumulate_rounding_errors() {
+        let mut drawing = Drawing::default();
+        let key = drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Stroke(Stroke {
+                points: vec![Point { x: 0.125, y: 0.5 }],
+                ..Stroke::new(Color::BLACK, 2.)
+            }),
+        });
+        drawing.move_things_with_undo(&[key], rvec2(9_000_000., 0.));
+        drawing.undo();
+        drawing.move_things_with_undo(&[key], rvec2(2., 0.));
+        let x = |d: &Drawing| match &d.thing(key).unwrap().kind {
+            Renderable::Stroke(stroke) => stroke.points[0].x,
+            _ => unreachable!(),
+        };
+        for _ in 0..10 {
+            assert!(drawing.restore_history(2));
+            assert_eq!(x(&drawing), 9_000_000.);
+            assert!(drawing.restore_history(3));
+            assert_eq!(x(&drawing), 2.125);
+        }
+        drawing.undo();
+        assert_eq!(x(&drawing), 0.125);
     }
 
     #[test]

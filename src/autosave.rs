@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    persistence::{self, SaveSnapshot},
+    persistence::{self, Log, SaveJob},
     state::{OpenedDrawing, State},
 };
 
@@ -21,6 +21,7 @@ pub(crate) enum Launch {
 pub(crate) struct ProjectBoard {
     root: PathBuf,
     path: PathBuf,
+    log: Option<Log>,
     // A persistent lock file is harmless: the OS releases its lock on exit or crash.
     _lock: File,
 }
@@ -73,15 +74,16 @@ impl Launch {
             ))
         })?;
         let path = boards.join(format!("{name}.draw"));
-        let drawing = match persistence::load(&path) {
-            Ok(drawing) => Some(drawing),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        let (drawing, log) = match persistence::load_with_log(&path) {
+            Ok((drawing, log)) => (Some(drawing), log),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (None, None),
             Err(err) => return Err(err),
         };
         Ok(Self::Project(
             ProjectBoard {
                 root,
                 path,
+                log,
                 _lock: lock,
             },
             drawing,
@@ -94,11 +96,13 @@ impl Launch {
 
     pub fn install(self, state: &mut State) -> io::Result<Option<ProjectBoard>> {
         match self {
-            Self::Project(project, drawing) => {
+            Self::Project(mut project, drawing) => {
                 if let Some(drawing) = drawing {
                     state.open(drawing, project.path.clone());
                 } else {
                     persistence::save(state, &project.path)?;
+                    project.log = Some(Log::fresh(&project.path)?);
+                    state.drawing.clear_journal_changes();
                     state.output_path = Some(project.path.clone());
                 }
                 state.project_root = Some(project.root.clone());
@@ -168,9 +172,12 @@ impl Stamp {
     }
 }
 
+const BATCH_WINDOW: Duration = Duration::from_secs(2);
+
 struct Pending {
     stamp: Stamp,
-    writer: JoinHandle<io::Result<()>>,
+    history_len: usize,
+    writer: JoinHandle<io::Result<Log>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +192,9 @@ pub(crate) struct Autosave {
     project: Option<ProjectBoard>,
     recovery: Option<tempfile::TempDir>,
     persisted: Option<Stamp>,
+    log: Option<Log>,
+    history_len: usize,
+    due_since: Option<Instant>,
     pending: Option<Pending>,
     failed: Option<Instant>,
 }
@@ -193,6 +203,9 @@ impl Autosave {
     pub fn new(project: Option<ProjectBoard>, state: &State) -> Self {
         let persisted = project.as_ref().map(|_| Stamp::of(state));
         Self {
+            log: project.as_ref().and_then(|p| p.log),
+            history_len: state.drawing.history.len(),
+            due_since: None,
             project,
             recovery: None,
             persisted,
@@ -202,7 +215,7 @@ impl Autosave {
     }
 
     fn needs_write(&self, state: &State) -> bool {
-        (self.project.is_some() || state.drawing.dirty())
+        (self.project.is_some() || state.drawing.unsaved())
             && self.persisted != Some(Stamp::of(state))
     }
 
@@ -222,7 +235,7 @@ impl Autosave {
         self.pending.is_some() || self.needs_write(state)
     }
 
-    fn start(&mut self, state: &State) -> io::Result<()> {
+    fn start(&mut self, state: &mut State) -> io::Result<()> {
         let path = if let Some(project) = &self.project {
             project.path.clone()
         } else {
@@ -237,22 +250,34 @@ impl Autosave {
             };
             dir.path().join("recovery.draw")
         };
-        let snapshot = SaveSnapshot::capture(state);
+        let stamp = Stamp::of(state);
+        let history_len = state.drawing.history.len();
+        let append = self.log.filter(|log| !log.should_compact()).map(|log| {
+            let locations_changed = self.persisted.is_none_or(|prior| prior.2 != stamp.2);
+            (log, self.history_len, locations_changed)
+        });
+        let job = SaveJob::capture(state, append);
         self.pending = Some(Pending {
-            stamp: Stamp::of(state),
+            stamp,
+            history_len,
             writer: thread::Builder::new()
                 .name("draw-autosave".into())
-                .spawn(move || snapshot.write(&path))?,
+                .spawn(move || job.write(&path))?,
         });
+        self.due_since = None;
         Ok(())
     }
 
     fn finish(&mut self, state: &mut State) -> io::Result<()> {
         if let Some(pending) = self.pending.take() {
-            pending
+            let result = pending
                 .writer
                 .join()
-                .map_err(|_| io::Error::other("autosave writer panicked"))??;
+                .map_err(|_| io::Error::other("autosave writer panicked"))
+                .and_then(|result| result);
+            self.log = None;
+            self.log = Some(result?);
+            self.history_len = pending.history_len;
             self.persisted = Some(pending.stamp);
             self.failed = None;
             if self.project.is_some() && pending.stamp == Stamp::of(state) {
@@ -264,12 +289,18 @@ impl Autosave {
 
     fn report(&mut self, result: io::Result<()>) {
         if let Err(error) = result {
+            // The failed job took ownership of its patch. Retry from a full checkpoint.
+            self.log = None;
             self.failed = Some(Instant::now());
             eprintln!("Draw-app autosave failed: {error}");
         }
     }
 
     pub fn tick(&mut self, state: &mut State, committed: bool) {
+        self.tick_at(state, committed, Instant::now());
+    }
+
+    fn tick_at(&mut self, state: &mut State, committed: bool, now: Instant) {
         if self
             .pending
             .as_ref()
@@ -278,16 +309,27 @@ impl Autosave {
             let result = self.finish(state);
             self.report(result);
         }
-        if !committed || self.pending.is_some() {
+        if !committed {
             return;
         }
-        if self.project.is_none() && !state.drawing.dirty() {
+        if self.project.is_none() && !state.drawing.unsaved() && self.pending.is_none() {
             self.clear_recovery();
         }
-        if self.needs_write(state)
+        if !self.needs_write(state)
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.stamp == Stamp::of(state))
+        {
+            self.due_since = None;
+            return;
+        }
+        let since = *self.due_since.get_or_insert(now);
+        if self.pending.is_none()
+            && now.saturating_duration_since(since) >= BATCH_WINDOW
             && self
                 .failed
-                .is_none_or(|time| time.elapsed() >= Duration::from_secs(2))
+                .is_none_or(|time| now.saturating_duration_since(time) >= BATCH_WINDOW)
         {
             let result = self.start(state);
             self.report(result);
@@ -319,7 +361,14 @@ impl Autosave {
             .is_some_and(|p| Some(&p.path) == state.output_path.as_ref())
         {
             self.persisted = Some(Stamp::of(state));
+            self.log = state
+                .output_path
+                .as_deref()
+                .and_then(|path| Log::fresh(path).ok());
+            self.history_len = state.drawing.history.len();
+            self.due_since = None;
             self.failed = None;
+            state.drawing.clear_journal_changes();
         } else {
             self.detach(state);
         }
@@ -328,6 +377,8 @@ impl Autosave {
     fn clear_recovery(&mut self) {
         self.recovery = None;
         self.persisted = None;
+        self.log = None;
+        self.due_since = None;
         self.failed = None;
     }
 
@@ -422,10 +473,16 @@ mod tests {
         assert!(Launch::project(root.path(), "TICKET-8").is_ok());
         assert!(Launch::project(root.path(), "../escape").is_err());
         let mut save = Autosave::new(project, &state);
-        edit(&mut state, "first");
-        save.tick(&mut state, false);
+        edit(&mut state, "earlier in the batch");
+        let now = Instant::now();
+        save.tick_at(&mut state, false, now);
+        assert!(save.due_since.is_none());
+        save.tick_at(&mut state, true, now);
         assert!(save.pending.is_none());
-        save.tick(&mut state, true);
+        edit(&mut state, "first");
+        save.tick_at(&mut state, true, now + BATCH_WINDOW / 2);
+        assert!(save.pending.is_none());
+        save.tick_at(&mut state, true, now + BATCH_WINDOW);
         assert!(save.pending.is_some());
         edit(&mut state, "latest");
         save.finish(&mut state).unwrap();
@@ -448,6 +505,101 @@ mod tests {
         assert_eq!(reopened.drawing.metadata.title, "first");
         reopened.drawing.redo();
         assert_eq!(reopened.drawing.metadata.title, "latest");
+    }
+
+    #[test]
+    fn a_small_edit_on_a_large_board_appends_only_a_patch_and_repairs_a_torn_tail() {
+        use crate::document::{CanvasImage, Renderable, Thing};
+        use raylib::{color::Color, math::Vector2};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::default();
+        let project = Launch::default_board(root.path())
+            .unwrap()
+            .install(&mut state)
+            .unwrap();
+        let path = state.output_path.clone().unwrap();
+        let image = state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Image(CanvasImage {
+                rect: crate::geometry::rrect(0., 0., 50., 50.),
+                png_data: vec![1; 512 * 1024].into(),
+            }),
+        });
+        for n in 0..20_000 {
+            let before = state.drawing.background_color.0;
+            state.drawing.background_color.0 = if n % 2 == 0 {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            };
+            state.drawing.commit_background_with_undo(before);
+        }
+        let fork = state.drawing.history.current();
+        let mut save = Autosave::new(project, &state);
+        persistence::save(&state, &path).unwrap();
+        save.manual_saved(&mut state);
+        let checkpoint_len = path.metadata().unwrap().len();
+        state
+            .drawing
+            .move_things_with_undo(&[image], Vector2::new(10., 4.));
+        let moved = state.drawing.history.current();
+        assert!(save.flush_project(&mut state));
+        let patch_len = path.metadata().unwrap().len() - checkpoint_len;
+        assert!(
+            (1..4096).contains(&patch_len),
+            "patch used {patch_len} bytes"
+        );
+
+        // Record a different future, then leave the cursor at the common parent.
+        state.drawing.undo();
+        edit(&mut state, "Alternate future");
+        let alternative = state.drawing.history.current();
+        state.drawing.undo();
+        assert!(save.flush_project(&mut state));
+        let committed_len = path.metadata().unwrap().len();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"drawing\":")
+            .unwrap();
+        drop(save);
+
+        let mut reopened = State::default();
+        let project = Launch::default_board(root.path())
+            .unwrap()
+            .install(&mut reopened)
+            .unwrap();
+        assert_eq!(reopened.drawing.history.len(), alternative);
+        assert_eq!(reopened.drawing.history.current(), fork);
+        assert!(reopened.drawing.history.alternatives(fork).contains(&moved));
+        reopened.drawing.redo();
+        assert_eq!(reopened.drawing.history.current(), alternative);
+        assert_eq!(reopened.drawing.metadata.title, "Alternate future");
+        assert!(reopened.drawing.restore_history(moved));
+        let Renderable::Image(image) = &reopened.drawing.thing(image).unwrap().kind else {
+            panic!("image lost");
+        };
+        assert_eq!(
+            (image.rect.x, image.rect.y, image.png_data.len()),
+            (10., 4., 512 * 1024)
+        );
+        // Start autosave before edits as the real app does, then switch and save again.
+        let mut reopened = State::default();
+        drop(project);
+        let project = Launch::default_board(root.path())
+            .unwrap()
+            .install(&mut reopened)
+            .unwrap();
+        let mut save = Autosave::new(project, &reopened);
+        assert!(reopened.drawing.restore_history(moved));
+        assert!(save.flush_project(&mut reopened));
+        assert!((1..4096).contains(&(path.metadata().unwrap().len() - committed_len)));
+        let mut loaded = persistence::load(&path).unwrap().drawing;
+        assert_eq!(loaded.history.current(), moved);
+        loaded.undo();
+        loaded.redo();
+        assert_eq!(loaded.history.current(), moved);
     }
 
     #[test]
@@ -492,7 +644,9 @@ mod tests {
         let path = recovery_dir.path().join("recovery.draw");
         save.recovery = Some(recovery_dir);
         edit(&mut state, "recover me");
-        save.tick(&mut state, true);
+        let now = Instant::now();
+        save.tick_at(&mut state, true, now);
+        save.tick_at(&mut state, true, now + BATCH_WINDOW);
         save.finish(&mut state).unwrap();
         assert!(state.drawing.dirty());
         assert!(persistence::load(&original)

@@ -13,6 +13,7 @@ mod document;
 mod drawing;
 mod geometry;
 mod gui;
+mod history;
 mod icons;
 mod input;
 mod live_board;

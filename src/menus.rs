@@ -42,6 +42,7 @@ impl MenuSection {
                 (UngroupSelection, "Ungroup"),
                 (OpenCard, "Open Link or File…"),
                 (ReloadHtml, "Reload HTML Preview"),
+                (ToggleHistory, "History"),
             ],
             Self::View => &[
                 (FitAll, "Fit all content"),

@@ -12,7 +12,8 @@ use crate::geometry::{rrect, rvec2, Camera2D};
 use crate::{
     commands::{HoldCommand, PressCommand},
     document::Typeface,
-    gui::{surface, BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK},
+    gui::{BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK, surface},
+    history::{History, HistoryId},
     icons::Icon,
     input::{Shortcuts, COUNT},
     menus::{self, MenuSection},
@@ -69,6 +70,9 @@ enum Target {
     FontMenu,
     FontChoice(Typeface),
     CloseLocations,
+    CloseHistory,
+    HistoryFork(Option<HistoryId>),
+    HistoryBrowse(Option<HistoryId>),
     CloseHelp,
     Bind(usize),
     ResetKeys,
@@ -85,6 +89,7 @@ impl Target {
             }
             Self::Action(ToggleClean) => press_label(PressCommand::ToggleClean),
             Self::CloseHelp => press_label(ToggleKeymapWindow),
+            Self::CloseHistory => press_label(PressCommand::ToggleHistory),
             Self::Details => {
                 keys.hold_labels(|cmd| matches!(cmd, HoldCommand::ChangeToolSize(_)))
             }
@@ -115,6 +120,8 @@ enum Face {
     LiveBoard,
     Label,
     Location(usize),
+    History(HistoryId),
+    Fork(usize),
     Binding(usize),
 }
 
@@ -144,15 +151,16 @@ impl LocationsPanel {
 }
 
 #[derive(Clone, Copy)]
-struct HelpPanel {
+struct ScrollPanel {
     bounds: Rectangle,
     rows: usize,
     first: usize,
+    count: usize,
 }
 
-impl HelpPanel {
+impl ScrollPanel {
     fn max_scroll(self) -> f32 {
-        (COUNT + 1 - self.rows) as f32
+        self.count.saturating_sub(self.rows) as f32
     }
 
     fn track(self) -> Rectangle {
@@ -167,7 +175,7 @@ impl HelpPanel {
 
     fn thumb(self) -> Rectangle {
         let track = self.track();
-        let height = (track.height * self.rows as f32 / (COUNT + 1) as f32).max(18.);
+        let height = (track.height * self.rows as f32 / self.count as f32).max(18.);
         let top = track.y + (track.height - height) * self.first as f32 / self.max_scroll();
         rrect(track.x, top, track.width, height)
     }
@@ -192,6 +200,7 @@ enum SurfaceId {
     LiveBoard,
     Locations,
     Help,
+    History,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,12 +219,17 @@ pub(crate) struct Layout {
     dividers: Vec<Rectangle>,
     locations: Option<LocationsPanel>,
     details: Option<Rectangle>,
-    help: Option<HelpPanel>,
+    help: Option<ScrollPanel>,
+    history: Option<ScrollPanel>,
     recording: Option<Rectangle>,
     mode: Mode,
 }
 
 impl Layout {
+    pub(crate) fn shows_history(&self) -> bool {
+        self.history.is_some()
+    }
+
     pub(crate) fn contains(&self, mouse: Vector2) -> bool {
         self.contains_local(self.local(mouse))
     }
@@ -295,6 +309,7 @@ impl Layout {
             SurfaceId::Dock => self.dividers.iter_mut().for_each(shift),
             SurfaceId::Locations => shift(&mut self.locations.as_mut().unwrap().bounds),
             SurfaceId::Help => shift(&mut self.help.as_mut().unwrap().bounds),
+            SurfaceId::History => shift(&mut self.history.as_mut().unwrap().bounds),
             SurfaceId::Details => shift(self.details.as_mut().unwrap()),
             SurfaceId::Recording => shift(self.recording.as_mut().unwrap()),
             _ => {}
@@ -345,7 +360,8 @@ enum Gesture {
         surface: SurfaceId,
         grab_offset: Vector2,
     },
-    ScrollHelp {
+    Scroll {
+        surface: SurfaceId,
         grab_offset: f32,
     },
     Picker,
@@ -368,6 +384,12 @@ pub(crate) struct WhiteboardUi {
     font_menu: bool,
     location_scroll: f32,
     help_scroll: f32,
+    history_open: bool,
+    history_path: Vec<HistoryId>,
+    history_fork: Option<HistoryId>,
+    history_browse: Option<HistoryId>,
+    history_cache: Option<(u64, Option<HistoryId>)>,
+    history_scroll: Option<f32>,
     pub keys: Shortcuts,
     focus: Option<Target>,
     gesture: Option<Gesture>,
@@ -390,6 +412,12 @@ impl Default for WhiteboardUi {
             font_menu: false,
             location_scroll: 0.0,
             help_scroll: 0.,
+            history_open: false,
+            history_path: Vec::new(),
+            history_fork: None,
+            history_browse: None,
+            history_cache: None,
+            history_scroll: None,
             keys: Shortcuts::default(),
             focus: None,
             gesture: None,
@@ -441,9 +469,18 @@ impl WhiteboardUi {
 
     pub(crate) fn toggle_help(&mut self) {
         self.help = !self.help;
+        if self.help && self.history_open {
+            self.toggle_history();
+        }
         if !self.help {
             self.keys.capture = None;
-            if matches!(self.gesture, Some(Gesture::ScrollHelp { .. })) {
+            if matches!(
+                self.gesture,
+                Some(Gesture::Scroll {
+                    surface: SurfaceId::Help,
+                    ..
+                })
+            ) {
                 self.gesture = Some(Gesture::Overlay(None));
             }
             self.clear_focus_if(|target| {
@@ -457,6 +494,9 @@ impl WhiteboardUi {
 
     pub(crate) fn toggle_locations(&mut self) {
         self.locations = !self.locations;
+        if self.locations && self.history_open {
+            self.toggle_history();
+        }
         if !self.locations {
             self.clear_focus_if(|target| {
                 matches!(
@@ -468,6 +508,58 @@ impl WhiteboardUi {
         }
     }
 
+    pub(crate) fn toggle_history(&mut self) {
+        self.history_open = !self.history_open;
+        if self.history_open {
+            self.history_restored();
+            if self.locations {
+                self.toggle_locations();
+            }
+            if self.help {
+                self.toggle_help();
+            }
+        } else {
+            self.history_path.clear();
+            if matches!(
+                self.gesture,
+                Some(Gesture::Scroll {
+                    surface: SurfaceId::History,
+                    ..
+                })
+            ) {
+                self.gesture = Some(Gesture::Overlay(None));
+            }
+            self.clear_focus_if(|target| {
+                matches!(
+                    target,
+                    Target::CloseHistory
+                        | Target::HistoryFork(_)
+                        | Target::HistoryBrowse(_)
+                        | Target::Action(Command(PressCommand::RestoreHistory(_)))
+                )
+            });
+        }
+    }
+
+    pub(crate) fn sync_history(&mut self, drawing: &crate::drawing::Drawing) {
+        let key = (drawing.revision(), self.history_browse);
+        if self.history_open && !self.clean && self.history_cache != Some(key) {
+            let history = &drawing.history;
+            let tip = self
+                .history_browse
+                .map_or(history.tip(), |id| history.branch_tip(id));
+            history.update_path(&mut self.history_path, tip);
+            self.history_cache = Some(key);
+        }
+    }
+
+    pub(crate) fn history_restored(&mut self) {
+        self.history_fork = None;
+        self.history_browse = None;
+        self.history_cache = None;
+        self.history_scroll = None;
+    }
+
     pub(crate) fn toggle_clean(&mut self) {
         self.clean = !self.clean;
         self.focus = None;
@@ -476,7 +568,7 @@ impl WhiteboardUi {
         self.font_menu = false;
         if matches!(
             self.gesture,
-            Some(Gesture::Overlay(_) | Gesture::Drag { .. } | Gesture::ScrollHelp { .. })
+            Some(Gesture::Overlay(_) | Gesture::Drag { .. } | Gesture::Scroll { .. })
         ) {
             self.gesture = Some(Gesture::Overlay(None));
         }
@@ -507,6 +599,8 @@ impl WhiteboardUi {
 
     pub(crate) fn drawing_changed(&mut self) {
         self.location_scroll = 0.0;
+        self.history_path.clear();
+        self.history_restored();
         self.menu = false;
         self.details = false;
         self.font_menu = false;
@@ -557,7 +651,7 @@ impl WhiteboardUi {
         self.positions.clear();
         if matches!(
             self.gesture,
-            Some(Gesture::Drag { .. } | Gesture::ScrollHelp { .. })
+            Some(Gesture::Drag { .. } | Gesture::Scroll { .. })
         ) {
             self.gesture = Some(Gesture::Overlay(None));
         }
@@ -567,7 +661,7 @@ impl WhiteboardUi {
         self.scale_step = (self.scale_step + 1) % 3;
         if matches!(
             self.gesture,
-            Some(Gesture::Drag { .. } | Gesture::ScrollHelp { .. } | Gesture::Overlay(Some(_)))
+            Some(Gesture::Drag { .. } | Gesture::Scroll { .. } | Gesture::Overlay(Some(_)))
         ) {
             self.gesture = Some(Gesture::Overlay(None));
         }
@@ -644,6 +738,9 @@ impl WhiteboardUi {
             let max = panel.max_scroll();
             self.help_scroll = (self.help_scroll.min(max) - delta).clamp(0., max);
         }
+        if let Some(panel) = layout.history.filter(|p| hit(p.bounds, mouse)) {
+            self.history_scroll = Some((panel.first as f32 - delta).clamp(0., panel.max_scroll()));
+        }
         if let Some(panel) = layout.locations.filter(|p| hit(p.bounds, mouse)) {
             let max = panel.max_scroll() as f32;
             self.location_scroll = (self.location_scroll.min(max) - delta).clamp(0.0, max);
@@ -673,6 +770,7 @@ impl WhiteboardUi {
             locations: None,
             details: None,
             help: None,
+            history: None,
             recording: None,
             mode: state.mode,
         };
@@ -1063,10 +1161,11 @@ impl WhiteboardUi {
                 HEADER + rows as f32 * ROW + HELP_FOOTER,
             );
             layout.add_surface(SurfaceId::Help, bounds, panel_width - HIT, HEADER);
-            layout.help = Some(HelpPanel {
+            layout.help = Some(ScrollPanel {
                 bounds,
                 rows,
                 first,
+                count: COUNT + 1,
             });
             for n in 0..rows {
                 let i = first + n;
@@ -1102,10 +1201,127 @@ impl WhiteboardUi {
                 false,
             );
         }
+        if self.history_open && !self.popup_open() && !self.details {
+            self.add_history_panel(&mut layout, &state.drawing.history, panel_y, right);
+        }
         for &(id, at) in &self.positions {
             layout.move_surface(id, at);
         }
         layout
+    }
+
+    fn add_history_panel(&self, layout: &mut Layout, history: &History, y: f32, right: f32) {
+        let entries = self
+            .history_fork
+            .map_or(self.history_path.as_slice(), |id| history.alternatives(id));
+        let count = entries.len();
+        if count == 0 {
+            return;
+        }
+        let width = 280.;
+        let rows = (((layout.height - y - PADDING - HEADER - HELP_FOOTER) / ROW) as usize)
+            .clamp(1, 12)
+            .min(count);
+        let bounds = rrect(
+            right - width,
+            y,
+            width,
+            HEADER + rows as f32 * ROW + HELP_FOOTER,
+        );
+        let centered = if self.history_fork.is_none() && self.history_browse.is_none() {
+            (count - 1)
+                .saturating_sub(history.depth(history.current()))
+                .saturating_sub(rows / 2)
+        } else {
+            0
+        };
+        let first = self
+            .history_scroll
+            .map_or(centered, |position| position as usize)
+            .min(count - rows);
+        layout.add_surface(SurfaceId::History, bounds, width - 2. * HIT, 12.);
+        layout.history = Some(ScrollPanel {
+            bounds,
+            rows,
+            first,
+            count,
+        });
+        layout.add(
+            rrect(right - HIT, y, HIT, HIT),
+            Target::CloseHistory,
+            "Close History",
+            Face::Icon(Icon::Close),
+            false,
+        );
+        if self.history_fork.is_some() || self.history_browse.is_some() {
+            let back = if self.history_fork.is_some() {
+                Target::HistoryFork(None)
+            } else {
+                Target::HistoryBrowse(None)
+            };
+            layout.add(
+                rrect(right - 2. * HIT, y + 12., HIT, HIT - 12.),
+                back,
+                "Back",
+                Face::Label,
+                false,
+            );
+        }
+        for row in 0..rows {
+            let id = entries[count - 1 - first - row];
+            let y = y + HEADER + row as f32 * ROW;
+            let marker = self.history_fork.is_none() && !history.alternatives(id).is_empty();
+            let end = right - if count > rows { HELP_TRACK + 6. } else { 6. };
+            let split = end
+                - if marker {
+                    52.
+                } else if self.history_fork.is_some() {
+                    64.
+                } else {
+                    0.
+                };
+            layout.add(
+                rrect(bounds.x + 4., y, split - bounds.x - 4., ROW),
+                Command(PressCommand::RestoreHistory(id)),
+                "",
+                Face::History(id),
+                id == history.current(),
+            );
+            if marker {
+                layout.add(
+                    rrect(split, y, end - split, ROW),
+                    Target::HistoryFork(Some(id)),
+                    "Show branches",
+                    Face::Fork(history.alternatives(id).len()),
+                    false,
+                );
+            } else if self.history_fork.is_some() {
+                layout.add(
+                    rrect(split, y, end - split, ROW),
+                    Target::HistoryBrowse(Some(id)),
+                    "Browse",
+                    Face::Label,
+                    false,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn hovered_history(&self, layout: &Layout, mouse: Vector2) -> Option<HistoryId> {
+        if matches!(
+            self.gesture,
+            Some(Gesture::Canvas | Gesture::Picker | Gesture::Drag { .. } | Gesture::Scroll { .. })
+        ) {
+            return None;
+        }
+        match layout
+            .control_at(layout.local(mouse))
+            .filter(|c| c.enabled && !c.active)?
+            .target
+        {
+            Target::Action(Command(PressCommand::RestoreHistory(id))) => Some(id),
+            _ => None,
+        }
     }
 
     fn activate(&mut self, target: Target) -> Option<UiAction> {
@@ -1149,7 +1365,21 @@ impl WhiteboardUi {
                 Some(SetFont(font))
             }
             Target::CloseLocations => Some(ToggleLocations),
+            Target::CloseHistory => Some(Command(PressCommand::ToggleHistory)),
+            Target::HistoryFork(fork) => {
+                self.history_fork = fork;
+                self.history_scroll = None;
+                self.clear_focus_if(|_| true);
+                None
+            }
             Target::CloseHelp => Some(Command(ToggleKeymapWindow)),
+            Target::HistoryBrowse(branch) => {
+                self.history_browse = branch;
+                self.history_fork = None;
+                self.history_scroll = None;
+                self.clear_focus_if(|_| true);
+                None
+            }
             Target::Bind(i) => {
                 self.keys.capture = Some(i);
                 self.keys.message = None;
@@ -1253,14 +1483,26 @@ impl WhiteboardUi {
             }
             self.gesture = Some(if blocked {
                 Gesture::Picker
-            } else if let Some(panel) = layout.help.filter(|panel| hit(panel.track(), mouse)) {
+            } else if let Some((surface, panel)) = [
+                (SurfaceId::Help, layout.help),
+                (SurfaceId::History, layout.history),
+            ]
+            .into_iter()
+            .find_map(|(surface, panel)| {
+                panel
+                    .filter(|p| p.max_scroll() > 0. && hit(p.track(), mouse))
+                    .map(|p| (surface, p))
+            }) {
                 let thumb = panel.thumb();
                 let grab_offset = if hit(thumb, mouse) {
                     mouse.y - thumb.y
                 } else {
                     thumb.height / 2.
                 };
-                Gesture::ScrollHelp { grab_offset }
+                Gesture::Scroll {
+                    surface,
+                    grab_offset,
+                }
             } else if let Some(grip) = grip {
                 Gesture::Drag {
                     surface: grip.id,
@@ -1284,10 +1526,24 @@ impl WhiteboardUi {
         {
             self.move_surface(layout, surface, mouse - grab_offset);
         }
-        if let (Some(Gesture::ScrollHelp { grab_offset }), Some(panel)) =
-            (self.gesture, layout.help)
+        if let Some(Gesture::Scroll {
+            surface,
+            grab_offset,
+        }) = self.gesture
         {
-            self.help_scroll = panel.scroll_at(mouse.y, grab_offset).round();
+            match surface {
+                SurfaceId::Help => {
+                    if let Some(panel) = layout.help {
+                        self.help_scroll = panel.scroll_at(mouse.y, grab_offset).round();
+                    }
+                }
+                SurfaceId::History => {
+                    if let Some(panel) = layout.history.filter(|p| p.max_scroll() > 0.) {
+                        self.history_scroll = Some(panel.scroll_at(mouse.y, grab_offset).round());
+                    }
+                }
+                _ => {}
+            }
         }
         if !down {
             if let Some(Gesture::Overlay(Some(pressed))) = self.gesture.take() {
@@ -1367,13 +1623,46 @@ impl WhiteboardUi {
                 drawing.draw_rectangle_rec(rrect(x, top, 2.0, thumb), DISABLED);
             }
         }
+        if let Some(panel) = layout.history {
+            let b = panel.bounds;
+            let heading = if let Some(id) = self.history_fork {
+                format!("Branches at #{id}")
+            } else if let Some(id) = self.history_browse {
+                format!("Branch #{id}")
+            } else {
+                "History".into()
+            };
+            panel_heading(drawing, font, b, &heading);
+            if panel.max_scroll() > 0. {
+                let rail = |r: Rectangle| rrect(r.x + 4., r.y, r.width - 8., r.height);
+                drawing.draw_rectangle_rec(rail(panel.track()), HOVER);
+                drawing.draw_rectangle_rec(rail(panel.thumb()), MUTED);
+            }
+            let footer = b.y + b.height - HELP_FOOTER;
+            drawing.draw_rectangle_rec(rrect(b.x + 4., footer, b.width - 8., 1.), BORDER);
+            text(
+                drawing,
+                font,
+                "Hover to preview  |  Click to restore",
+                b.x + 8.,
+                footer + 6.,
+                12.,
+                MUTED,
+            );
+        }
         if let Some(panel) = layout.help {
             let bounds = panel.bounds;
             let track = panel.track();
             let thumb = panel.thumb();
             let rail = |b: Rectangle| rrect(b.x + 4., b.y, b.width - 8., b.height);
             drawing.draw_rectangle_rec(rail(track), HOVER);
-            let scrolling = matches!(self.gesture, Some(Gesture::ScrollHelp { .. }));
+            let scrolling = matches!(
+                self.gesture,
+                Some(Gesture::Scroll {
+                    surface: SurfaceId::Help,
+                    ..
+                })
+            );
             drawing.draw_rectangle_rec(
                 rail(thumb),
                 if scrolling || hit(track, mouse) {
@@ -1595,6 +1884,40 @@ impl WhiteboardUi {
                         color,
                     );
                 }
+                Face::History(id) => {
+                    let history = &state.drawing.history;
+                    let label = history
+                        .edit(id)
+                        .map_or("Start of history", |edit| edit.action.history_label());
+                    let suffix = if control.active {
+                        " (current)"
+                    } else if self
+                        .history_fork
+                        .is_some_and(|parent| history.preferred(parent) == Some(id))
+                    {
+                        " (preferred)"
+                    } else {
+                        ""
+                    };
+                    let label = format!("#{id}  {label}{suffix}");
+                    let size = 14.
+                        * ((bounds.width - 16.) / font.measure_text(&label, 14., 0.).x.max(1.))
+                            .min(1.);
+                    text(
+                        drawing,
+                        font,
+                        &label,
+                        bounds.x + 8.,
+                        cy - size / 2.,
+                        size,
+                        color,
+                    );
+                }
+                Face::Fork(count) => {
+                    let label = format!("{count} >");
+                    let x = cx - font.measure_text(&label, 13., 0.).x / 2.;
+                    text(drawing, font, &label, x, cy - 6.5, 13., BLUE);
+                }
                 Face::Binding(i) => {
                     let (label, chord) = self.keys.row(i);
                     let size = 15.
@@ -1764,7 +2087,80 @@ mod tests {
     }
 
     fn layout(ui: &WhiteboardUi) -> Layout {
-        ui.layout(1280, 720, &State::default(), &brush(), LiveBoardIndicator::Hidden)
+        ui.layout(
+            1280,
+            720,
+            &State::default(),
+            &brush(),
+            LiveBoardIndicator::Hidden,
+        )
+    }
+
+    #[test]
+    fn history_branch_browsing_and_hover_are_read_only_but_click_restores() {
+        use crate::drawing::BoardEdit;
+        let mut state = State::default();
+        let mut ui = WhiteboardUi::default();
+        let mut active_brush = brush();
+        let set = |state: &mut State, color| {
+            state
+                .drawing
+                .commit_batch(vec![BoardEdit::SetBackground(color)]);
+        };
+        set(&mut state, Color::RED);
+        set(&mut state, Color::GREEN);
+        state.drawing.undo();
+        state.drawing.undo();
+        set(&mut state, Color::BLUE);
+        state.drawing.mark_saved();
+        let revision = state.drawing.revision();
+        ui.toggle_history();
+        let layout = |ui: &WhiteboardUi, state: &State| {
+            ui.layout(480, 360, state, &brush(), LiveBoardIndicator::Hidden)
+        };
+        let at = |layout: &Layout, target| {
+            let bounds = layout
+                .controls
+                .iter()
+                .find(|control| control.target == target)
+                .unwrap()
+                .bounds;
+            rvec2(bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.)
+        };
+        let click = |ui: &mut WhiteboardUi, layout: &Layout, target| {
+            let at = at(layout, target);
+            assert!(!ui.pointer(layout, at, true, false).canvas_down);
+            ui.pointer(layout, at, false, false).action
+        };
+        ui.sync_history(&state.drawing);
+        let l = layout(&ui, &state);
+        assert_eq!(click(&mut ui, &l, Target::HistoryFork(Some(0))), None);
+        let l = layout(&ui, &state);
+        assert_eq!(click(&mut ui, &l, Target::HistoryBrowse(Some(1))), None);
+        ui.sync_history(&state.drawing);
+        let l = layout(&ui, &state);
+        let command = PressCommand::RestoreHistory(2);
+        let at = at(&l, Command(command).into());
+        assert_eq!(ui.hovered_history(&l, at), Some(2));
+        let mut preview = state.drawing.preview_history(2).unwrap();
+        assert_eq!(preview.background_color.0, Color::GREEN);
+        assert!(state.drawing.update_history_preview(&mut preview, 2, 1));
+        assert_eq!(preview.background_color.0, Color::RED);
+        assert_eq!(state.drawing.background_color.0, Color::BLUE);
+        assert_eq!(state.drawing.revision(), revision);
+        assert!(!state.drawing.unsaved());
+        assert_eq!(
+            click(&mut ui, &l, Command(command).into()),
+            Some(Command(command))
+        );
+        command.apply(&mut state, &mut active_brush);
+        assert_eq!(state.drawing.background_color.0, Color::GREEN);
+        assert!(state.drawing.unsaved());
+        state.drawing.undo();
+        state.drawing.undo();
+        state.drawing.redo();
+        assert_eq!(state.drawing.background_color.0, Color::RED);
+        assert_eq!(state.drawing.history.len(), 3);
     }
 
     #[test]

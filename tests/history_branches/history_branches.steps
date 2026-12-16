@@ -1,0 +1,15 @@
+# Make two futures from the first stroke.
+drag 420 300 480 300
+drag 420 360 480 360
+drag 420 420 480 420
+key Z
+key Z
+drag 420 480 480 480
+
+# Open the first stroke's branch marker and browse the older future.
+key Ctrl+Shift+H
+click 1230 170
+click 1230 170
+move 1080 134
+wait 3
+click 1080 134

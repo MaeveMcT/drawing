@@ -135,6 +135,11 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
     ("Ask Pi (alternate)", Chord(KEY_K, CTRL), Press(AskPi)),
     ("Mark & next area", Chord(KEY_N, 0), Press(NextArea)),
     ("Show locations", Chord(KEY_F3, 0), Press(ToggleLocations)),
+    (
+        "Show history",
+        Chord(KEY_H, CTRL | SHIFT),
+        Press(ToggleHistory),
+    ),
     ("Hide/show UI", Chord(KEY_F2, 0), Press(ToggleClean)),
     ("Toggle tools", Chord(KEY_F4, 0), Press(ToggleDock)),
     (

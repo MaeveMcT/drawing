@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{self, BufReader, Write},
+    fs::{File, OpenOptions},
+    io::{self, BufRead, BufReader, BufWriter, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -12,12 +12,14 @@ use slotmap::{SecondaryMap, SlotMap};
 
 use crate::{
     document::{Action, TextColor, TextSize, Thing, ThingKey},
-    drawing::{BackgroundColor, Drawing},
+    drawing::{BackgroundColor, Drawing, DrawingDelta},
     state::{ForegroundColor, OpenedDrawing, State},
 };
 
 // Version 2 added cards, 3 added edit batches, and 4 adds undoable board metadata.
-const VERSION: u32 = 5; // Undoable background and saved location edits.
+// Version 5 added undoable background and locations, and 6 stores branches and optional journal records.
+const VERSION: u32 = 6;
+const CHECKPOINT_AFTER: usize = 1024;
 
 #[derive(Deserialize, Serialize)]
 struct DrawingFile<D> {
@@ -27,7 +29,7 @@ struct DrawingFile<D> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct SavedView {
+pub(crate) struct SavedView {
     #[serde(default = "crate::document::legacy_pixel_font")]
     font: crate::document::Typeface,
     target: Vector2,
@@ -126,6 +128,7 @@ impl LegacyFile {
             }
             // These actions were introduced after the legacy format.
             Action::EditText { .. }
+            | Action::TranslateThings(..)
             | Action::BoardMetadata { .. }
             | Action::BoardBackground { .. }
             | Action::AddLocation { .. }
@@ -190,23 +193,102 @@ pub fn save(state: &State, path: &Path) -> io::Result<()> {
 }
 
 fn write_drawing(path: &Path, file: &DrawingFile<impl Serialize>) -> io::Result<()> {
-    atomic_write(path, |out| Ok(serde_json::to_writer(out, file)?))
+    atomic_write(path, |out| {
+        serde_json::to_writer(&mut *out, file)?;
+        out.write_all(b"\n")
+    })
 }
 
-pub(crate) struct SaveSnapshot(DrawingFile<Drawing>);
+/// The trusted prefix of a journal. A final line without a newline was never committed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Log {
+    end: u64,
+    records: usize,
+}
 
-impl SaveSnapshot {
-    pub(crate) fn capture(state: &State) -> Self {
-        let file = capture(state);
-        Self(DrawingFile {
-            version: file.version,
-            drawing: file.drawing.clone(),
-            view: file.view,
+impl Log {
+    pub fn fresh(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            end: path.metadata()?.len(),
+            records: 0,
         })
     }
 
-    pub(crate) fn write(self, path: &Path) -> io::Result<()> {
-        write_drawing(path, &self.0)
+    pub fn should_compact(self) -> bool {
+        self.records >= CHECKPOINT_AFTER
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct SaveDelta {
+    drawing: DrawingDelta,
+    view: SavedView,
+}
+
+pub(crate) enum SaveJob {
+    Checkpoint {
+        drawing: Box<Drawing>,
+        view: SavedView,
+    },
+    Append(Log, Box<SaveDelta>),
+}
+
+impl SaveJob {
+    pub(crate) fn capture(state: &mut State, append: Option<(Log, usize, bool)>) -> Self {
+        let view = capture(state).view;
+        match append {
+            Some((log, start, locations_changed)) => Self::Append(
+                log,
+                Box::new(SaveDelta {
+                    drawing: state.drawing.capture_delta(start, locations_changed),
+                    view,
+                }),
+            ),
+            None => {
+                state.drawing.clear_journal_changes();
+                Self::Checkpoint {
+                    drawing: Box::new(state.drawing.checkpoint_copy()),
+                    view,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn write(self, path: &Path) -> io::Result<Log> {
+        match self {
+            Self::Checkpoint { drawing, view } => {
+                write_drawing(
+                    path,
+                    &DrawingFile {
+                        version: VERSION,
+                        drawing,
+                        view,
+                    },
+                )?;
+                Log::fresh(path)
+            }
+            Self::Append(log, delta) => {
+                let mut file = OpenOptions::new().write(true).open(path)?;
+                let len = file.metadata()?.len();
+                if len < log.end {
+                    return Err(invalid_data("autosave journal was shortened"));
+                }
+                if len > log.end {
+                    file.set_len(log.end)?;
+                }
+                file.seek(SeekFrom::Start(log.end))?;
+                let mut out = BufWriter::new(&mut file);
+                serde_json::to_writer(&mut out, &delta)?;
+                out.write_all(b"\n")?;
+                out.flush()?;
+                drop(out);
+                file.sync_all()?;
+                Ok(Log {
+                    end: file.stream_position()?,
+                    records: log.records + 1,
+                })
+            }
+        }
     }
 }
 
@@ -227,8 +309,9 @@ pub(crate) fn save_reload<S: Serialize>(state: &State, session: S, path: &Path) 
 pub(crate) fn load_reload<S: serde::de::DeserializeOwned>(
     path: &Path,
 ) -> io::Result<(OpenedDrawing, S)> {
-    let file: ReloadFile<Drawing, S> = serde_json::from_reader(BufReader::new(File::open(path)?))?;
-    if file.board.version != VERSION {
+    let mut file: ReloadFile<Drawing, S> =
+        serde_json::from_reader(BufReader::new(File::open(path)?))?;
+    if file.board.version != VERSION || !file.board.drawing.prepare_history() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "incompatible dev reload drawing format",
@@ -252,11 +335,80 @@ pub(crate) fn atomic_write(
     drop(writer);
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|err| err.error)?;
+    #[cfg(unix)]
+    File::open(directory)?.sync_all()?;
     Ok(())
 }
 
 pub fn load(path: &Path) -> io::Result<OpenedDrawing> {
-    decode(serde_json::from_reader(BufReader::new(File::open(path)?))?)
+    Ok(load_with_log(path)?.0)
+}
+
+fn invalid_data(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+pub(crate) fn load_with_log(path: &Path) -> io::Result<(OpenedDrawing, Option<Log>)> {
+    let mut input = BufReader::new(File::open(path)?);
+    // Our compact versioned files start with this field; deserialize their large
+    // snapshots straight into Rust types. Still accept older and re-formatted JSON.
+    if !input.fill_buf()?.starts_with(b"{\"version\":") {
+        return Ok((decode(serde_json::from_reader(input)?)?, None));
+    }
+    let mut file = DrawingFile::<Drawing>::deserialize(
+        &mut serde_json::Deserializer::from_reader(&mut input),
+    )?;
+    validate_file(&mut file)?;
+    if file.version < VERSION {
+        serde_json::Deserializer::from_reader(&mut input).end()?;
+        return Ok((file.view.open(file.drawing), None));
+    }
+    let mut line = Vec::new();
+    input.read_until(b'\n', &mut line)?;
+    if !line.iter().all(u8::is_ascii_whitespace) {
+        return Err(invalid_data("unexpected data after drawing checkpoint"));
+    }
+    let mut log = line
+        .ends_with(b"\n")
+        .then(|| input.stream_position())
+        .transpose()?
+        .map(|end| Log { end, records: 0 });
+    if let Some(log) = &mut log {
+        loop {
+            line.clear();
+            input.read_until(b'\n', &mut line)?;
+            if !line.ends_with(b"\n") {
+                break;
+            }
+            let delta: SaveDelta = serde_json::from_slice(&line)?;
+            if !file.drawing.apply_delta(delta.drawing) {
+                return Err(invalid_data("invalid drawing journal record"));
+            }
+            file.view = delta.view;
+            log.end += line.len() as u64;
+            log.records += 1;
+        }
+    }
+    if log.is_some_and(|log| log.records != 0) {
+        if !file.drawing.history.valid() {
+            return Err(invalid_data("invalid drawing history"));
+        }
+        file.drawing.history.rebuild_forks();
+    }
+    Ok((file.view.open(file.drawing), log))
+}
+
+fn validate_file(file: &mut DrawingFile<Drawing>) -> io::Result<()> {
+    if !(1..=VERSION).contains(&file.version) {
+        return Err(invalid_data(format!(
+            "unsupported drawing format version {}",
+            file.version
+        )));
+    }
+    if !file.drawing.prepare_history() {
+        return Err(invalid_data("invalid drawing history"));
+    }
+    Ok(())
 }
 
 fn decode(value: serde_json::Value) -> io::Result<OpenedDrawing> {
@@ -268,7 +420,8 @@ fn decode(value: serde_json::Value) -> io::Result<OpenedDrawing> {
                 format!("unsupported drawing format version {version}"),
             ));
         }
-        let file: DrawingFile<Drawing> = serde_json::from_value(value)?;
+        let mut file: DrawingFile<Drawing> = serde_json::from_value(value)?;
+        validate_file(&mut file)?;
         Ok(file.view.open(file.drawing))
     } else {
         let file: LegacyFile = serde_json::from_value(value)?;
@@ -341,6 +494,50 @@ mod tests {
         let opened = load(&path).unwrap();
         assert_eq!(opened.font, Typeface::PlexMono);
         assert_eq!(opened.drawing.thing(key), state.drawing.thing(key));
+    }
+
+    #[test]
+    fn version_five_imports_both_stacks_and_a_new_checkpoint_keeps_the_fork() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board.draw");
+        let mut state = State::default();
+        let a = state.drawing.add_thing_with_undo(stroke(rvec2(1., 0.)));
+        let b = state.drawing.add_thing_with_undo(stroke(rvec2(2., 0.)));
+        let c = state.drawing.add_thing_with_undo(stroke(rvec2(3., 0.)));
+        state.drawing.undo();
+        state.drawing.undo();
+        let mut file = serde_json::to_value(capture(&state)).unwrap();
+        file["version"] = json!(5);
+        let drawing = file["drawing"].as_object_mut().unwrap();
+        drawing.remove("history");
+        drawing.insert("undo_actions".into(), json!([Action::AddThing(a)]));
+        drawing.insert(
+            "redo_actions".into(),
+            json!([Action::AddThing(c), Action::AddThing(b)]),
+        );
+        std::fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+        state.open(load(&path).unwrap(), path.clone());
+        assert_eq!(state.drawing.history_depths(), (1, 2));
+        let d = state.drawing.add_thing_with_undo(stroke(rvec2(4., 0.)));
+        let alt = state.drawing.history.current();
+        let log = SaveJob::capture(&mut state, None).write(&path).unwrap();
+        assert_eq!(log.records, 0);
+        let mut drawing = load(&path).unwrap().drawing;
+        assert_eq!(drawing.history.current(), alt);
+        assert_eq!(
+            drawing.things().map(|(key, _)| key).collect::<Vec<_>>(),
+            [a, d]
+        );
+        assert!(drawing.restore_history(2));
+        assert_eq!(
+            drawing.things().map(|(key, _)| key).collect::<Vec<_>>(),
+            [a, b]
+        );
+        drawing.redo();
+        assert_eq!(
+            drawing.things().map(|(key, _)| key).collect::<Vec<_>>(),
+            [a, b, c]
+        );
     }
 
     #[test]

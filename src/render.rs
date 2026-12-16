@@ -463,6 +463,76 @@ pub(crate) struct CanvasRenderer {
     textures: HashMap<ThingKey, (usize, Texture2D)>,
 }
 
+/// Keep the hover projection and its render caches separate from the live scene.
+#[derive(Default)]
+pub(crate) struct HistoryPreview {
+    scene: Option<(u64, crate::history::HistoryId, State)>,
+    renderer: CanvasRenderer,
+    canvas: Canvas,
+}
+
+impl HistoryPreview {
+    pub fn prepare(
+        &mut self,
+        source: &State,
+        target: crate::history::HistoryId,
+        font: &CanvasFonts,
+        rl: &mut RaylibHandle,
+        thread: &RaylibThread,
+    ) -> bool {
+        let revision = source.drawing.revision();
+        if self
+            .scene
+            .as_ref()
+            .is_none_or(|(prior, _, _)| *prior != revision)
+        {
+            let Some(drawing) = source.drawing.preview_history(target) else {
+                return false;
+            };
+            self.scene = Some((
+                revision,
+                target,
+                State {
+                    drawing,
+                    ..State::default()
+                },
+            ));
+            self.renderer = CanvasRenderer::default();
+        }
+        let (_, from, state) = self.scene.as_mut().unwrap();
+        if *from != target {
+            if !source
+                .drawing
+                .update_history_preview(&mut state.drawing, *from, target)
+            {
+                return false;
+            }
+            *from = target;
+        }
+        state.camera = source.camera;
+        self.renderer.prepare(state, &self.canvas, font, rl, thread);
+        true
+    }
+
+    pub fn draw(&self, drawing: &mut RaylibDrawHandle, font: &CanvasFonts, brush: &Brush) {
+        let (_, _, state) = self.scene.as_ref().expect("prepared history preview");
+        self.renderer.draw(
+            drawing,
+            font,
+            state,
+            &self.canvas,
+            brush,
+            CanvasView {
+                position: Vector2::zero(),
+                media: None,
+                show_brush: false,
+                show_text: false,
+                show_bounds: false,
+            },
+        );
+    }
+}
+
 impl CanvasRenderer {
     pub fn stats(&self) -> RenderStats {
         RenderStats {
