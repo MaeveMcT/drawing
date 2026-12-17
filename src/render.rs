@@ -89,6 +89,17 @@ impl<'a> Label<'a> {
         }
     }
 
+    // Test legibility in logical pixels, but draw alongside ink in framebuffer pixels.
+    fn projected(mut self, logical_zoom: f32, framebuffer_zoom: f32) -> Option<Self> {
+        if self.size * logical_zoom < 4. {
+            return None;
+        }
+        self.size *= framebuffer_zoom;
+        self.spacing *= framebuffer_zoom;
+        self.line_height *= framebuffer_zoom;
+        Some(self)
+    }
+
     // Use the same lines for measurement and rendering. Raylib's multiline
     // measurement counts spacing separately from advances, and its newline
     // gap is fixed in world units rather than scaling with the label.
@@ -164,6 +175,17 @@ mod text_tests {
     }
 
     #[test]
+    fn overview_label_cutoff_uses_scaled_font_size_not_dpi_or_line_count() {
+        let label = || Label::with_fonts(
+            TextFonts { primary: &TestFace, emoji: None }, Typeface::Pixel, 20, 0.5,
+        );
+        assert!(label().projected(0.39, 0.78).is_none());
+        let visible = label().projected(0.4, 0.8).unwrap();
+        let delta = visible.measure("WW\nW") - label().measure("WW\nW") * 0.8;
+        assert!(delta.x.abs() < 0.001 && delta.y.abs() < 0.001);
+    }
+
+    #[test]
     fn canvas_label_measures_each_display_line_at_the_drawn_size_and_spacing() {
         let fonts = TextFonts { primary: &TestFace, emoji: None };
         let label = Label::with_fonts(fonts, Typeface::Pixel, 6, 0.5);
@@ -180,20 +202,36 @@ fn draw_thing_at_offset(
     drawing: &mut impl RaylibDraw,
     thing: &Thing,
     offset: Vector2,
+    bounds: Option<Rectangle>,
     image_texture: Option<&Texture2D>,
 ) {
     match &thing.kind {
         Renderable::Stroke(stroke) => {
+            if let Some(bounds) = bounds {
+                match stroke_detail(bounds, stroke.brush_size, ink.logical_zoom) {
+                    StrokeDetail::Skip => return,
+                    StrokeDetail::Mark => {
+                        // Approximate coverage of a thin path, not a solid box.
+                        let span = bounds.width.min(bounds.height);
+                        let coverage = (2. * stroke.brush_size / span).min(1.);
+                        let mut color = stroke.color;
+                        color.a = (color.a as f32 * coverage) as u8;
+                        let pos = ink.project(rvec2(bounds.x, bounds.y), offset);
+                        let size = rvec2(bounds.width, bounds.height) * ink.camera.zoom;
+                        drawing.draw_rectangle_rec(rrect(pos.x, pos.y, size.x, size.y), color);
+                        return;
+                    }
+                    StrokeDetail::Full => {}
+                }
+            }
             ink.draw(drawing, stroke, offset);
         }
         Renderable::Text(text) => {
             if let Some(pos) = text.position {
-                Label::new(fonts, text.font, text.size.0, text.scale).draw(
-                    drawing,
-                    &text.content,
-                    pos + offset,
-                    text.color.0,
-                );
+                let label = Label::new(fonts, text.font, text.size.0, text.scale);
+                if let Some(label) = label.projected(ink.logical_zoom, ink.camera.zoom) {
+                    label.draw(drawing, &text.content, ink.project(pos, offset), text.color.0);
+                }
             }
         }
         Renderable::Card(card) => draw_card(drawing, fonts, card, offset),
@@ -495,6 +533,37 @@ impl HistoryPreview {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum StrokeDetail {
+    Skip,
+    Mark,
+    Full,
+}
+
+#[test]
+fn overview_keeps_long_lines_and_restores_detail_on_zoom() {
+    use StrokeDetail::*;
+    let trace = rrect(0, 0, 64, 40);
+    assert_eq!(stroke_detail(trace, 3., 0.045), Mark);
+    assert_eq!(stroke_detail(trace, 3., 0.01), Skip);
+    assert_eq!(stroke_detail(trace, 3., 1.), Full);
+    assert_eq!(stroke_detail(rrect(0, 0, 1200, 3), 3., 0.045), Mark);
+    assert_eq!(stroke_detail(rrect(0, 0, 1200, 900), 3., 0.045), Full);
+}
+
+// Logical pixels keep the same overview on standard and HiDPI displays.
+fn stroke_detail(bounds: Rectangle, brush: f32, zoom: f32) -> StrokeDetail {
+    let major = bounds.width.max(bounds.height) * zoom;
+    let minor = bounds.width.min(bounds.height) * zoom;
+    if major < 1. {
+        StrokeDetail::Skip
+    } else if brush * zoom < 0.75 && (major <= 9. || minor <= 2.) {
+        StrokeDetail::Mark
+    } else {
+        StrokeDetail::Full
+    }
+}
+
 impl CanvasRenderer {
     pub fn stats(&self) -> RenderStats {
         RenderStats {
@@ -523,19 +592,21 @@ impl CanvasRenderer {
     ) {
         let mut objects = self.paint_order.iter().filter_map(|&key| {
             let thing = state.drawing.thing(key)?;
-            Some((key, thing, matches!(thing.kind, Renderable::Stroke(_))))
+            let rebased = matches!(thing.kind, Renderable::Stroke(_) | Renderable::Text(_))
+                && draft.and_then(|d| d.target) != Some(key);
+            Some((key, thing, rebased))
         }).peekable();
-        // Ink needs a rebased camera. Split only at camera changes, never by
-        // object type across the scene, so every preview obeys the same stack.
-        while let Some(&(_, _, stroke)) = objects.peek() {
-            let mut pass = drawing.begin_mode2D(if stroke { ink.camera() } else { camera });
-            while let Some((key, thing, _)) = objects.next_if(|&(_, _, next)| next == stroke) {
+        // Labels share ink's framebuffer coordinates so interleaving them doesn't
+        // flush Raylib's batch. Drafts, images and cards still use world space.
+        while let Some(&(_, _, rebased)) = objects.peek() {
+            let mut pass = drawing.begin_mode2D(if rebased { ink.rebased_camera() } else { camera });
+            while let Some((key, thing, _)) = objects.next_if(|&(_, _, next)| next == rebased) {
                 if let Some(draft) = draft.filter(|draft| draft.target == Some(key)) {
                     draw_text_draft(&mut pass, fonts, draft, state);
                     continue;
                 }
                 let offset = move_offset.filter(|_| self.moving.contains(&key)).unwrap_or_default();
-                draw_thing_at_offset(ink, fonts, &mut pass, thing, offset,
+                draw_thing_at_offset(ink, fonts, &mut pass, thing, offset, self.index.get(key),
                     self.textures.get(&key).map(|(_, texture)| texture));
             }
         }
@@ -572,7 +643,7 @@ impl CanvasRenderer {
         let mut camera = state.camera;
         camera.offset *= scale;
         camera.zoom *= scale;
-        let mut ink = Ink::new(camera, self.view.expect("prepared viewport"));
+        let mut ink = Ink::new(camera, self.view.expect("prepared viewport"), state.camera.zoom);
         if self.surface.is_none() {
             self.draw_objects(
                 drawing,
@@ -634,7 +705,7 @@ impl CanvasRenderer {
 
         if let Some(stroke) = canvas.stroke() {
             drop(drawing_camera);
-            ink.draw(&mut drawing.begin_mode2D(ink.camera()), stroke, Vector2::zero());
+            ink.draw(&mut drawing.begin_mode2D(ink.rebased_camera()), stroke, Vector2::zero());
             drawing_camera = drawing.begin_mode2D(camera);
         }
 
@@ -817,7 +888,7 @@ impl CanvasRenderer {
                 camera.zoom *= scale;
                 let mut pass = rl.begin_texture_mode(thread, target);
                 pass.clear_background(key.background);
-                let mut ink = Ink::new(camera, view);
+                let mut ink = Ink::new(camera, view, state.camera.zoom);
                 self.draw_objects(&mut pass, fonts, state, None, None, camera, &mut ink);
             }
             self.surface = surface;

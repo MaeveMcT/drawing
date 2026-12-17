@@ -12,23 +12,29 @@ mod tests;
 const ERROR: f32 = 0.25; // pixels
 
 pub(super) struct Ink {
-    camera: Camera2D,
+    pub(super) camera: Camera2D,
+    pub(super) logical_zoom: f32,
     view: Rectangle,
     path: Vec<V>,
     strip: Vec<V>,
 }
 
 impl Ink {
-    pub fn new(camera: Camera2D, view: Rectangle) -> Self {
+    pub fn new(camera: Camera2D, view: Rectangle, logical_zoom: f32) -> Self {
         Self {
             camera,
+            logical_zoom,
             view,
             path: Vec::new(),
             strip: Vec::new(),
         }
     }
 
-    pub fn camera(&self) -> Camera2D {
+    pub fn project(&self, pos: V, offset: V) -> V {
+        (pos - self.camera.target + offset) * self.camera.zoom
+    }
+
+    pub fn rebased_camera(&self) -> Camera2D {
         Camera2D {
             target: V::zero(),
             zoom: 1.,

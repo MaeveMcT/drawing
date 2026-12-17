@@ -104,6 +104,8 @@ The targets move as one block with internal order preserved. Any group containin
 
 ### Camera navigation
 
+At overview zoom, the canvas hides labels with a scaled font size below 4 logical pixels and strokes whose longest bounding-box side is below 1 logical pixel. Small or narrow strokes with subpixel brush widths can appear as translucent marks. This affects rendering only. Use `board inspect` to verify geometry even when details are hidden, or apply `{"op":"focus_objects","ids":["ID"]}` with the actual object ID and inspect `context.viewport` again to check the new view.
+
 When asked to edit and navigate, do both in one reply. Put one camera action last in the batch. It can also be the only action. An invalid target rejects the entire batch.
 
 - `set_view`: `at: [x,y]` centers the camera in world coordinates; optional `zoom` sets the zoom, otherwise the current zoom is preserved.

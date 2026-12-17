@@ -14,6 +14,7 @@ fn ink(origin: f32, zoom: f32) -> Ink {
             256. / zoom,
             256. / zoom,
         ),
+        zoom,
     )
 }
 
