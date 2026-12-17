@@ -418,12 +418,16 @@ pub(crate) fn run_in_context(
             Default::default()
         };
         let over_ui = over_chrome || workspace_pointer.over_panel;
+        let can_start_canvas_navigation = !over_ui
+            && !media.fullscreen()
+            && !dismissing_panel
+            && workspace.allows_canvas_pan()
+            && color_picker_info.is_none()
+            && state.mode != Mode::PickingBackgroundColor;
         let pan_delta = if did_simulate {
             middle_gesture.start(
                 rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_MIDDLE),
-                !over_ui && !media.fullscreen() && !dismissing_panel
-                    && workspace.allows_canvas_pan()
-                    && color_picker_info.is_none() && state.mode != Mode::PickingBackgroundColor,
+                can_start_canvas_navigation,
             );
             let delta = last_pan_mouse - simulated_mouse_pos;
             last_pan_mouse = simulated_mouse_pos;
@@ -452,11 +456,18 @@ pub(crate) fn run_in_context(
                 dismissing_panel = true;
             }
         } else if workspace.captures_keyboard() || workspace_pointer.owns_left || dismissing_panel {
-            // Middle drag stays a canvas gesture even while Pi has keyboard focus.
-            if pan_delta != Vector2::zero() {
-                navigation.pan(pan_delta);
-                navigation.project(&mut state.camera);
-            }
+            // Keyboard focus doesn't capture navigation over the canvas.
+            let canvas_cursor = (did_simulate
+                && can_start_canvas_navigation
+                && !workspace_pointer.owns_left)
+                .then_some(simulated_mouse_pos);
+            navigate_with_workspace_focus(
+                &mut navigation,
+                &mut state.camera,
+                pan_delta,
+                rl.get_mouse_wheel_move(),
+                canvas_cursor,
+            );
             // A panel press owns its eventual release, even outside the panel.
             let keys = ui.keys.resolve(|key| rl.is_key_down(key));
             let toggle = keys.pressed.contains(&PressCommand::AskPi);
@@ -1756,6 +1767,44 @@ fn next_area(state: &mut State, width: f32, measure: &impl Fn(&Text) -> Vector2)
     if state.mode == Mode::UsingTool(Tool::Move) {
         state.mode = Mode::UsingTool(Tool::Selection);
     }
+}
+
+fn navigate_with_workspace_focus(
+    navigation: &mut Navigation,
+    camera: &mut Camera2D,
+    pan_delta: Vector2,
+    wheel: f32,
+    canvas_cursor: Option<Vector2>,
+) {
+    let zoom_at = canvas_cursor.filter(|_| wheel != 0.);
+    if pan_delta != Vector2::zero() {
+        navigation.pan(pan_delta);
+    }
+    if let Some(cursor) = zoom_at {
+        navigation.zoom(f64::from(wheel), cursor - camera.offset);
+    }
+    if pan_delta != Vector2::zero() || zoom_at.is_some() {
+        navigation.project(camera);
+    }
+}
+
+#[test]
+fn workspace_focus_allows_cursor_anchored_zoom_only_over_canvas() {
+    let mut camera = Camera2D {
+        zoom: 1.,
+        offset: rvec2(400, 300),
+        ..Default::default()
+    };
+    let mut nav = Navigation::from_camera(&camera);
+    // Scroll over the panel: no canvas pointer is available, so leave zoom alone.
+    navigate_with_workspace_focus(&mut nav, &mut camera, Vector2::zero(), 5., None);
+    assert_eq!(camera.zoom, 1.);
+    let cursor = rvec2(200, 250);
+    let anchor = cursor - camera.offset;
+    let world_at_cursor = camera.target + anchor;
+    navigate_with_workspace_focus(&mut nav, &mut camera, Vector2::zero(), 5., Some(cursor));
+    assert_eq!(camera.zoom, 2.);
+    assert_eq!(camera.target + anchor * camera.zoom.recip(), world_at_cursor);
 }
 
 fn apply_mouse_wheel_brush_size(mouse_wheel_diff: f32, brush: &mut Brush) {
