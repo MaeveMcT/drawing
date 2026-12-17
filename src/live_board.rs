@@ -138,10 +138,9 @@ pub(crate) enum Edit {
     Resize { ids: Vec<String>, anchor: [f32; 2], scale: f32 },
 }
 
-impl Edit {
-    fn is_navigation(&self) -> bool {
-        matches!(self, Self::SetView { .. } | Self::GoToLocation { .. } | Self::FocusObjects { .. })
-    }
+enum ViewChange {
+    Center(Vector2, f32),
+    Focus { keys: Vec<ThingKey>, include_created: bool },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -624,22 +623,32 @@ impl Board {
         measure: &impl Fn(&Text) -> Vector2,
         focus_area: Option<Rectangle>,
     ) -> (Reply, &[ThingKey]) {
-        if edits.iter().any(Edit::is_navigation) {
-            let result = match edits.as_slice() {
-                [edit] => self.navigate(state, edit, measure, focus_area),
-                _ => Err("send one camera action without other edits".into()),
-            };
-            let reply = match result {
-                Ok(()) => Reply::ViewChanged { revision: self.revision },
-                Err(message) => Reply::error(Some(self.revision), ErrorCode::Invalid, message),
-            };
-            return (reply, &[]);
-        }
-        let edits = match self.prepare(state, edits) {
+        let (edits, view) = match self.prepare(state, edits) {
             Ok(edits) => edits,
             Err(message) => return (Reply::error(Some(self.revision), ErrorCode::Invalid, message), &[]),
         };
+        let view_only = edits.is_empty();
         let result = state.drawing.commit_batch(edits);
+        // Validate before commit, but measure the final geometry, including newly assigned IDs.
+        match view {
+            Some(ViewChange::Center(target, zoom)) => {
+                state.camera.target = target;
+                state.camera.zoom = zoom;
+            }
+            Some(ViewChange::Focus { mut keys, include_created }) => {
+                if include_created {
+                    keys.extend_from_slice(&result.created);
+                }
+                let bounds = keys.into_iter().filter_map(|key| {
+                    state.drawing.thing(key)?.bounding_box(measure).map(|bounds| bounds.rect())
+                });
+                focus_bounds(&mut state.camera, bounds, focus_area);
+            }
+            None => {}
+        }
+        if view_only {
+            return (Reply::ViewChanged { revision: self.revision }, &[]);
+        }
         let touched = !result.touched.is_empty();
         if touched {
             self.last_edited = result.touched;
@@ -655,48 +664,6 @@ impl Board {
         (reply, if touched { &self.last_edited } else { &[] })
     }
 
-    fn navigate(
-        &self,
-        state: &mut State,
-        edit: &Edit,
-        measure: &impl Fn(&Text) -> Vector2,
-        focus_area: Option<Rectangle>,
-    ) -> Result<(), String> {
-        match edit {
-            Edit::SetView { at, zoom } => {
-                let target = check_vector(*at)?;
-                let zoom = zoom.map(clamp_zoom).transpose()?.unwrap_or(state.camera.zoom);
-                state.camera.target = target;
-                state.camera.zoom = zoom;
-            }
-            Edit::GoToLocation { index } => {
-                let location = state.drawing.locations.get(*index).ok_or("location index not found")?;
-                let target = check_vector([location.x, location.y])?;
-                let zoom = clamp_zoom(location.zoom)?;
-                state.camera.target = target;
-                state.camera.zoom = zoom;
-            }
-            Edit::FocusObjects { ids } => {
-                let keys = match ids {
-                    Some(ids) if (1..=MAX_EDITS).contains(&ids.len()) => {
-                        ids.iter().map(|id| self.key(state, id)).collect::<Result<Vec<_>, _>>()?
-                    }
-                    Some(_) => return Err(format!("send between 1 and {MAX_EDITS} object IDs")),
-                    None => self.last_edited.clone(),
-                };
-                let mut bounds = keys.iter().filter_map(|&key| {
-                    state.drawing.thing(key)?.bounding_box(measure).map(|bounds| bounds.rect())
-                }).peekable();
-                if bounds.peek().is_none() {
-                    return Err("no objects to focus; supply object IDs or make a drawing edit first".into());
-                }
-                focus_bounds(&mut state.camera, bounds, focus_area);
-            }
-            _ => unreachable!("only camera edits reach navigation"),
-        }
-        Ok(())
-    }
-
     fn after_edit(&mut self, state: &mut State) {
         // Preserve the user's focus and tool without leaving stale keys or
         // partially selected groups after topology changes.
@@ -706,7 +673,7 @@ impl Board {
         self.observe(state);
     }
 
-    fn prepare(&self, state: &State, edits: Vec<Edit>) -> Result<Vec<BoardEdit>, String> {
+    fn prepare(&self, state: &State, edits: Vec<Edit>) -> Result<(Vec<BoardEdit>, Option<ViewChange>), String> {
         if edits.is_empty() || edits.len() > MAX_EDITS {
             return Err(format!("send between 1 and {MAX_EDITS} edits"));
         }
@@ -719,8 +686,12 @@ impl Board {
         if edits.iter().filter(|e| matches!(e, Edit::AddImage { .. })).count() > 1 {
             return Err("send at most one image per batch".into());
         }
+        let mut view = None;
         let mut prepared = Vec::with_capacity(edits.len());
         for (index, edit) in edits.into_iter().enumerate() {
+            if view.is_some() {
+                return Err("send at most one camera action, last in the batch".into());
+            }
             let key = |id: &str| {
                 let key = self.key(state, id)?;
                 if groups.was_deleted(key) {
@@ -814,8 +785,25 @@ impl Board {
                         Ok(BoardEdit::RenameLocation(index, Drawing::location_name(&name)))
                     }
                 },
-                Edit::SetView { .. } | Edit::GoToLocation { .. } | Edit::FocusObjects { .. } =>
-                    unreachable!("camera edits are handled before preparing content edits"),
+                Edit::SetView { at, zoom } => {
+                    let zoom = zoom.map(clamp_zoom).transpose()?.unwrap_or(state.camera.zoom);
+                    view = Some(ViewChange::Center(check_vector(at)?, zoom));
+                    continue;
+                }
+                Edit::GoToLocation { index } => {
+                    let location = state.drawing.locations.iter().chain(prepared.iter().filter_map(|item| {
+                        if let BoardEdit::AddLocation(location) = item { Some(location) } else { None }
+                    })).nth(index).ok_or("location index not found")?;
+                    view = Some(ViewChange::Center(check_vector([location.x, location.y])?, clamp_zoom(location.zoom)?));
+                    continue;
+                }
+                Edit::FocusObjects { ids } => {
+                    view = Some(match ids {
+                        Some(ids) => ViewChange::Focus { keys: keys(ids, 1)?, include_created: false },
+                        None => self.focus_edits(state, &prepared, |key| groups.was_deleted(key))?,
+                    });
+                    continue;
+                }
                 Edit::Move { id, by } => key(&id).and_then(|key| {
                     Ok(BoardEdit::Move(
                         groups.expand(vec![key]),
@@ -849,7 +837,32 @@ impl Board {
             }
             prepared.push(item);
         }
-        Ok(prepared)
+        Ok((prepared, view))
+    }
+
+    fn focus_edits(&self, state: &State, edits: &[BoardEdit], deleted: impl Fn(ThingKey) -> bool) -> Result<ViewChange, String> {
+        let mut keys = Vec::new();
+        let mut include_created = false;
+        for edit in edits {
+            match edit {
+                BoardEdit::Add(_) | BoardEdit::AddWebPreview(_) | BoardEdit::Duplicate(..) => include_created = true,
+                BoardEdit::SetText(key, _) | BoardEdit::SetTextStyle { key, .. } => keys.push(*key),
+                BoardEdit::Move(ids, _) | BoardEdit::Resize(ids, ..) | BoardEdit::Delete(ids) => keys.extend_from_slice(ids),
+                BoardEdit::ChangeGroups(change) => keys.extend(change.members()),
+                BoardEdit::SetMetadata(_) | BoardEdit::SetBackground(_) | BoardEdit::AddLocation(_)
+                | BoardEdit::RenameLocation(..) => {}
+            }
+        }
+        if keys.is_empty() && !include_created {
+            keys.clone_from(&self.last_edited);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        keys.retain(|&key| !deleted(key) && state.drawing.thing(key).is_some());
+        if keys.is_empty() && !include_created {
+            return Err("no objects to focus; supply object IDs or make a drawing edit first".into());
+        }
+        Ok(ViewChange::Focus { keys, include_created })
     }
 }
 
@@ -1552,10 +1565,11 @@ mod tests {
             serde_json::json!({"op":"shell","command":"echo test"}),
         ] {
             board.prompt_context(&state, Vector2::zero(), &measure);
-            let response = serde_json::json!({"message":"Done", "edits":[label("No"), forbidden]});
+            let response = serde_json::json!({"message":"Done", "edits":[label("No"), forbidden, {"op":"set_view","at":[80,90]}]});
             let result = board.finish_response(&mut state, &response.to_string());
             assert!(result.contains("No edits applied"));
             assert_eq!(state.drawing.revision(), before);
+            assert_eq!(state.camera.target, Vector2::zero());
             assert!(board.board.pending_web_views.is_empty());
         }
     }
@@ -1713,6 +1727,67 @@ mod tests {
     }
 
     #[test]
+    fn prompt_edits_and_focuses_in_one_reply() {
+        let mut state = State::default();
+        state.camera.offset = rvec2(500, 350);
+        state.camera.zoom = 1.;
+        let mut board = PromptBoard::default();
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        let response = r#"{"message":"Added and centered","edits":[{"op":"add_text","at":[3000,2000],"text":"Act I"},{"op":"focus_objects"}]}"#;
+        assert!(board.receive(response).is_none());
+        let reply = board.finish(&mut state, false, &measure, None).unwrap();
+        assert!(reply.target.is_some(), "{}", reply.message);
+        let center = state.camera.target;
+        assert!(center.x >= 3000. && center.y >= 2000.);
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 0);
+        assert_eq!(state.camera.target, center);
+    }
+
+    #[test]
+    fn prompt_focus_validates_surviving_targets_and_uses_post_move_bounds() {
+        let mut state = State::default();
+        state.camera.offset = rvec2(500, 350);
+        state.camera.zoom = 1.;
+        Canvas::default().paste(&mut state, Vector2::zero(), Paste::Text("Before".into()));
+        let mut board = PromptBoard::default();
+        let snapshot = board.prompt_context(&state, Vector2::zero(), &measure);
+        let id = &snapshot["objects"][0]["id"];
+        let revision = state.drawing.revision();
+        for focus in [serde_json::json!({"op":"focus_objects"}), serde_json::json!({"op":"focus_objects","ids":[id]})] {
+            board.prompt_context(&state, Vector2::zero(), &measure);
+            let response = serde_json::json!({"message":"Removed","edits":[{"op":"delete","id":id},focus]});
+            assert!(board.finish_response(&mut state, &response.to_string()).contains("No edits applied"));
+            assert_eq!(state.drawing.revision(), revision);
+            assert_eq!(state.camera.target, Vector2::zero());
+        }
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        let response = serde_json::json!({"message":"Rewritten and centered","edits":[
+            {"op":"set_text","id":id,"text":"Act I"}, {"op":"move","id":id,"by":[4000,3000]},
+            {"op":"focus_objects","ids":[id]}
+        ]});
+        assert!(board.finish_response(&mut state, &response.to_string()).contains("Applied to board"));
+        assert_eq!(state.camera.target, rvec2(4030, 3012));
+        state.drawing.undo();
+        let snapshot = board.prompt_context(&state, Vector2::zero(), &measure);
+        assert_eq!(snapshot["objects"][0]["text"], "Before");
+        assert_eq!(state.camera.target, rvec2(4030, 3012));
+    }
+
+    #[test]
+    fn prompt_can_save_and_visit_in_one_reply() {
+        let mut state = State::default();
+        let mut board = PromptBoard::default();
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        let response = r#"{"message":"Saved and visited","edits":[{"op":"add_location","at":[100,200],"zoom":3},{"op":"go_to_location","index":0}]}"#;
+        assert!(board.finish_response(&mut state, response).contains("Applied to board"));
+        assert_eq!(state.camera.target, rvec2(100, 200));
+        assert_eq!(state.camera.zoom, 3.);
+        state.drawing.undo();
+        assert!(state.drawing.locations.is_empty());
+    }
+
+    #[test]
     fn prompt_can_save_and_visit_an_offscreen_location() {
         let mut state = State::default();
         state.camera.offset = rvec2(500., 350.);
@@ -1756,7 +1831,8 @@ mod tests {
         let before = camera(&state);
         for edits in [
             vec![set([0., 0.], Some(f32::INFINITY))],
-            vec![label("Must not be added"), set([0., 0.], Some(2.))],
+            vec![label("Must not be added"), set([0., 0.], Some(f32::INFINITY))],
+            vec![label("Must not be added"), set([0., 0.], None), set([1., 1.], None)],
             vec![Edit::GoToLocation { index: 0 }],
             vec![Edit::FocusObjects { ids: Some(vec!["missing".into()]) }],
         ] {

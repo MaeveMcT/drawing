@@ -146,6 +146,10 @@ impl GroupChange {
         Self { before, after }
     }
 
+    pub(crate) fn members(&self) -> impl Iterator<Item = ThingKey> + '_ {
+        self.before.iter().chain(&self.after).flatten().copied()
+    }
+
     fn action(self) -> Option<Action> {
         (self.before != self.after).then_some(Action::ChangeGroups {
             before: self.before,
@@ -836,7 +840,7 @@ impl Drawing {
                 }
                 BoardEdit::ChangeGroups(change) => {
                     if change.before != change.after {
-                        result.touched.extend(change.before.iter().chain(&change.after).flatten().copied());
+                        result.touched.extend(change.members());
                     }
                     match change.action() {
                         Some(action) => action,
