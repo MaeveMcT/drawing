@@ -52,18 +52,19 @@ def compile_replay(path):
                     emit(24, ord(ch))
                     frame += 1
                 continue
-            elif op in ('move', 'click', 'drag'):
+            elif op in ('move', 'click', 'rightclick', 'drag'):
                 if len(args) % 2 or (len(args) < 4 if op == 'drag' else len(args) != 2):
                     raise ValueError('expected x y pairs')
                 emit(7, int(args[0]), int(args[1]))
                 if op != 'move':
                     frame += 1
-                    emit(6)
+                    button = int(op == 'rightclick')
+                    emit(6, button)
                     for i in range(2, len(args), 2):
                         frame += 1
                         emit(7, int(args[i]), int(args[i+1]))
                     frame += 1
-                    emit(5)
+                    emit(5, button)
             elif op == 'wait':
                 count, = args
                 if int(count) < 0:

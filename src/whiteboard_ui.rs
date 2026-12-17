@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{rrect, rvec2, Camera2D};
 use crate::{
+    canvas::TextInput,
     commands::{HoldCommand, PressCommand},
-    document::Typeface,
+    document::{Location, Typeface},
     gui::{BORDER, FOCUS as BLUE, SECONDARY as MUTED, SURFACE, TEXT as INK, surface},
     history::{History, HistoryId},
     icons::Icon,
@@ -47,7 +48,12 @@ pub(crate) enum UiAction {
     ToggleLocations,
     ToggleClean,
     JumpLocation(usize),
+    ToggleLocationFavourite(usize),
     OpenToolColor,
+    TextFormat(crate::markdown::Format),
+    EditSelectedText,
+    EditSelectionColor,
+    FitSelection,
     AdjustToolSize(f32),
     SetFont(Typeface),
     Zoom(f32),
@@ -66,10 +72,13 @@ enum Target {
     More,
     MenuTab(MenuSection),
     MenuCommand(PressCommand),
+    ObjectMenu(UiAction),
     Details,
     FontMenu,
     FontChoice(Typeface),
     CloseLocations,
+    LocationSearch,
+    ClearLocationSearch,
     CloseHistory,
     HistoryFork(Option<HistoryId>),
     HistoryBrowse(Option<HistoryId>),
@@ -82,7 +91,8 @@ impl Target {
     fn shortcut(self, keys: &Shortcuts) -> String {
         let press_label = |cmd| keys.press_label(cmd);
         match self {
-            Self::Action(Command(command)) | Self::MenuCommand(command) => press_label(command),
+            Self::Action(Command(command)) | Self::MenuCommand(command)
+            | Self::ObjectMenu(Command(command)) => press_label(command),
             Self::Action(ToggleDock) => press_label(PressCommand::ToggleDock),
             Self::Action(ToggleLocations) | Self::CloseLocations => {
                 press_label(PressCommand::ToggleLocations)
@@ -115,11 +125,13 @@ enum Face {
     FontDropdown,
     Swatch,
     Size,
+    Format(&'static str),
     Step(bool),
     Zoom,
     LiveBoard,
     Label,
     Location(usize),
+    LocationSearch,
     History(HistoryId),
     Fork(usize),
     Binding(usize),
@@ -142,6 +154,72 @@ struct LocationsPanel {
     rows: usize,
     first: usize,
     count: usize,
+}
+
+fn location_label(index: usize) -> String {
+    format!("Location {:02}", index + 1)
+}
+
+fn matching_locations(locations: &[Location], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    let matches = |(index, location): &(usize, &Location)| {
+        query.is_empty()
+            || if location.name.is_empty() {
+                location_label(*index).to_lowercase().contains(&query)
+                    || format!("location {}", index + 1).contains(&query)
+            } else {
+                location.name.to_lowercase().contains(&query)
+            }
+    };
+    let (favourites, others): (Vec<_>, Vec<_>) = locations.iter().enumerate()
+        .filter(matches).partition(|(_, location)| location.favourite);
+    favourites.into_iter().chain(others).map(|(index, _)| index).collect()
+}
+
+#[derive(Default)]
+struct LocationSearch {
+    query: String,
+    cursor: usize,
+    select_all: bool,
+}
+
+impl LocationSearch {
+    fn edit(&mut self, input: TextInput) {
+        use TextInput::*;
+        let prev = self.query[..self.cursor].char_indices().next_back().map_or(0, |(i, _)| i);
+        let next = self.cursor + self.query[self.cursor..].chars().next().map_or(0, char::len_utf8);
+        match input {
+            SelectAll => self.select_all = true,
+            Left | Home => {
+                self.cursor = if self.select_all || matches!(input, Home) { 0 } else { prev };
+                self.select_all = false;
+            }
+            Right | End => {
+                self.cursor = if self.select_all || matches!(input, End) { self.query.len() } else { next };
+                self.select_all = false;
+            }
+            Backspace | Delete => {
+                if self.select_all {
+                    *self = Self::default();
+                } else if matches!(input, Backspace) {
+                    self.query.drain(prev..self.cursor);
+                    self.cursor = prev;
+                } else {
+                    self.query.drain(self.cursor..next);
+                }
+            }
+            Insert(ch) if !ch.is_control() => {
+                if self.select_all {
+                    *self = Self::default();
+                }
+                if self.query.chars().count() < 80 {
+                    self.query.insert(self.cursor, ch);
+                    self.cursor += ch.len_utf8();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl LocationsPanel {
@@ -193,6 +271,8 @@ enum SurfaceId {
     Dock,
     Details,
     Fonts,
+    TextFormatting,
+    ObjectMenu,
     Menu,
     View,
     Zoom,
@@ -226,6 +306,22 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    pub(crate) fn add_text_formatting(&mut self, anchor: Vector2, line_height: f32, active: Option<crate::markdown::Format>) {
+        let anchor = self.local(anchor);
+        if !hit(rrect(0., 0., self.width, self.height), anchor) { return; }
+        let width = 6. * HIT;
+        let x = anchor.x.clamp(PADDING, (self.width - width - PADDING).max(PADDING));
+        let above = anchor.y - ROW - 10.;
+        let below = anchor.y + line_height / self.scale + 10.;
+        let top = |y: f32| y.clamp(PADDING, (self.height - ROW - PADDING).max(PADDING));
+        let candidates = [above, below].map(|y| rrect(x, top(y), width, ROW));
+        let Some(bounds) = candidates.into_iter().find(|bounds| !self.surfaces.iter().any(|s| s.bounds.check_collision_recs(*bounds))) else { return; };
+        self.add_surface(SurfaceId::TextFormatting, bounds, 0., 0.);
+        for (i, (format, glyph, label)) in crate::markdown::Format::TOOLBAR.into_iter().enumerate() {
+            self.add(rrect(x + i as f32 * HIT, bounds.y, HIT, ROW), TextFormat(format), label, Face::Format(glyph), active == Some(format));
+        }
+    }
+
     pub(crate) fn shows_history(&self) -> bool {
         self.history.is_some()
     }
@@ -317,7 +413,8 @@ impl Layout {
     }
 
     fn control_at(&self, mouse: Vector2) -> Option<&Control> {
-        self.controls.iter().find(|c| hit(c.bounds, mouse))
+        self.controls.iter().find(|c| c.surface == SurfaceId::ObjectMenu && hit(c.bounds, mouse))
+            .or_else(|| self.controls.iter().find(|c| hit(c.bounds, mouse)))
     }
 
     fn add(
@@ -380,9 +477,11 @@ pub(crate) struct WhiteboardUi {
     clean: bool,
     menu: bool,
     menu_section: MenuSection,
+    object_menu: Option<(Vector2, Vec<crate::document::ThingKey>)>,
     details: bool,
     font_menu: bool,
     location_scroll: f32,
+    location_search: LocationSearch,
     help_scroll: f32,
     history_open: bool,
     history_path: Vec<HistoryId>,
@@ -408,9 +507,11 @@ impl Default for WhiteboardUi {
             clean: false,
             menu: false,
             menu_section: MenuSection::File,
+            object_menu: None,
             details: false,
             font_menu: false,
             location_scroll: 0.0,
+            location_search: LocationSearch::default(),
             help_scroll: 0.,
             history_open: false,
             history_path: Vec::new(),
@@ -501,8 +602,8 @@ impl WhiteboardUi {
             self.clear_focus_if(|target| {
                 matches!(
                     target,
-                    Target::CloseLocations
-                        | Target::Action(Command(RecordLocation) | JumpLocation(_))
+                    Target::CloseLocations | Target::LocationSearch | Target::ClearLocationSearch
+                        | Target::Action(Command(RecordLocation) | JumpLocation(_) | ToggleLocationFavourite(_))
                 )
             });
         }
@@ -562,6 +663,7 @@ impl WhiteboardUi {
 
     pub(crate) fn toggle_clean(&mut self) {
         self.clean = !self.clean;
+        self.close_object_menu();
         self.focus = None;
         self.menu = false;
         self.details = false;
@@ -583,13 +685,14 @@ impl WhiteboardUi {
             self.clear_focus_if(|target| {
                 !matches!(
                     target,
-                    Target::CloseLocations
+                    Target::CloseLocations | Target::LocationSearch | Target::ClearLocationSearch
                         | Target::CloseHelp
                         | Target::Action(
                             ToggleDock
                                 | ToggleLocations
                                 | ToggleClean
                                 | JumpLocation(_)
+                                | ToggleLocationFavourite(_)
                                 | Command(RecordLocation | ToggleKeymapWindow)
                         )
                 )
@@ -599,6 +702,8 @@ impl WhiteboardUi {
 
     pub(crate) fn drawing_changed(&mut self) {
         self.location_scroll = 0.0;
+        self.location_search = LocationSearch::default();
+        self.close_object_menu();
         self.history_path.clear();
         self.history_restored();
         self.menu = false;
@@ -681,7 +786,58 @@ impl WhiteboardUi {
     }
 
     pub(crate) fn popup_open(&self) -> bool {
-        self.menu || self.font_menu
+        self.menu || self.font_menu || self.object_menu.is_some()
+    }
+
+    pub(crate) fn open_object_menu(&mut self, at: Vector2, state: &State) -> bool {
+        if self.clean || state.selected_things.is_empty() || state.mode == Mode::TypingText { return false; }
+        self.dismiss_context_menu();
+        self.object_menu = Some((at, state.selected_things.clone()));
+        true
+    }
+
+    pub(crate) fn sync_object_menu(&mut self, state: &State) {
+        if self.object_menu.as_ref().is_some_and(|(_, keys)| *keys != state.selected_things || state.mode == Mode::TypingText) {
+            self.close_object_menu();
+        }
+    }
+
+    fn close_object_menu(&mut self) -> bool {
+        if self.object_menu.take().is_some() {
+            self.clear_focus_if(|target| matches!(target, Target::ObjectMenu(_)));
+            true
+        } else { false }
+    }
+
+    fn add_object_menu(&self, layout: &mut Layout, state: &State) {
+        let Some((at, keys)) = &self.object_menu else { return; };
+        if keys != &state.selected_things { return; }
+        let mut entries = Vec::new();
+        if let [key] = keys.as_slice() && state.drawing.thing(*key).is_some_and(|thing| matches!(thing.kind, crate::document::Renderable::Text(_))) {
+            entries.push((EditSelectedText, "Edit text"));
+        }
+        if keys.iter().any(|&key| state.drawing.thing(key).is_some_and(|thing| thing.editable_color().is_some())) {
+            entries.push((EditSelectionColor, "Change colour…"));
+        }
+        entries.extend([
+            (Command(PressCommand::CutSelection), "Cut"),
+            (Command(PressCommand::CopySelection), "Copy"),
+            (FitSelection, "Fit selection"),
+            (Command(PressCommand::BringToFront), "Bring to front"),
+            (Command(PressCommand::BringForward), "Bring forward"),
+            (Command(PressCommand::SendBackward), "Send backward"),
+            (Command(PressCommand::SendToBack), "Send to back"),
+        ]);
+        let at = layout.local(*at);
+        let row = 32.;
+        let width = 184.;
+        let height = row * entries.len() as f32;
+        let x = at.x.clamp(PADDING, (layout.width - PADDING - width).max(PADDING));
+        let y = at.y.clamp(PADDING, (layout.height - PADDING - height).max(PADDING));
+        layout.add_surface(SurfaceId::ObjectMenu, rrect(x, y, width, height), 0., 0.);
+        for (i, (action, label)) in entries.into_iter().enumerate() {
+            layout.add(rrect(x, y + i as f32 * row, width, row), Target::ObjectMenu(action), label, Face::Label, false);
+        }
     }
 
     pub(crate) fn dismiss_font_menu(&mut self) {
@@ -690,6 +846,7 @@ impl WhiteboardUi {
     }
 
     pub(crate) fn dismiss_context_menu(&mut self) -> bool {
+        if self.close_object_menu() { return true; }
         let surface = if self.font_menu {
             self.dismiss_font_menu();
             SurfaceId::Fonts
@@ -720,6 +877,18 @@ impl WhiteboardUi {
         self.focus.is_some()
     }
 
+    pub(crate) fn searching_locations(&self) -> bool {
+        self.focus == Some(Target::LocationSearch)
+    }
+
+    pub(crate) fn edit_location_search(&mut self, input: TextInput) {
+        let before = self.location_search.query.clone();
+        self.location_search.edit(input);
+        if before != self.location_search.query {
+            self.location_scroll = 0.;
+        }
+    }
+
     fn clear_focus_if(&mut self, hidden: impl Fn(Target) -> bool) {
         if self.focus.is_some_and(&hidden) {
             self.focus = None;
@@ -744,8 +913,9 @@ impl WhiteboardUi {
         if let Some(panel) = layout.locations.filter(|p| hit(p.bounds, mouse)) {
             let max = panel.max_scroll() as f32;
             self.location_scroll = (self.location_scroll.min(max) - delta).clamp(0.0, max);
-            let first = self.location_scroll as usize;
-            self.clear_focus_if(|target| matches!(target, Target::Action(JumpLocation(index)) if !(first..first + panel.rows).contains(&index)));
+            if self.location_scroll as usize != panel.first {
+                self.clear_focus_if(|target| matches!(target, Target::Action(JumpLocation(_) | ToggleLocationFavourite(_))));
+            }
         }
         true
     }
@@ -1103,15 +1273,16 @@ impl WhiteboardUi {
         let mut right = width - PADDING;
         if self.locations {
             let panel_width = locations_width;
-            let count = state.drawing.locations.len();
-            let rows = (count.max(1))
-                .min(((height - PADDING - panel_y - HEADER) / ROW).max(0.0) as usize)
+            let matches = matching_locations(&state.drawing.locations, &self.location_search.query);
+            let count = matches.len();
+            let rows = count.max(1)
+                .min(((height - PADDING - panel_y - HEADER - ROW) / ROW).max(0.0) as usize)
                 .min(8);
             let bounds = rrect(
                 right - panel_width,
                 panel_y,
                 panel_width,
-                HEADER + rows as f32 * ROW,
+                HEADER + (rows + 1) as f32 * ROW,
             );
             let first = (self.location_scroll as usize).min(count.saturating_sub(rows));
             let panel = LocationsPanel {
@@ -1137,14 +1308,40 @@ impl WhiteboardUi {
                 Face::Icon(Icon::Close),
                 false,
             );
-            for index in first..(first + rows).min(count) {
-                let y = bounds.y + HEADER + (index - first) as f32 * ROW;
+            let search_y = bounds.y + HEADER;
+            let clear_width = if self.location_search.query.is_empty() { 0. } else { ROW };
+            layout.add(
+                rrect(bounds.x + 4., search_y, bounds.width - 12. - clear_width, ROW),
+                Target::LocationSearch,
+                "",
+                Face::LocationSearch,
+                false,
+            );
+            if clear_width > 0. {
                 layout.add(
-                    rrect(bounds.x + 4.0, y, bounds.width - 12.0, ROW),
+                    rrect(end - 8. - clear_width, search_y, clear_width, ROW),
+                    Target::ClearLocationSearch,
+                    "Clear search",
+                    Face::Icon(Icon::Close),
+                    false,
+                );
+            }
+            for (row, &index) in matches.iter().skip(first).take(rows).enumerate() {
+                let y = search_y + (row + 1) as f32 * ROW;
+                let favourite = state.drawing.locations[index].favourite;
+                layout.add(
+                    rrect(bounds.x + 4., y, bounds.width - 12. - ROW, ROW),
                     JumpLocation(index),
                     "",
                     Face::Location(index),
                     false,
+                );
+                layout.add(
+                    rrect(end - 8. - ROW, y, ROW, ROW),
+                    ToggleLocationFavourite(index),
+                    if favourite { "Unfavourite location" } else { "Favourite location" },
+                    Face::Icon(if favourite { Icon::StarFilled } else { Icon::Star }),
+                    favourite,
                 );
             }
             right = bounds.x - 12.0;
@@ -1207,6 +1404,7 @@ impl WhiteboardUi {
         for &(id, at) in &self.positions {
             layout.move_surface(id, at);
         }
+        self.add_object_menu(&mut layout, state);
         layout
     }
 
@@ -1326,6 +1524,10 @@ impl WhiteboardUi {
 
     fn activate(&mut self, target: Target) -> Option<UiAction> {
         match target {
+            Target::ObjectMenu(action) => {
+                self.close_object_menu();
+                Some(action)
+            }
             Target::More => {
                 self.menu = !self.menu;
                 self.details = false;
@@ -1365,6 +1567,14 @@ impl WhiteboardUi {
                 Some(SetFont(font))
             }
             Target::CloseLocations => Some(ToggleLocations),
+            Target::LocationSearch | Target::ClearLocationSearch => {
+                if target == Target::ClearLocationSearch {
+                    self.location_search = LocationSearch::default();
+                    self.location_scroll = 0.;
+                }
+                self.focus = Some(Target::LocationSearch);
+                None
+            }
             Target::CloseHistory => Some(Command(PressCommand::ToggleHistory)),
             Target::HistoryFork(fork) => {
                 self.history_fork = fork;
@@ -1455,7 +1665,10 @@ impl WhiteboardUi {
             let grip = layout
                 .surfaces
                 .iter()
-                .find(|surface| hit(surface.grip, mouse));
+                .find(|surface| surface.grip.width > 0. && hit(surface.grip, mouse));
+            if !target.is_some_and(|target| matches!(target, Target::ObjectMenu(_))) {
+                self.close_object_menu();
+            }
             if !blocked
                 && !target.is_some_and(|t| {
                     matches!(
@@ -1503,6 +1716,8 @@ impl WhiteboardUi {
                     surface,
                     grab_offset,
                 }
+            } else if target.is_some_and(|target| matches!(target, Target::ObjectMenu(_))) {
+                Gesture::Overlay(target)
             } else if let Some(grip) = grip {
                 Gesture::Drag {
                     surface: grip.id,
@@ -1588,6 +1803,7 @@ impl WhiteboardUi {
     ) {
         for panel in &layout.surfaces {
             surface(drawing, panel.bounds);
+            if matches!(panel.id, SurfaceId::TextFormatting | SurfaceId::ObjectMenu) { continue; }
             let hot = hit(panel.grip, mouse)
                 || matches!(self.gesture, Some(Gesture::Drag { surface, .. }) if surface == panel.id);
             let grip = panel.grip;
@@ -1607,16 +1823,16 @@ impl WhiteboardUi {
                 text(
                     drawing,
                     font,
-                    "No locations yet",
+                    if state.drawing.locations.is_empty() { "No locations yet" } else { "No matches" },
                     b.x + 12.0,
-                    b.y + HEADER + 11.0,
+                    b.y + HEADER + ROW + 11.0,
                     14.0,
                     MUTED,
                 );
             }
             if panel.max_scroll() > 0 {
-                let y = b.y + HEADER + 4.0;
-                let h = b.height - HEADER - 8.0;
+                let y = b.y + HEADER + ROW + 4.0;
+                let h = b.height - HEADER - ROW - 8.0;
                 let x = b.x + b.width - 6.0;
                 drawing.draw_rectangle_rec(rrect(x, y, 2.0, h), HOVER);
                 let thumb = (h * panel.rows as f32 / panel.count as f32).max(10.0);
@@ -1762,6 +1978,8 @@ impl WhiteboardUi {
         let hovered = layout.control_at(mouse);
         for control in &layout.controls {
             let bounds = control.bounds;
+            if control.surface != SurfaceId::ObjectMenu && layout.surface(SurfaceId::ObjectMenu)
+                .is_some_and(|menu| menu.bounds.check_collision_recs(bounds)) { continue; }
             let hot = hovered.is_some_and(|c| std::ptr::eq(c, control));
             let focused = self.focus == Some(control.target) && control.enabled;
             let pressed = matches!(self.gesture, Some(Gesture::Overlay(Some(target))) if target == control.target)
@@ -1872,6 +2090,11 @@ impl WhiteboardUi {
                     }
                     text(drawing, font, "LIVE", x + 8., cy - 7., 13., ink);
                 }
+                Face::Format(glyph) => {
+                    let size = 15.;
+                    let width = font.measure_text(glyph, size, 0.).x;
+                    text(drawing, font, glyph, cx - width / 2., cy - size / 2., size, color);
+                }
                 Face::Label => {
                     let width = font.measure_text(control.label, 15., 0.).x;
                     let size = 15. * ((bounds.width - 12.) / width.max(1.)).min(1.);
@@ -1945,6 +2168,36 @@ impl WhiteboardUi {
                         BLUE,
                     );
                 }
+                Face::LocationSearch => {
+                    let x = bounds.x + 8.;
+                    let y = cy - 8.;
+                    let size = 14.;
+                    let available = bounds.width - 18.;
+                    let search = &self.location_search;
+                    let width = |s| font.measure_text(s, size, 0.).x;
+                    drawing.draw_rectangle_rec(rrect(x - 2., bounds.y + ROW - 3., available + 4., 1.), BORDER);
+                    if search.query.is_empty() {
+                        text(drawing, font, "Search locations", x, y, size, MUTED);
+                    } else {
+                        let mut start = 0;
+                        while width(&search.query[start..search.cursor]) > available {
+                            start += search.query[start..].chars().next().unwrap().len_utf8();
+                        }
+                        let mut end = search.query.len();
+                        while width(&search.query[start..end]) > available {
+                            end -= search.query[..end].chars().next_back().unwrap().len_utf8();
+                        }
+                        let value = &search.query[start..end];
+                        if focused && search.select_all {
+                            drawing.draw_rectangle_rec(rrect(x, y - 1., width(value), size + 3.), SELECTED);
+                        }
+                        text(drawing, font, value, x, y, size, INK);
+                        if focused && !search.select_all {
+                            let caret = x + width(&search.query[start..search.cursor]);
+                            drawing.draw_line_ex(rvec2(caret, y), rvec2(caret, y + size + 2.), 1., BLUE);
+                        }
+                    }
+                }
                 Face::Location(index) => {
                     let location = &state.drawing.locations[index];
                     if !location.name.is_empty() {
@@ -1977,18 +2230,20 @@ impl WhiteboardUi {
                     } else {
                         crate::navigation::label(location.zoom)
                     };
-                    let label = if bounds.width < 160.0 || index > 999 {
+                    let right = bounds.x + bounds.width - 8.0;
+                    let coord_width = font.measure_text(&coords, 14., 0.).x;
+                    let full_label = location_label(index);
+                    let label = if font.measure_text(&full_label, 15., 0.).x + coord_width + 24. > bounds.width {
                         format!("{:02}", index + 1)
                     } else {
-                        format!("Location {:02}", index + 1)
+                        full_label
                     };
-                    let right = bounds.x + bounds.width - 8.0;
                     text(drawing, font, &label, bounds.x + 8.0, cy - 8.0, 15.0, color);
                     text(
                         drawing,
                         font,
                         &coords,
-                        right - font.measure_text(&coords, 14.0, 0.0).x,
+                        right - coord_width,
                         cy - 7.0,
                         14.0,
                         MUTED,
@@ -2355,13 +2610,13 @@ mod tests {
             layout.control_at(rvec2(544.0, 40.0)).unwrap().target,
             ToggleLocations.into()
         );
-        for (index, y) in [134.0, 170.0].into_iter().enumerate() {
+        for (index, y) in [170.0, 206.0].into_iter().enumerate() {
             assert_eq!(
                 layout.control_at(rvec2(1152.0, y)).unwrap().target,
                 JumpLocation(index).into()
             );
         }
-        let row = rvec2(1152.0, 134.0);
+        let row = rvec2(1152.0, 170.0);
         assert!(ui.scroll(&layout, row, -1.0));
         let scrolled = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::Hidden);
         assert_eq!(
@@ -2371,6 +2626,54 @@ mod tests {
         assert!(ui.scroll(&scrolled, row, -100.0));
         let end = ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::Hidden).locations.unwrap();
         assert_eq!(end.first + end.rows, state.drawing.locations.len());
+    }
+
+    #[test]
+    fn location_search_filters_before_scrolling_and_keeps_original_indices() {
+        let mut state = State::default();
+        for index in 0..12 {
+            let mut location = Location::new(rvec2(index, 0), 1.);
+            if [1, 6, 10, 11].contains(&index) {
+                location.name = format!("DÉTAIL {index}");
+            }
+            location.favourite = index >= 10;
+            state.drawing.locations.push(location);
+        }
+        assert_eq!(matching_locations(&state.drawing.locations, " location 01 "), [0]);
+        let mut ui = WhiteboardUi::default();
+        ui.toggle_locations();
+        let layout = |ui: &WhiteboardUi| ui.layout(1280, 720, &state, &brush(), LiveBoardIndicator::Hidden);
+        let first = layout(&ui);
+        ui.scroll(&first, rvec2(1152, 170), -3.);
+        let search = rvec2(1130, 134);
+        assert!(!ui.pointer(&first, search, true, false).canvas_down);
+        ui.pointer(&first, search, false, false);
+        assert!(ui.searching_locations());
+        for ch in "détail".chars() {
+            ui.edit_location_search(TextInput::Insert(ch));
+        }
+        assert_eq!(ui.location_scroll, 0.);
+        let filtered = layout(&ui);
+        let rows: Vec<_> = filtered.controls.iter().filter_map(|c| match c.target {
+            Target::Action(JumpLocation(index)) => Some(index),
+            _ => None,
+        }).collect();
+        assert_eq!(rows, [10, 11, 1, 6]);
+        let star = rvec2(1238, 170);
+        assert!(!ui.pointer(&filtered, star, true, false).canvas_down);
+        assert_eq!(ui.pointer(&filtered, star, false, false).action, Some(ToggleLocationFavourite(10)));
+        assert_eq!(ui.pointer(&filtered, rvec2(1152, 170), true, false).action, None);
+        assert_eq!(ui.pointer(&filtered, rvec2(1152, 170), false, false).action, Some(JumpLocation(10)));
+        ui.pointer(&filtered, search, true, false);
+        ui.pointer(&filtered, search, false, false);
+        ui.edit_location_search(TextInput::Insert('x'));
+        assert_eq!(layout(&ui).locations.unwrap().count, 0);
+        ui.edit_location_search(TextInput::Backspace);
+        assert_eq!(layout(&ui).locations.unwrap().count, 4);
+        let clear = rvec2(1238, 134);
+        ui.pointer(&filtered, clear, true, false);
+        ui.pointer(&filtered, clear, false, false);
+        assert_eq!(layout(&ui).locations.unwrap().count, 12);
     }
 
     #[test]

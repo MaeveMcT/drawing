@@ -12,4 +12,4 @@ wheel 20
 key U
 # Jump back to the first detail at its original magnification.
 key F3
-click 1152 134
+click 1152 170

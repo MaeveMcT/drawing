@@ -4,12 +4,12 @@ Agents should be able to inspect, edit, and verify board content without simulat
 
 | Surface | Supported through Live Board |
 | --- | --- |
-| Text | Add, change content and style, move, resize, duplicate, group, delete |
-| Strokes and shapes | Add freehand and straight paths; draw line, arrow, box, and oval; inspect and transform them like other objects |
+| Text | Add plain or Markdown text, change source and style, move, resize, duplicate, group, delete. The active draft and its formatting toolbar are local UI. |
+| Strokes and shapes | Add freehand and straight paths; draw line, arrow, box, and oval; inspect, recolour, and transform them like other objects |
 | Groups | Group, merge groups, ungroup, move, resize, duplicate, reorder, delete, with membership resolved in batch order |
 | Stacking | Inspect `z`; move objects or whole groups to the front, back, above, or below another object or group |
 | Images and cards | Embed a supplied image; add inert links and file cards, or explicit web and HTML previews. Inspect, transform, and duplicate cards without opening the copies. Reload an already approved HTML preview. |
-| Board appearance and saved locations | Inspect and change the background. List, add, and rename saved locations without moving the current view. UI background sessions and explicit location saves now create undo entries. |
+| Board appearance and saved locations | Inspect and change the background. List, add, rename, and favourite saved locations without moving the current view. The panel search and favourites-first display do not change the API order. Background and saved-location edits are undoable. |
 | Camera | Center at world coordinates, fit objects or the last agent change, and jump to a saved location. Send one camera action alone or last in an edit batch. Only content changes affect revision and history. |
 | History | Inspect the current revision and explicitly undo or redo against it. The history is shared with the user, so agents should not treat it as private to their session. |
 

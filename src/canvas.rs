@@ -55,6 +55,7 @@ pub(crate) enum TextInput {
     Backspace,
     Delete,
     SelectAll,
+    Newline,
     Commit,
     Cancel,
 }
@@ -63,7 +64,9 @@ pub(crate) struct TextDraft {
     pub target: Option<ThingKey>,
     pub text: Text,
     pub cursor: usize,
-    pub select_all: bool,
+    anchor: Option<usize>,
+    pending_format: Option<crate::markdown::Format>,
+    open_pair: Option<usize>,
     previous_style: Option<(TextSize, TextColor, crate::document::Typeface)>,
 }
 
@@ -82,21 +85,78 @@ impl TextDraft {
             .map_or(self.cursor, |ch| self.cursor + ch.len_utf8())
     }
 
+    pub(crate) fn selection(&self) -> Option<std::ops::Range<usize>> {
+        let anchor = self.anchor.filter(|&anchor| anchor != self.cursor)?;
+        Some(anchor.min(self.cursor)..anchor.max(self.cursor))
+    }
+
+    pub(crate) fn pending_format(&self) -> Option<crate::markdown::Format> {
+        self.pending_format
+    }
+
     fn clear_selection(&mut self) -> bool {
-        if std::mem::take(&mut self.select_all) {
-            self.text.content.clear();
-            self.cursor = 0;
+        let selection = self.selection();
+        self.anchor = None;
+        if let Some(range) = selection {
+            self.cursor = range.start;
+            self.text.content.drain(range);
             true
         } else {
             false
         }
     }
 
+    fn finish_pair(&mut self) {
+        if self.open_pair.take().is_some() {
+            self.cursor += self.pending_format.and_then(crate::markdown::Format::delimiter).unwrap().len();
+        }
+    }
+
     fn insert(&mut self, mut content: String) {
         content.retain(|ch| ch != '\0');
+        if content.is_empty() { return; }
         self.clear_selection();
-        self.text.content.insert_str(self.cursor, &content);
-        self.cursor += content.len();
+        if let Some(mark) = self.pending_format.and_then(crate::markdown::Format::delimiter) {
+            for ch in content.chars() {
+                if ch.is_whitespace() {
+                    self.finish_pair();
+                } else if self.open_pair.is_none() {
+                    self.text.content.insert_str(self.cursor, mark);
+                    self.text.content.insert_str(self.cursor, mark);
+                    self.open_pair = Some(self.cursor);
+                    self.cursor += mark.len();
+                }
+                // Escape typed Markdown punctuation within a toolbar-created span.
+                if self.open_pair.is_some() && mark != "`" && matches!(ch, '*' | '_' | '`' | '\\') {
+                    self.text.content.insert(self.cursor, '\\');
+                    self.cursor += 1;
+                }
+                self.text.content.insert(self.cursor, ch);
+                self.cursor += ch.len_utf8();
+            }
+        } else {
+            self.text.content.insert_str(self.cursor, &content);
+            self.cursor += content.len();
+        }
+    }
+
+    fn format(&mut self, format: crate::markdown::Format) {
+        self.text.markdown = true;
+        self.finish_pair();
+        let previous = self.pending_format.take();
+        let selection = self.selection();
+        let had_selection = selection.is_some();
+        let range = if let Some(mark) = format.delimiter() {
+            let Some(range) = selection else {
+                self.pending_format = (previous != Some(format)).then_some(format);
+                return;
+            };
+            crate::markdown::spans(&mut self.text.content, range, mark)
+        } else {
+            crate::markdown::blocks(&mut self.text.content, selection.unwrap_or(self.cursor..self.cursor), format)
+        };
+        self.anchor = had_selection.then_some(range.start);
+        self.cursor = range.end;
     }
 }
 
@@ -456,38 +516,104 @@ impl Canvas {
         } else {
             hits.first().copied()
         };
-        let (target, text, previous_style) = if let Some((key, text)) = target {
+        let (target, text) = if let Some((key, text)) = target {
+            (Some(key), text.clone())
+        } else {
+            (None, text_at(state, position, String::new()))
+        };
+        self.start_text(state, target, text);
+    }
+
+    pub(crate) fn edit_selected_text(&mut self, state: &mut State) {
+        let [key] = state.selected_things.as_slice() else { return; };
+        let Some(Thing { kind: Renderable::Text(text) }) = state.drawing.thing(*key) else { return; };
+        let (key, text) = (*key, text.clone());
+        state.select(Vec::new());
+        self.start_text(state, Some(key), text);
+    }
+
+    fn start_text(&mut self, state: &mut State, target: Option<ThingKey>, text: Text) {
+        let previous_style = target.map(|_| {
             let previous = (state.text_size, state.text_color, state.font);
             state.font = text.font;
             state.text_size = text.size;
             state.text_color = text.color;
-            (Some(key), text.clone(), Some(previous))
-        } else {
-            (None, text_at(state, position, String::new()), None)
-        };
+            previous
+        });
         self.last_text_hit = target;
         self.text = Some(TextDraft {
             target,
             cursor: text.content.len(),
             text,
-            select_all: false,
+            anchor: None,
+            pending_format: None,
+            open_pair: None,
             previous_style,
         });
         state.mode = Mode::TypingText;
     }
 
     pub(crate) fn edit_text(&mut self, state: &mut State, input: TextInput) {
+        self.edit_text_selecting(state, input, false);
+    }
+
+    pub(crate) fn point_text_caret(&mut self, mut offset: usize, extend: bool) {
+        let Some(draft) = &mut self.text else { return; };
+        offset = offset.min(draft.text.content.len());
+        while !draft.text.content.is_char_boundary(offset) { offset -= 1; }
+        draft.open_pair = None;
+        draft.pending_format = None;
+        if extend {
+            draft.anchor.get_or_insert(draft.cursor);
+        } else {
+            draft.anchor = Some(offset);
+        }
+        draft.cursor = offset;
+    }
+
+    pub(crate) fn format_text(&mut self, format: crate::markdown::Format) {
+        if let Some(draft) = &mut self.text {
+            draft.format(format);
+        }
+    }
+
+    pub(crate) fn edit_text_selecting(&mut self, state: &mut State, input: TextInput, extend: bool) {
         use TextInput::*;
         let Some(draft) = &mut self.text else {
             return;
         };
         match input {
             Insert(ch) => draft.insert(ch.to_string()),
-            SelectAll => draft.select_all = !draft.text.content.is_empty(),
+            Newline => draft.insert("\n".into()),
+            SelectAll => {
+                draft.finish_pair();
+                draft.pending_format = None;
+                draft.anchor = Some(0);
+                draft.cursor = draft.text.content.len();
+            }
             Left | Right | Up | Down | Home | End => {
+                let inside_pair = draft.open_pair.is_some();
+                if matches!(input, Right | Down | Up | End) {
+                    draft.finish_pair();
+                } else {
+                    draft.open_pair = None;
+                }
+                draft.pending_format = None;
+                let selection = draft.selection();
+                if extend {
+                    draft.anchor.get_or_insert(draft.cursor);
+                } else {
+                    draft.anchor = None;
+                }
                 draft.cursor = match input {
-                    Left if draft.select_all => 0,
-                    Right if draft.select_all => draft.text.content.len(),
+                    Left if !extend && selection.is_some() => selection.unwrap().start,
+                    Right if !extend && selection.is_some() => selection.unwrap().end,
+                    Right if inside_pair => draft.cursor,
+                    Left | Right if draft.text.markdown => {
+                        let left = matches!(input, Left);
+                        crate::markdown::adjacent_char(&draft.text.content, draft.cursor, left)
+                            .map_or_else(|| if left { draft.previous() } else { draft.next() }, |r| if left { r.start } else { r.end })
+                    }
                     Left => draft.previous(),
                     Right => draft.next(),
                     Up | Down => {
@@ -522,7 +648,6 @@ impl Canvas {
                         .map_or(draft.text.content.len(), |i| draft.cursor + i),
                     _ => unreachable!(),
                 };
-                draft.select_all = false;
             }
             Backspace | Delete => {
                 if matches!(input, Backspace) {
@@ -532,13 +657,31 @@ impl Canvas {
                     self.since_backspace = Duration::ZERO;
                 }
                 if !draft.clear_selection() {
-                    let (start, end) = if matches!(input, Backspace) {
-                        (draft.previous(), draft.cursor)
-                    } else {
-                        (draft.cursor, draft.next())
-                    };
-                    draft.text.content.drain(start..end);
-                    draft.cursor = start;
+                    if let Some(pair) = draft.open_pair
+                        && let Some(mark) = draft.pending_format.and_then(crate::markdown::Format::delimiter)
+                    {
+                        if matches!(input, Delete) {
+                            draft.finish_pair();
+                        } else {
+                            let prev = draft.previous();
+                            let first = pair + mark.len();
+                            let start = if prev > first && draft.text.content.as_bytes()[prev - 1] == b'\\' { prev - 1 } else { prev };
+                            if start == first {
+                                draft.text.content.drain(pair..draft.cursor + mark.len());
+                                draft.cursor = pair;
+                                draft.open_pair = None;
+                            } else {
+                                draft.text.content.drain(start..draft.cursor);
+                                draft.cursor = start;
+                            }
+                            return;
+                        }
+                    }
+                    let back = matches!(input, Backspace);
+                    let rich = draft.text.markdown.then(|| crate::markdown::deletion_span(&draft.text.content, draft.cursor, back)).flatten();
+                    let range = rich.unwrap_or_else(|| if back { draft.previous()..draft.cursor } else { draft.cursor..draft.next() });
+                    draft.cursor = range.start;
+                    draft.text.content.drain(range);
                 }
             }
             Commit | Cancel => {
@@ -699,6 +842,7 @@ pub(crate) fn preview_at(state: &State, position: Vector2, target: CardTarget) -
 fn text_at(state: &State, position: Vector2, content: String) -> Text {
     Text {
         content,
+        markdown: false,
         position: Some(position),
         size: state.text_size,
         font: state.font,

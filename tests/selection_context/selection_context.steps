@@ -1,0 +1,13 @@
+# Draw a box; select its outline, then change its colour from the context menu.
+key F
+key F
+key F
+drag 400 300 550 400
+key G
+click 470 300
+rightclick 600 340
+click 685 356 # Change colour…
+key Up
+click 370 470 # apply without starting a canvas gesture
+key Z
+key R

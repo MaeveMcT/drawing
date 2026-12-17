@@ -1,0 +1,19 @@
+# Create a formatted note in place using the draft toolbar.
+key T
+click 400 300
+type "Notes"
+click 500 272 # heading on first line
+key Shift+Enter
+click 540 272 # bullets on second line
+click 420 272 # bold while typing
+type "Retry plan"
+key Enter
+
+# Reopen the exact selected note through the right-click menu.
+key G
+click 420 316
+rightclick 600 340
+click 685 356 # Edit text
+key Ctrl+A
+click 460 272 # italicise both lines
+key Enter

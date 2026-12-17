@@ -22,6 +22,8 @@ pub(crate) enum Icon {
     ZoomOut,
     ZoomIn,
     AddLocation,
+    Star,
+    StarFilled,
     Close,
 }
 
@@ -51,6 +53,19 @@ impl Icon {
         };
         use Icon::*;
         match self {
+            Star | StarFilled => {
+                let points = [
+                    (0., -8.), (-2.5, -2.5), (-8.5, -2.), (-4., 2.), (-5.5, 8.),
+                    (0., 5.), (5.5, 8.), (4., 2.), (8.5, -2.), (2.5, -2.5), (0., -8.),
+                ];
+                if matches!(self, StarFilled) {
+                    let vertices: Vec<_> = std::iter::once(center)
+                        .chain(points.map(|(x, y)| center + rvec2(x, y)))
+                        .collect();
+                    d.draw_triangle_fan(&vertices, ink);
+                }
+                line(d, &points);
+            }
             Pencil => {
                 line(
                     d,

@@ -19,7 +19,9 @@ use crate::{
 // Version 2 added cards, 3 added edit batches, and 4 adds undoable board metadata.
 // Version 5 added undoable background and locations, and 6 stores branches and optional journal records.
 // Version 7 adds per-object stacking ranks and undoable layer edits.
-const VERSION: u32 = 7;
+// Version 8 adds favourite locations and their history actions.
+// Version 9 adds Markdown text and undoable stroke colour.
+const VERSION: u32 = 9;
 const JOURNAL_VERSION: u32 = 6;
 const CHECKPOINT_AFTER: usize = 1024;
 
@@ -130,11 +132,13 @@ impl LegacyFile {
             }
             // These actions were introduced after the legacy format.
             Action::EditText { .. }
+            | Action::StrokeColor { .. }
             | Action::TranslateThings(..)
             | Action::BoardMetadata { .. }
             | Action::BoardBackground { .. }
             | Action::AddLocation { .. }
             | Action::RenameLocation { .. }
+            | Action::SetLocationFavourite { .. }
             | Action::Batch(_)
             | Action::AddGroup(_)
             | Action::RemoveGroup(_)
@@ -472,6 +476,33 @@ mod tests {
             serde_json::from_value(json!({"content":"before zoom", "position":{"x":8,"y":16}}))
                 .unwrap();
         assert_eq!(label.scale, 1.);
+        assert!(!label.markdown);
+    }
+
+    #[test]
+    fn markdown_and_stroke_colour_survive_journal_reopen_and_undo() {
+        use crate::drawing::BoardEdit;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("style.draw");
+        let mut state = State::default();
+        let ink = state.drawing.add_thing_with_undo(stroke(rvec2(1, 2)));
+        let text = state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Text(serde_json::from_value(json!({"content":"Title", "position":{"x":8,"y":16}})).unwrap()),
+        });
+        let start = state.drawing.history.len();
+        let log = SaveJob::capture(&mut state, None).write(&path).unwrap();
+        state.drawing.commit_batch(vec![BoardEdit::SetText(text, "# Title".into(), Some(true)), BoardEdit::SetColor(ink, Color::BLUE)]);
+        SaveJob::capture(&mut state, Some((log, start, false))).write(&path).unwrap();
+        let mut drawing = load(&path).unwrap().drawing;
+        let assert_styles = |drawing: &Drawing, markdown, color| {
+            assert!(matches!(&drawing.thing(text).unwrap().kind, Renderable::Text(t) if t.markdown == markdown));
+            assert_eq!(drawing.thing(ink).unwrap().editable_color(), Some(color));
+        };
+        assert_styles(&drawing, true, Color::BLUE);
+        drawing.undo();
+        assert_styles(&drawing, false, Color::RED);
+        drawing.redo();
+        assert_styles(&drawing, true, Color::BLUE);
     }
 
     #[test]
@@ -487,6 +518,7 @@ mod tests {
         let key = state.drawing.add_thing_with_undo(Thing {
             kind: Renderable::Text(Text {
                 content: "Serif label".into(),
+                markdown: false,
                 position: Some(rvec2(10, 20)),
                 size: TextSize(48),
                 color: TextColor::default(),
@@ -670,6 +702,27 @@ mod tests {
         drawing.undo();
         assert!(drawing.locations.is_empty());
         assert_eq!(drawing.background_color.0, raylib::color::Color::WHITE);
+    }
+
+    #[test]
+    fn favourites_survive_checkpoints_journals_and_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("favourites.draw");
+        let mut state = State::default();
+        state.drawing.add_location_with_undo(crate::document::Location::new(rvec2(10, 20), 1.));
+        let start = state.drawing.history.len();
+        let log = SaveJob::capture(&mut state, None).write(&path).unwrap();
+        assert!(!load(&path).unwrap().drawing.locations[0].favourite);
+        state.drawing.toggle_location_favourite(0);
+        SaveJob::capture(&mut state, Some((log, start, false))).write(&path).unwrap();
+        let mut drawing = load(&path).unwrap().drawing;
+        assert!(drawing.locations[0].favourite);
+        drawing.undo();
+        assert!(!drawing.locations[0].favourite);
+        drawing.redo();
+        assert!(drawing.locations[0].favourite);
+        save(&state, &path).unwrap();
+        assert!(load(&path).unwrap().drawing.locations[0].favourite);
     }
 
     #[test]

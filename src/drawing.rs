@@ -137,7 +137,8 @@ enum ObjectPatch {
 pub(crate) enum BoardEdit {
     Add(Thing),
     AddWebPreview(Thing),
-    SetText(ThingKey, String),
+    SetText(ThingKey, String, Option<bool>),
+    SetColor(ThingKey, Color),
     SetTextStyle {
         key: ThingKey,
         size: Option<TextSize>,
@@ -148,6 +149,7 @@ pub(crate) enum BoardEdit {
     SetBackground(Color),
     AddLocation(Location),
     RenameLocation(usize, String),
+    SetLocationFavourite(usize, bool),
     Move(Vec<ThingKey>, Vector2),
     Delete(Vec<ThingKey>),
     ChangeGroups(GroupChange),
@@ -303,6 +305,20 @@ impl Drawing {
             before: before.clone(),
             after,
         })
+    }
+
+    pub(crate) fn toggle_location_favourite(&mut self, index: usize) {
+        if let Some(location) = self.locations.get(index)
+            && let Some(action) = self.location_favourite_change(index, !location.favourite)
+        {
+            self.apply_action(&action, true);
+            self.record(action);
+        }
+    }
+
+    fn location_favourite_change(&self, index: usize, after: bool) -> Option<Action> {
+        let before = self.locations.get(index)?.favourite;
+        (before != after).then_some(Action::SetLocationFavourite { index, before, after })
     }
 
     pub fn add_location_with_undo(&mut self, location: Location) {
@@ -976,11 +992,24 @@ impl Drawing {
                     }
                     Action::ResizeThings(changes)
                 }
-                BoardEdit::SetText(key, content) => {
-                    let Some(edit) = self.text_edit(key, |text| text.content = content) else {
+                BoardEdit::SetText(key, content, markdown) => {
+                    let Some(edit) = self.text_edit(key, |text| {
+                        text.content = content;
+                        text.markdown = markdown.unwrap_or(text.markdown);
+                    }) else {
                         continue;
                     };
                     edit
+                }
+                BoardEdit::SetColor(key, after) => {
+                    match self.thing(key).map(|thing| &thing.kind) {
+                        Some(Renderable::Stroke(stroke)) if stroke.color != after => Action::StrokeColor { key, before: stroke.color, after },
+                        Some(Renderable::Text(_)) => {
+                            let Some(action) = self.text_edit(key, |text| text.color = TextColor(after)) else { continue; };
+                            action
+                        }
+                        _ => continue,
+                    }
                 }
                 BoardEdit::SetTextStyle {
                     key,
@@ -1012,6 +1041,12 @@ impl Drawing {
                     index: self.locations.len(),
                     location,
                 },
+                BoardEdit::SetLocationFavourite(index, favourite) => {
+                    match self.location_favourite_change(index, favourite) {
+                        Some(action) => action,
+                        None => continue,
+                    }
+                }
                 BoardEdit::RenameLocation(index, name) => match self.rename_location(index, name) {
                     Some(action) => action,
                     None => continue,
@@ -1185,6 +1220,11 @@ impl Drawing {
                     false
                 }
             }
+            Action::StrokeColor { key, before, after } => {
+                let Some(Thing { kind: Renderable::Stroke(stroke) }) = self.thing_mut(*key) else { return false; };
+                stroke.color = if forward { *after } else { *before };
+                true
+            }
             Action::BoardMetadata { before, after } => {
                 self.journal_metadata = true;
                 self.metadata = (**if forward { after } else { before }).clone();
@@ -1216,6 +1256,14 @@ impl Drawing {
                     return false;
                 };
                 location.name = if forward { after } else { before }.clone();
+                true
+            }
+            Action::SetLocationFavourite { index, before, after } => {
+                let Some(location) = self.locations.get_mut(*index) else {
+                    return false;
+                };
+                location.favourite = if forward { *after } else { *before };
+                self.journal_locations = true;
                 true
             }
             Action::ResizeThings(changes) => {
@@ -1382,6 +1430,7 @@ mod tests {
         let text = drawing.add_thing_with_undo(Thing {
             kind: Renderable::Text(Text {
                 content: "Text".into(),
+                markdown: false,
                 position: Some(rvec2(10, 20)),
                 size: TextSize(20),
                 color: TextColor::default(),

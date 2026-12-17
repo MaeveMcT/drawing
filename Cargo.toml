@@ -57,6 +57,7 @@ slotmap = { version = "1.0.7", features = ["serde"] }
 tempfile = "3.27.0"
 ttf-parser = "0.25.1"
 url = "2.5.8"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [build-dependencies]
 cc = "1"

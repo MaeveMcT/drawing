@@ -84,6 +84,8 @@ pub(crate) enum Edit {
         at: [f32; 2],
         text: String,
         #[serde(default)]
+        markdown: bool,
+        #[serde(default)]
         size: Option<u32>,
         #[serde(default)]
         color: Option<[u8; 4]>,
@@ -109,7 +111,10 @@ pub(crate) enum Edit {
     SetText {
         id: String,
         text: String,
+        #[serde(default)]
+        markdown: Option<bool>,
     },
+    SetObjectColor { id: String, color: [u8; 4] },
     SetTextStyle {
         id: String,
         size: Option<u32>,
@@ -122,6 +127,7 @@ pub(crate) enum Edit {
     SetBackground { color: [u8; 4] },
     AddLocation { at: [f32; 2], zoom: f32, name: Option<String> },
     RenameLocation { index: usize, name: String },
+    SetLocationFavourite { index: usize, favourite: bool },
     SetView { at: [f32; 2], zoom: Option<f32> },
     GoToLocation { index: usize },
     FocusObjects { ids: Option<Vec<String>> },
@@ -244,6 +250,8 @@ pub(crate) struct Object {
     pub bounds: Option<Rectangle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markdown: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,6 +410,7 @@ impl Board {
                     kind,
                     bounds: thing.bounding_box(measure).map(|bounds| bounds.rect()),
                     text,
+                    markdown: matches!(&thing.kind, Renderable::Text(text) if text.markdown),
                     z: state.drawing.stacking_rank(key),
                     group: groups.get(&key).map(|&group| self.id(group)),
                     details: None,
@@ -512,6 +521,7 @@ impl Board {
                     kind,
                     bounds,
                     text: text.map(|text| excerpt(text, if detailed { 8192 } else { 160 })),
+                    markdown: matches!(&thing.kind, Renderable::Text(text) if text.markdown),
                     z: state.drawing.stacking_rank(key),
                     group: groups.get(&key).map(|&group| self.id(group)),
                     details: detailed.then(|| object_details(&thing.kind, key, media)),
@@ -748,7 +758,8 @@ impl Board {
                     size,
                     color,
                     font,
-                } => add_text(at, text, size, color, font.as_deref()),
+                    markdown,
+                } => add_text(at, text, size, color, font.as_deref(), markdown),
                 Edit::AddStroke {
                     points,
                     width,
@@ -767,9 +778,16 @@ impl Board {
                     crate::canvas::shape(&mut stroke, shape.into(), from, to, state.units_per_pixel());
                     Ok(BoardEdit::Add(Thing { kind: Renderable::Stroke(stroke) }))
                 })(),
-                Edit::SetText { id, text } => text_key(&id).and_then(|key| {
+                Edit::SetText { id, text, markdown } => text_key(&id).and_then(|key| {
                     check_text(&text)?;
-                    Ok(BoardEdit::SetText(key, text))
+                    Ok(BoardEdit::SetText(key, text, markdown))
+                }),
+                Edit::SetObjectColor { id, color } => key(&id).and_then(|key| {
+                    if state.drawing.thing(key).is_some_and(|thing| thing.editable_color().is_some()) {
+                        Ok(BoardEdit::SetColor(key, ink(Some(color))))
+                    } else {
+                        Err("object colour can only be changed on text or strokes (including shapes)".into())
+                    }
                 }),
                 Edit::SetTextStyle { id, size, color, font } => text_key(&id).and_then(|key| {
                     if size.is_none() && color.is_none() && font.is_none() {
@@ -802,6 +820,13 @@ impl Board {
                     let zoom = zoom.map(clamp_zoom).transpose()?.unwrap_or(state.camera.zoom);
                     view = Some(ViewChange::Center(check_vector(at)?, zoom));
                     continue;
+                }
+                Edit::SetLocationFavourite { index, favourite } => {
+                    if index >= state.drawing.locations.len() {
+                        Err("location index not found; inspect with board locations".into())
+                    } else {
+                        Ok(BoardEdit::SetLocationFavourite(index, favourite))
+                    }
                 }
                 Edit::GoToLocation { index } => {
                     let location = state.drawing.locations.iter().chain(prepared.iter().filter_map(|item| {
@@ -879,12 +904,12 @@ impl Board {
         for edit in edits {
             match edit {
                 BoardEdit::Add(_) | BoardEdit::AddWebPreview(_) | BoardEdit::Duplicate(..) => include_created = true,
-                BoardEdit::SetText(key, _) | BoardEdit::SetTextStyle { key, .. } => keys.push(*key),
+                BoardEdit::SetText(key, ..) | BoardEdit::SetColor(key, _) | BoardEdit::SetTextStyle { key, .. } => keys.push(*key),
                 BoardEdit::Move(ids, _) | BoardEdit::Resize(ids, ..) | BoardEdit::Delete(ids)
                 | BoardEdit::Restack(ids, _) => keys.extend_from_slice(ids),
                 BoardEdit::ChangeGroups(change) => keys.extend(change.members()),
                 BoardEdit::SetMetadata(_) | BoardEdit::SetBackground(_) | BoardEdit::AddLocation(_)
-                | BoardEdit::RenameLocation(..) => {}
+                | BoardEdit::RenameLocation(..) | BoardEdit::SetLocationFavourite(..) => {}
             }
         }
         if keys.is_empty() && !include_created {
@@ -1130,11 +1155,13 @@ fn add_text(
     size: Option<u32>,
     color: Option<[u8; 4]>,
     font: Option<&str>,
+    markdown: bool,
 ) -> Result<BoardEdit, String> {
     check_text(&text)?;
     Ok(BoardEdit::Add(Thing {
         kind: Renderable::Text(Text {
             content: text,
+            markdown,
             position: Some(check_vector(at)?),
             size: check_text_size(size.unwrap_or(24))?,
             color: TextColor(ink(color)),
@@ -1319,7 +1346,7 @@ impl PromptSnapshot {
         let mut layer_targets = HashSet::new();
         for edit in edits {
             let (ids, expands_group) = match edit {
-                Edit::SetText { id, .. } | Edit::SetTextStyle { id, .. } => (std::slice::from_ref(id), false),
+                Edit::SetText { id, .. } | Edit::SetObjectColor { id, .. } | Edit::SetTextStyle { id, .. } => (std::slice::from_ref(id), false),
                 Edit::Move { id, .. } | Edit::Delete { id } => (std::slice::from_ref(id), true),
                 Edit::Group { ids } | Edit::Ungroup { ids } | Edit::Duplicate { ids, .. }
                 | Edit::Resize { ids, .. } => (ids.as_slice(), true),
@@ -1333,7 +1360,8 @@ impl PromptSnapshot {
                     (ids.as_slice(), true)
                 }
                 Edit::SetBackground { .. } if self.background != state.drawing.background_color.0 => return true,
-                Edit::RenameLocation { index, .. } | Edit::GoToLocation { index }
+                Edit::RenameLocation { index, .. } | Edit::SetLocationFavourite { index, .. }
+                | Edit::GoToLocation { index }
                     if self.locations.get(*index) != state.drawing.locations.get(*index) => return true,
                 _ => continue,
             };
@@ -1447,10 +1475,11 @@ impl PromptBoard {
             // Positive allowlist BEFORE prepare(): even preparing an import can read disk.
             Ok(proposal) if proposal.edits.iter().all(|edit| matches!(edit,
                 Edit::AddText { .. } | Edit::AddStroke { .. } | Edit::AddShape { .. }
-                | Edit::SetText { .. } | Edit::SetTextStyle { .. } | Edit::SetBackground { .. }
+                | Edit::SetText { .. } | Edit::SetObjectColor { .. } | Edit::SetTextStyle { .. } | Edit::SetBackground { .. }
                 | Edit::Move { .. } | Edit::Delete { .. } | Edit::Group { .. } | Edit::Ungroup { .. }
                 | Edit::Reorder { .. } | Edit::Duplicate { .. } | Edit::Resize { .. } | Edit::AddLocation { .. }
-                | Edit::RenameLocation { .. } | Edit::SetView { .. } | Edit::GoToLocation { .. }
+                | Edit::RenameLocation { .. } | Edit::SetLocationFavourite { .. }
+                | Edit::SetView { .. } | Edit::GoToLocation { .. }
                 | Edit::FocusObjects { .. }
             )) => {
                 self.proposal = Some(proposal);
@@ -1479,7 +1508,7 @@ impl PromptBoard {
         }
         let location = edits.iter().find_map(|edit| match edit {
             Edit::AddLocation { .. } => Some(state.drawing.locations.len()),
-            Edit::RenameLocation { index, .. } => Some(*index),
+            Edit::RenameLocation { index, .. } | Edit::SetLocationFavourite { index, .. } => Some(*index),
             _ => None,
         });
         let (reply, touched) = self.board.apply(state, edits, measure, focus_area);
@@ -1597,6 +1626,7 @@ mod tests {
         Edit::AddText {
             at: [20., 30.],
             text: text.into(),
+            markdown: false,
             size: None,
             color: None,
             font: None,
@@ -1903,6 +1933,61 @@ mod tests {
         state.drawing.undo();
         assert!(state.drawing.locations.is_empty());
         assert_eq!(state.camera.target, rvec2(3000, 2000));
+    }
+
+    #[test]
+    fn prompt_can_format_text_and_recolour_a_shape_as_one_undoable_edit() {
+        let mut state = State::default();
+        let mut board = PromptBoard::default();
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        let add = r##"{"message":"Added","edits":[{"op":"add_text","at":[20,80],"text":"# Notes","markdown":true},{"op":"add_shape","shape":"box","from":[20,150],"to":[100,200]}]}"##;
+        assert!(board.finish_response(&mut state, add).contains("Applied to board"));
+        let snapshot = board.prompt_context(&state, Vector2::zero(), &measure);
+        let objects = snapshot["objects"].as_array().unwrap();
+        let text = objects.iter().find(|o| o["kind"] == "text").unwrap();
+        let shape = objects.iter().find(|o| o["kind"] == "stroke").unwrap();
+        assert_eq!(text["markdown"], true);
+        let change = serde_json::json!({"message":"Updated","edits":[
+            {"op":"set_text","id":text["id"],"text":"- **Retry**"},
+            {"op":"set_object_color","id":shape["id"],"color":[34,51,68,255]}
+        ]});
+        assert!(board.finish_response(&mut state, &change.to_string()).contains("Applied to board"));
+        let check = |state: &State, source, color| {
+            assert!(state.drawing.things().any(|(_, t)| matches!(&t.kind, Renderable::Text(label) if label.content == source && label.markdown)));
+            assert!(state.drawing.things().any(|(_, t)| matches!(&t.kind, Renderable::Stroke(stroke) if stroke.straight && stroke.color == color)));
+        };
+        check(&state, "- **Retry**", Color::new(34, 51, 68, 255));
+        state.drawing.undo();
+        check(&state, "# Notes", Color::BLACK);
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        let invalid = serde_json::json!({"message":"Invalid","edits":[
+            {"op":"set_text","id":text["id"],"text":"Should not change","markdown":false},
+            {"op":"set_object_color","id":"missing","color":[0,0,0,255]}
+        ]});
+        assert!(board.finish_response(&mut state, &invalid.to_string()).contains("No edits applied"));
+        check(&state, "# Notes", Color::BLACK);
+    }
+
+    #[test]
+    fn prompt_can_favourite_a_saved_location_and_rejects_stale_or_invalid_targets() {
+        let mut state = State::default();
+        state.drawing.add_location_with_undo(Location::new(rvec2(100, 200), 2.));
+        let mut board = PromptBoard::default();
+        let edit = r#"{"message":"Favourited","edits":[{"op":"set_location_favourite","index":0,"favourite":true}]}"#;
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        assert!(board.finish_response(&mut state, edit).contains("Applied to board"));
+        assert_eq!(state.camera.target, Vector2::zero());
+        let snapshot = board.prompt_context(&state, Vector2::zero(), &measure);
+        assert_eq!(snapshot["saved_locations"][0]["favourite"], true);
+        state.drawing.undo();
+        assert!(!state.drawing.locations[0].favourite);
+        let revision = state.drawing.revision();
+        assert!(board.finish_response(&mut state, edit).contains("No edits applied"));
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        let invalid = r#"{"message":"Favourited","edits":[{"op":"set_location_favourite","index":0,"favourite":true},{"op":"set_location_favourite","index":1,"favourite":true}]}"#;
+        assert!(board.finish_response(&mut state, invalid).contains("No edits applied"));
+        assert_eq!(state.drawing.revision(), revision);
+        assert!(!state.drawing.locations[0].favourite);
     }
 
     #[test]
@@ -2348,6 +2433,7 @@ mod tests {
             Edit::SetText {
                 id: selection[0].clone(),
                 text: "Reworded".into(),
+                markdown: None,
             },
             label("Agent label"),
         ];
@@ -2663,6 +2749,7 @@ mod tests {
             edits: vec![Edit::SetText {
                 id: id.clone(),
                 text: "First\nSecond".into(),
+                markdown: None,
             }],
         };
         assert!(matches!(

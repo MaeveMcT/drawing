@@ -4,7 +4,9 @@ use crate::canvas::{selection_bounds, selection_handle, Canvas, TextDraft};
 use crate::document::{Renderable, Text, Thing, ThingKey};
 use crate::geometry::Camera2D;
 mod ink;
+mod markdown;
 use ink::Ink;
+use markdown::Markdown;
 use crate::drawing::Drawing;
 use crate::geometry::{rrect, rvec2};
 use crate::gui::{debug_draw_center_crosshair, text::{TextFace, TextFonts}};
@@ -45,6 +47,9 @@ pub(crate) struct CanvasFonts<'a> {
     pub plex: &'a raylib::text::Font,
     pub plex_serif: &'a raylib::text::Font,
     pub plex_mono: &'a raylib::text::Font,
+    pub plex_bold: &'a Font,
+    pub plex_italic: &'a Font,
+    pub plex_bold_italic: &'a Font,
     pub emoji: &'a Font,
 }
 
@@ -230,7 +235,13 @@ fn draw_thing_at_offset(
             if let Some(pos) = text.position {
                 let label = Label::new(fonts, text.font, text.size.0, text.scale);
                 if let Some(label) = label.projected(ink.logical_zoom, ink.camera.zoom) {
-                    label.draw(drawing, &text.content, ink.project(pos, offset), text.color.0);
+                    let pos = ink.project(pos, offset);
+                    if text.markdown {
+                        Markdown::new(fonts, text.font, text.size.0, text.scale * ink.camera.zoom, &text.content)
+                            .draw(drawing, pos, text.color.0);
+                    } else {
+                        label.draw(drawing, &text.content, pos, text.color.0);
+                    }
                 }
             }
         }
@@ -409,7 +420,11 @@ fn draw_transport(
 
 /// Canvas layout extent for hit-testing, culling and Live Board inspection.
 pub(crate) fn measure_canvas_text(font: &CanvasFonts, text: &Text) -> Vector2 {
-    Label::new(font, text.font, text.size.0, text.scale).measure(&text.content)
+    if text.markdown {
+        Markdown::new(font, text.font, text.size.0, text.scale, &text.content).extent
+    } else {
+        Label::new(font, text.font, text.size.0, text.scale).measure(&text.content)
+    }
 }
 
 
@@ -936,6 +951,34 @@ impl CanvasRenderer {
     }
 }
 
+pub(crate) fn draft_caret_at(fonts: &CanvasFonts, draft: &TextDraft, state: &State, at: Vector2, inside_only: bool) -> Option<usize> {
+    let at = at - draft.text.position?;
+    let label = Label::new(fonts, state.font, state.text_size.0, draft.text.scale);
+    let source = &draft.text.content;
+    let rich = draft.text.markdown.then(|| Markdown::new(fonts, state.font, state.text_size.0, draft.text.scale, source));
+    let bounds = rich.as_ref().map_or_else(|| label.measure(source), |layout| layout.extent);
+    let pad = 4. / state.camera.zoom;
+    if inside_only && (at.x < -pad || at.y < -pad || at.x > bounds.x.max(label.size / 2.) + pad || at.y > bounds.y + pad) {
+        return None;
+    }
+    if let Some(layout) = rich { return Some(layout.source_at(at)); }
+    let row = (at.y / label.line_height).floor().max(0.) as usize;
+    let mut line_start = 0;
+    for (i, line) in source.split('\n').enumerate() {
+        if i == row || line_start + line.len() == source.len() {
+            let mut left = 0.;
+            for (offset, ch) in line.char_indices() {
+                let right = label.line_width(&line[..offset + ch.len_utf8()]);
+                if at.x < (left + right) / 2. { return Some(line_start + offset); }
+                left = right;
+            }
+            return Some(line_start + line.len());
+        }
+        line_start += line.len() + 1;
+    }
+    Some(source.len())
+}
+
 fn draw_text_draft(
     drawing: &mut impl RaylibDraw,
     fonts: &CanvasFonts,
@@ -949,7 +992,10 @@ fn draw_text_draft(
     let size = label.size;
     let spacing = label.spacing;
     let content = &draft.text.content;
-    let extent = label.measure(content);
+    let markdown = draft.text.markdown.then(|| Markdown::new(fonts, state.font, state.text_size.0, draft.text.scale, content));
+    let extent = markdown.as_ref().map_or_else(|| label.measure(content), |layout| layout.extent);
+    let selection = draft.selection();
+    let select_all = selection.as_ref().is_some_and(|range| range.start == 0 && range.end == content.len());
     let line_width = (extent.x + spacing).max(size / 2.0);
     let ink = Color::new(0, 67, 206, 255);
     let pad = (4.0 / state.camera.zoom).min(size / 2.0);
@@ -959,8 +1005,8 @@ fn draw_text_draft(
         line_width + 2.0 * pad,
         extent.y.max(size) + 2.0 * pad,
     );
-    if draft.target.is_some() || draft.select_all {
-        let background = if draft.select_all {
+    if draft.target.is_some() || select_all {
+        let background = if select_all {
             ink
         } else {
             state.drawing.background_color.0
@@ -968,17 +1014,34 @@ fn draw_text_draft(
         drawing.draw_rectangle_rec(frame, background);
         drawing.draw_rectangle_lines_ex(frame, 2.0 / state.camera.zoom, ink);
     }
-    label.draw(
-        drawing,
-        content,
-        pos,
-        if draft.select_all {
-            Color::WHITE
-        } else {
-            state.text_color.0
-        },
-    );
-    if !draft.select_all {
+    let selection_ink = Color::new(120, 165, 255, 110);
+    let color = if select_all { Color::WHITE } else { state.text_color.0 };
+    if let Some(markdown) = markdown {
+        if let Some(range) = selection.filter(|_| !select_all) {
+            markdown.highlight(drawing, pos, range, selection_ink);
+        }
+        markdown.draw(drawing, pos, color);
+        if !select_all {
+            let (caret, height) = markdown.caret(draft.cursor);
+            drawing.draw_line_ex(pos + caret, pos + caret + rvec2(0., height), 2. / state.camera.zoom, ink);
+        }
+        return;
+    }
+    if let Some(range) = selection.filter(|_| !select_all) {
+        let mut start = 0;
+        for (y, line) in label.lines(content) {
+            let begin = range.start.max(start);
+            let end = range.end.min(start + line.len());
+            if begin < end {
+                let left = label.line_width(&line[..begin - start]);
+                let right = label.line_width(&line[..end - start]);
+                drawing.draw_rectangle_rec(rrect(pos.x + left, pos.y + y, right - left, size), selection_ink);
+            }
+            start += line.len() + 1;
+        }
+    }
+    label.draw(drawing, content, pos, color);
+    if !select_all {
         let before = &content[..draft.cursor];
         let line = before.bytes().filter(|&byte| byte == b'\n').count();
         let prefix = before.rsplit('\n').next().unwrap_or_default();

@@ -183,6 +183,11 @@ pub(crate) fn run_in_context(
         "Plex Mono",
         48,
     );
+    let [plex_bold, plex_italic, plex_bold_italic] = [
+        (&include_bytes!("../assets/ibm-plex-sans-bold.ttf")[..], "Plex Sans Bold"),
+        (&include_bytes!("../assets/ibm-plex-sans-italic.ttf")[..], "Plex Sans Italic"),
+        (&include_bytes!("../assets/ibm-plex-sans-bold-italic.ttf")[..], "Plex Sans Bold Italic"),
+    ].map(|(data, name)| load_font(rl, data, name, 48));
     let emoji = load_font(rl, crate::gui::text::EMOJI_FONT, "Noto Emoji", 48);
     style_widgets(rl, &ui_font);
 
@@ -319,18 +324,23 @@ pub(crate) fn run_in_context(
     let mut color_picker_info: Option<GuiColorPickerInfo> = None;
     let mut background_picker: Option<GuiColorPickerInfo> = None;
     let mut background_before = None;
+    let mut selection_color: Option<SelectionColor> = None;
 
     let font = crate::render::CanvasFonts {
         pixel: rl.get_font_default(),
         plex: &plex_sans,
         plex_serif: &plex_serif,
         plex_mono: &plex_mono,
+        plex_bold: &plex_bold,
+        plex_italic: &plex_italic,
+        plex_bold_italic: &plex_bold_italic,
         emoji: &emoji,
     };
 
     let measure_text = |text: &Text| measure_canvas_text(&font, text);
 
     let mut left_was_down = false;
+    let mut text_select_gesture = false;
     let mut middle_gesture = CanvasGesture::default();
     let mut last_pan_mouse = last_mouse_pos;
     let mut right_gesture = CanvasGesture::default();
@@ -396,13 +406,15 @@ pub(crate) fn run_in_context(
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
 
         ui.sync_history(&state.drawing);
-        let layout = ui.layout(
+        ui.sync_object_menu(&state);
+        let mut layout = ui.layout(
             screen_width,
             screen_height,
             &state,
             &brush,
             live_board_indicator(live_board.is_some()),
         );
+        add_text_formatting(&mut layout, &ui, &canvas, &state, rl);
         let over_chrome = layout.contains(simulated_mouse_pos);
         let workspace_pointer = if normal_session {
             workspace.pointer_frame(
@@ -562,6 +574,7 @@ pub(crate) fn run_in_context(
             }
             if escape_pressed {
                 if picker_is_open {
+                    selection_color = None;
                     close_color_picker(&mut color_picker_info, &mut color_picker_closed_this_frame);
                     if state.mode == Mode::PickingBackgroundColor {
                         state.mode = Mode::default();
@@ -579,11 +592,16 @@ pub(crate) fn run_in_context(
                     }
                 }
             }
-            if !state.using_text_tool_or_typing() && state.mode != Mode::UsingTool(Tool::Brush) {
+            if selection_color.is_none() && !state.using_text_tool_or_typing()
+                && state.mode != Mode::UsingTool(Tool::Brush)
+            {
                 color_picker_info = None;
             }
             let key_down = |key| simulated_key_down(rl, key);
             let backspace_down = key_down(KeyboardKey::KEY_BACKSPACE);
+            let search_backspace = overlay_keys.pressed(&key_down, KeyboardKey::KEY_BACKSPACE)
+                || (!state.is_playing_inputs && rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE));
+            let was_searching = ui.searching_locations();
             let keyboard_action = if capturing {
                 None
             } else {
@@ -608,16 +626,12 @@ pub(crate) fn run_in_context(
                 })
             });
 
-            if right_pressed
-                && !escape_pressed
-                && !canvas_left_down
-                && (state.mode == Mode::UsingTool(Tool::Brush) || state.using_text_tool_or_typing())
-            {
-                color_picker_info = Some(GuiColorPickerInfo::new(
-                    state.mouse_pos,
-                    screen_width,
-                    screen_height,
-                ));
+            if right_pressed && !escape_pressed && !canvas_left_down && !picker_is_open {
+                if !ui.open_object_menu(state.mouse_pos, &state)
+                    && (state.mode == Mode::UsingTool(Tool::Brush) || state.using_text_tool_or_typing())
+                {
+                    color_picker_info = Some(GuiColorPickerInfo::new(state.mouse_pos, screen_width, screen_height));
+                }
             }
 
             // color picker closer check
@@ -669,6 +683,11 @@ pub(crate) fn run_in_context(
                 canvas.edit_text(&mut state, TextInput::Commit);
                 color_picker_info = None;
             }
+            let searching = ui.searching_locations();
+            if searching && state.mode == Mode::TypingText {
+                canvas.edit_text(&mut state, TextInput::Commit);
+                color_picker_info = None;
+            }
             let typing = state.mode == Mode::TypingText;
             if typing {
                 keys.pressed.retain(|cmd| {
@@ -682,13 +701,52 @@ pub(crate) fn run_in_context(
                 });
                 keys.held.clear();
             }
+            let menu_paste = menu_commands.contains(&PressCommand::Paste);
             for command in menu_commands {
                 if !keys.pressed.contains(&command) {
                     keys.pressed.push(command);
                 }
             }
             let mut text_key = overlay_keys.text_input(&key_down);
-            let picker_color = if state.mode == Mode::PickingBackgroundColor {
+            if searching || was_searching {
+                let paste = menu_paste || (command_modifier && keys.pressed.contains(&PressCommand::Paste));
+                keys.pressed.retain(|cmd| *cmd == PressCommand::Quit);
+                keys.held.clear();
+                if searching && !capturing && !picker_is_open {
+                    if paste {
+                        match clipboard.text() {
+                            Ok(text) => {
+                                for ch in text.lines().next().unwrap_or_default().chars().take(80) {
+                                    ui.edit_location_search(TextInput::Insert(ch));
+                                }
+                                last_activity = Instant::now();
+                            }
+                            Err(message) => notice.show(message),
+                        }
+                    } else if let Some(input) = text_key.take()
+                        && (!matches!(input, TextInput::Backspace) || search_backspace)
+                    {
+                        ui.edit_location_search(input);
+                        last_activity = Instant::now();
+                    }
+                    // Drain typed characters here so they never reach the canvas draft.
+                    let codepoints = if state.is_playing_inputs {
+                        std::mem::take(&mut state.replay_text_input)
+                    } else {
+                        std::iter::from_fn(get_char_pressed).collect()
+                    };
+                    if !command_modifier && !codepoints.is_empty() {
+                        for ch in codepoints.into_iter().filter_map(char::from_u32) {
+                            ui.edit_location_search(TextInput::Insert(ch));
+                        }
+                        last_activity = Instant::now();
+                    }
+                }
+                text_key = None;
+            }
+            let picker_color = if let Some(session) = &mut selection_color {
+                Some(&mut session.color)
+            } else if state.mode == Mode::PickingBackgroundColor {
                 Some(&mut state.drawing.background_color.0)
             } else if color_picker_info.is_some() {
                 Some(if typing || state.mode == Mode::UsingTool(Tool::Text) {
@@ -722,6 +780,7 @@ pub(crate) fn run_in_context(
                     ui.move_focused(&layout, delta);
                 }
             }
+            let extend_text_selection = key_down(KeyboardKey::KEY_LEFT_SHIFT) || key_down(KeyboardKey::KEY_RIGHT_SHIFT);
             let draft_command = typing && !keys.pressed.is_empty();
             if draft_command {
                 for command in keys.pressed.drain(..) {
@@ -734,8 +793,8 @@ pub(crate) fn run_in_context(
                             ),
                             Err(message) => notice.show(message),
                         }
-                    } else if let Some(draft) = canvas.text().filter(|d| d.select_all) {
-                        match clipboard.copy_text(&draft.text.content, test_options.is_some()) {
+                    } else if let Some(draft) = canvas.text() && let Some(range) = draft.selection() {
+                        match clipboard.copy_text(&draft.text.content[range], test_options.is_some()) {
                             Ok(()) if command == PressCommand::CutSelection => {
                                 canvas.edit_text(&mut state, TextInput::Delete)
                             }
@@ -754,6 +813,14 @@ pub(crate) fn run_in_context(
                 start_time.saturating_duration_since(last_pointer_update)
             };
             last_pointer_update = start_time;
+            if !canvas_left_down { text_select_gesture = false; }
+            if canvas_left_down && (left_pressed || text_select_gesture) {
+                let caret = canvas.text().and_then(|draft| crate::render::draft_caret_at(&font, draft, &state, mouse_drawing_pos, left_pressed));
+                if let Some(caret) = caret {
+                    canvas.point_text_caret(caret, text_select_gesture || extend_text_selection);
+                    text_select_gesture = true;
+                }
+            }
             let activated_card = canvas.update_pointer(
                 &mut state,
                 &brush,
@@ -791,7 +858,7 @@ pub(crate) fn run_in_context(
                     if matches!(input, TextInput::Commit) {
                         color_picker_info = None;
                     }
-                    canvas.edit_text(&mut state, input);
+                    canvas.edit_text_selecting(&mut state, input, extend_text_selection);
                 } else if !draft_command {
                     let codepoint = if state.is_playing_inputs {
                         (!state.replay_text_input.is_empty())
@@ -858,11 +925,16 @@ pub(crate) fn run_in_context(
                         | PressCommand::SaveAs
                         | PressCommand::Load
                         | PressCommand::Quit
-                ) && let Some(before) = background_before.take()
-                {
-                    state.drawing.commit_background_with_undo(before);
-                    if state.mode == Mode::PickingBackgroundColor {
-                        state.mode = Mode::default();
+                ) {
+                    if let Some(session) = selection_color.take() {
+                        session.commit(&mut state);
+                        color_picker_info = None;
+                    }
+                    if let Some(before) = background_before.take() {
+                        state.drawing.commit_background_with_undo(before);
+                        if state.mode == Mode::PickingBackgroundColor {
+                            state.mode = Mode::default();
+                        }
                     }
                 }
                 if matches!(command, PressCommand::RestoreHistory(_)) {
@@ -1097,7 +1169,7 @@ pub(crate) fn run_in_context(
                 wheel
             };
             if resize_text {
-                apply_mouse_wheel_text_size(mouse_wheel_diff, &mut state.text_size);
+                apply_mouse_wheel_text_size(mouse_wheel_diff * 3., &mut state.text_size);
             } else if state.mode == Mode::UsingTool(Tool::Brush) && keys.control {
                 apply_mouse_wheel_brush_size(mouse_wheel_diff, &mut brush);
             } else if mouse_wheel_diff != 0.0 {
@@ -1113,6 +1185,21 @@ pub(crate) fn run_in_context(
                         state.camera.target = rvec2(location.x, location.y);
                         state.camera.zoom = location.zoom;
                         navigation = Navigation::from_camera(&state.camera);
+                    }
+                }
+                Some(UiAction::ToggleLocationFavourite(index)) => {
+                    state.drawing.toggle_location_favourite(index);
+                }
+                Some(UiAction::TextFormat(format)) => canvas.format_text(format),
+                Some(UiAction::EditSelectedText) => canvas.edit_selected_text(&mut state),
+                Some(UiAction::FitSelection) => navigation.fit(
+                    state.selected_things.iter().filter_map(|&key| state.drawing.thing(key)?.bounding_box(&measure_text).map(|bounds| bounds.rect())),
+                    rvec2(screen_width, screen_height),
+                ),
+                Some(UiAction::EditSelectionColor) => {
+                    selection_color = SelectionColor::from_selection(&state);
+                    if selection_color.is_some() {
+                        color_picker_info = Some(GuiColorPickerInfo::new(state.mouse_pos, screen_width, screen_height));
                     }
                 }
                 Some(UiAction::OpenToolColor) => {
@@ -1143,6 +1230,9 @@ pub(crate) fn run_in_context(
                 Some(UiAction::Zoom(delta)) => navigation.zoom(f64::from(delta), Vector2::zero()),
                 Some(UiAction::ResetZoom) => navigation.reset_zoom(),
                 _ => {}
+            }
+            if color_picker_info.is_none() && let Some(session) = selection_color.take() {
+                session.commit(&mut state);
             }
             if state.mode == Mode::PickingBackgroundColor {
                 background_before.get_or_insert(state.drawing.background_color.0);
@@ -1182,6 +1272,7 @@ pub(crate) fn run_in_context(
             || middle_gesture.canvas_owned
             || right_gesture.canvas_owned
             || canvas.text().is_some()
+            || selection_color.is_some()
             || background_before.is_some()
             || state.is_playing_inputs
             || state.is_recording_inputs;
@@ -1263,6 +1354,7 @@ pub(crate) fn run_in_context(
         ui.sync_history(&state.drawing);
         let indicator = live_board_indicator(sharing);
         let mut layout = ui.layout(screen_width, screen_height, &state, &brush, indicator);
+        add_text_formatting(&mut layout, &ui, &canvas, &state, rl);
         let preview_id = if !workspace_pointer.over_panel
             && color_picker_info.is_none()
             && background_before.is_none()
@@ -1405,7 +1497,9 @@ pub(crate) fn run_in_context(
                     state.drawing.background_color.0,
                 );
             } else if let Some(picker) = color_picker_info {
-                if state.using_text_tool_or_typing() {
+                if let Some(session) = &mut selection_color {
+                    session.color = draw_color_picker(&mut drawing, &ui_font, picker, "Selection colour", session.color);
+                } else if state.using_text_tool_or_typing() {
                     state.text_color.0 = draw_color_picker(
                         &mut drawing,
                         &ui_font,
@@ -1487,6 +1581,10 @@ pub(crate) fn run_in_context(
         }
 
         if quit && !canvas.pointer_down() {
+            if let Some(session) = selection_color.take() {
+                session.commit(&mut state);
+                color_picker_info = None;
+            }
             if let Some(before) = background_before.take() {
                 state.drawing.commit_background_with_undo(before);
             }
@@ -1557,6 +1655,29 @@ pub(crate) fn run_in_context(
             )
         {
             return false;
+        }
+    }
+}
+
+struct SelectionColor {
+    targets: Vec<crate::document::ThingKey>,
+    initial: Color,
+    color: Color,
+}
+
+impl SelectionColor {
+    fn from_selection(state: &State) -> Option<Self> {
+        let mut colours = state.selected_things.iter().filter_map(|&key| {
+            Some((key, state.drawing.thing(key)?.editable_color()?))
+        });
+        let (first, initial) = colours.next()?;
+        let targets = std::iter::once(first).chain(colours.map(|(key, _)| key)).collect();
+        Some(Self { targets, initial, color: initial })
+    }
+
+    fn commit(self, state: &mut State) {
+        if self.color != self.initial {
+            state.drawing.commit_batch(self.targets.into_iter().map(|key| crate::drawing::BoardEdit::SetColor(key, self.color)).collect());
         }
     }
 }
@@ -1840,7 +1961,16 @@ fn apply_mouse_wheel_brush_size(mouse_wheel_diff: f32, brush: &mut Brush) {
     brush.brush_size += mouse_wheel_diff * mouse_wheel_amplifying;
 }
 
+fn add_text_formatting(layout: &mut Layout, ui: &WhiteboardUi, canvas: &Canvas, state: &State, rl: &RaylibHandle) {
+    if !ui.is_clean() && let Some(draft) = canvas.text() && let Some(at) = draft.text.position {
+        let anchor = rl.get_world_to_screen2D(at, state.camera);
+        let height = state.text_size.0 as f32 * draft.text.scale * state.camera.zoom;
+        layout.add_text_formatting(anchor, height, draft.pending_format());
+    }
+}
+
 fn apply_mouse_wheel_text_size(mouse_wheel_diff: f32, current_text_size: &mut TextSize) {
+    if mouse_wheel_diff == 0. { return; }
     let step = (mouse_wheel_diff.abs().round() as u32).max(1);
     if mouse_wheel_diff > 0.0 {
         current_text_size.0 = current_text_size.0.saturating_add(step);
@@ -1875,6 +2005,7 @@ impl CanvasGesture {
 #[derive(Default)]
 struct OverlayKeys {
     held: HashMap<KeyboardKey, bool>,
+    text_enter_down: bool,
 }
 
 impl OverlayKeys {
@@ -1909,8 +2040,12 @@ impl OverlayKeys {
                 input = Some(action);
             }
         }
-        if key_down(KEY_ENTER) {
-            Some(TextInput::Commit)
+        let shift = key_down(KEY_LEFT_SHIFT) || key_down(KEY_RIGHT_SHIFT);
+        let enter = key_down(KEY_ENTER);
+        let enter_pressed = enter && !self.text_enter_down;
+        self.text_enter_down = enter;
+        if enter_pressed {
+            Some(if shift { TextInput::Newline } else { TextInput::Commit })
         } else if select_all {
             Some(TextInput::SelectAll)
         } else if key_down(KEY_BACKSPACE) {

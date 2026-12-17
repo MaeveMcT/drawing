@@ -78,6 +78,10 @@ For styling, `add_text` accepts an optional `font`, and `set_text_style` changes
 
 Inspect `details.font`, `details.size`, `details.rgba`, and `bounds` after applying. Changing one label’s style does not restyle its group.
 
+**Canvas Markdown:** `add_text` and `set_text` accept `markdown: true`, e.g. `{"op":"add_text","at":[20,80],"text":"# Notes\n- **Retry**","markdown":true}`. Canvas text supports headings, bold, italics, simple lists and inline code; it does not render HTML. Inspection returns the source in `text`, the rendered `bounds`, and `markdown: true` for formatted objects. `set_text` preserves the existing mode if `markdown` is omitted; pass `false` for plain text. The contextual draft toolbar and an in-progress draft are user-only; ask the user to finish editing before applying an edit to the object.
+
+**Selection context menu:** Right-click with objects selected to fit the selection, cut/copy, reorder layers, edit a single text object, or change text and stroke/shape colours. For an API colour edit, apply `{"op":"set_object_color","id":"OBJECT_ID","color":[32,64,100,255]}` and verify `details.rgba`. It targets one text or stroke per operation, not its group; use one batch for multiple objects. Images and cards do not support this operation. For stacking or fitting use `reorder` or `focus_objects`; the clipboard and the choice of tools remain user-controlled.
+
 ### Geometry and imports
 
 | Operation | Fields and effect |
@@ -117,7 +121,8 @@ For example, send `[{"op":"add_text","at":[20,80],"text":"Act I"},{"op":"focus_o
 ### Board appearance, saved locations, and undo
 
 - `set_background` takes `color: [r,g,b,a]`; verify `context.background_rgba` with `board inspect`.
-- `board locations` lists saved camera positions and their zero-based `index` values; follow `next_offset` with `--offset`. Use `add_location` with `at: [x,y]`, `zoom`, and optional `name`, or `rename_location` with `index` and `name`. Use the revision from that listing and inspect again after editing. Saving a location doesn't move the user's camera.
+- `board locations` lists saved camera positions and their zero-based `index` values; follow `next_offset` with `--offset`. Use `add_location` with `at: [x,y]`, `zoom`, and optional `name`, or `rename_location` with `index` and `name`. To star an existing location, send `{"op":"set_location_favourite","index":0,"favourite":true}` with its actual index; use `false` to unstar. Use the revision from that listing and inspect again after editing: `favourite: true` marks a favourite, and an omitted field means false. Favouriting is saved and undoable. Neither saving nor starring a location moves the camera.
+- In **Locations** (**F3** by default), the search field filters names and generated labels as you type, ignoring case. The star next to each row toggles its favourite status. Favourites appear first, but view order and filtering never change the API indices or pagination. Panel search is local UI only; Ask Pi and Live Board clients can filter the snapshot/list locally or ask the user to use the search field.
 - Use `board undo --revision N` or `board redo --revision N` only when requested or when reverting your own just-applied batch at its returned revision. Undo goes to the parent; redo follows the last-used branch of the board’s shared history. Inspect again to verify the result. Alternate branches, arbitrary jumps and hover previews are user-only: ask the user to open **Edit → History**, use a branch marker and **Browse** if needed, and click the desired state. Inspect after the user restores it; hover alone doesn't change the snapshot or revision.
 - Project boards autosave edits and the history position in batches; let the user confirm **Saved** in the window title before force-closing. Ordinary drawings opened by the user need a manual save; their separate autosave is for crash recovery.
 

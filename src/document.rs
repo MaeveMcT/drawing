@@ -168,6 +168,14 @@ impl Thing {
         }
     }
 
+    pub(crate) fn editable_color(&self) -> Option<Color> {
+        match &self.kind {
+            Renderable::Stroke(stroke) => Some(stroke.color),
+            Renderable::Text(text) => Some(text.color.0),
+            _ => None,
+        }
+    }
+
     pub fn bounding_box(&self, measure_text: &impl Fn(&Text) -> Vector2) -> Option<BoundingBox2D> {
         match &self.kind {
             Renderable::Stroke(stroke) => {
@@ -284,6 +292,7 @@ pub(crate) enum Action {
         before: Text,
         after: Text,
     },
+    StrokeColor { key: ThingKey, before: Color, after: Color },
     BoardMetadata {
         before: Box<crate::board_metadata::BoardMetadata>,
         after: Box<crate::board_metadata::BoardMetadata>,
@@ -300,6 +309,11 @@ pub(crate) enum Action {
         index: usize,
         before: String,
         after: String,
+    },
+    SetLocationFavourite {
+        index: usize,
+        before: bool,
+        after: bool,
     },
 }
 
@@ -318,10 +332,13 @@ impl Action {
             Self::MoveThings(..) | Self::TranslateThings(..) => "Move objects",
             Self::ResizeThings(_) => "Resize objects",
             Self::EditText { .. } => "Edit text",
+            Self::StrokeColor { .. } => "Change stroke colour",
             Self::BoardMetadata { .. } => "Edit board details",
             Self::BoardBackground { .. } => "Change background",
             Self::AddLocation { .. } => "Save location",
             Self::RenameLocation { .. } => "Rename location",
+            Self::SetLocationFavourite { after: true, .. } => "Favourite location",
+            Self::SetLocationFavourite { after: false, .. } => "Unfavourite location",
         }
     }
 }
@@ -329,6 +346,8 @@ impl Action {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct Text {
     pub content: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markdown: bool,
     pub position: Option<Vector2>,
     #[serde(default)]
     pub size: TextSize,
@@ -346,6 +365,8 @@ pub(crate) struct Text {
 pub struct Location {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favourite: bool,
     pub x: f32,
     pub y: f32,
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
@@ -360,6 +381,7 @@ impl Location {
     pub fn new(center: Vector2, zoom: f32) -> Self {
         Self {
             name: String::new(),
+            favourite: false,
             x: center.x,
             y: center.y,
             zoom,

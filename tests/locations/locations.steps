@@ -2,7 +2,13 @@
 key N
 key N
 click 544 40 # open Locations
-click 1152 134 # return to origin
+click 1152 170 # return to origin
 key U # explicitly mark origin again
-click 1152 170 # jump to second area
+click 1238 206 # favourite the second area without navigating
+click 1130 134 # focus Search locations
+key U # a canvas shortcut is ignored while searching
+type "location 03" # search by the generated label
+click 1152 170 # jump to the sole match (origin)
+click 1238 134 # clear search
+click 1152 170 # favourite is first and jumps to the second area
 click 1260 90 # close Locations

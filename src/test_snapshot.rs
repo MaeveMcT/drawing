@@ -61,6 +61,8 @@ impl<'a> From<&'a Stroke> for SnapshotStroke<'a> {
 #[derive(Debug, Serialize, PartialEq)]
 struct SnapshotText<'a> {
     content: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    markdown: bool,
     position: Option<Vector2>,
     size: TextSize,
     color: TextColor,
@@ -74,6 +76,7 @@ impl<'a> From<&'a Text> for SnapshotText<'a> {
     fn from(text: &'a Text) -> Self {
         Self {
             content: &text.content,
+            markdown: text.markdown,
             position: text.position,
             size: text.size,
             color: text.color,

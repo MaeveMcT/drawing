@@ -18,6 +18,7 @@ mod icons;
 mod input;
 mod live_board;
 mod live_board_ui;
+mod markdown;
 mod media;
 mod menus;
 mod navigation;
