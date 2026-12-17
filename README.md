@@ -270,6 +270,8 @@ To inspect a replay interactively, run it in debug mode:
 cargo run -- test --replay-path tests/draw_with_color_change/draw_with_color_change.rae --debug-replay
 ```
 
+Playback uses recorded mouse positions, buttons, and scrolling without moving your system cursor. You can use the mouse for debugger controls while paused.
+
 The panel shows the last and next decoded events, held inputs, recorded pointer, and frame progress. **Stats** and **Bounds** can be toggled while paused or finished without advancing the replay. To run through a particular zero-based frame and pause after its update:
 
 ```sh

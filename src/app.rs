@@ -314,9 +314,6 @@ pub(crate) fn run_in_context(
                     .unwrap_or_else(|err| panic!("{}: {err}", replay_path.display()));
             }
             play_replay(&mut state);
-            if replay_debugger.is_none() {
-                replay_input.restore_for_playback();
-            }
         } else if test_options.is_some() {
             panic!("Could not load replay {}", replay_path.display());
         } else {
@@ -339,7 +336,7 @@ pub(crate) fn run_in_context(
     let mut workspace = crate::workspace::Workspace::default();
     let mut dismissing_panel = false;
     let mut preview_borderless = false;
-    let mut last_mouse_pos = if replay_debugger.is_some() || background {
+    let mut last_mouse_pos = if state.is_playing_inputs || background {
         state.mouse_pos
     } else {
         rl.get_mouse_position()
@@ -421,12 +418,20 @@ pub(crate) fn run_in_context(
         }
         state.camera.offset = rvec2(screen_width / 2, screen_height / 2);
 
-        let live_mouse_pos = rl.get_mouse_position();
+        let replay_update = did_simulate && state.is_playing_inputs;
+        let live_mouse = (replay_update && !background).then(crate::replay::ReplayMouse::capture_live);
+        if replay_update {
+            if let Some(debugger) = &replay_debugger {
+                debugger.restore_virtual_input(background);
+            } else {
+                replay_input.restore_for_playback(true);
+            }
+        }
         let replay_mouse_pos = replay_debugger.as_ref().map(|debugger| {
             let (x, y) = debugger.mouse_position();
             rvec2(x, y)
         });
-        let simulated_mouse_pos = replay_mouse_pos.unwrap_or(live_mouse_pos);
+        let simulated_mouse_pos = replay_mouse_pos.unwrap_or_else(|| rl.get_mouse_position());
         let mouse_drawing_pos = rl.get_screen_to_world2D(simulated_mouse_pos, state.camera);
 
         ui.sync_history(&state.drawing);
@@ -1610,12 +1615,16 @@ pub(crate) fn run_in_context(
                     ReplayDebugView {
                         state: &state,
                         events: &automation_events,
-                        mouse: live_mouse_pos,
                         keys,
                     },
                     &mut tools,
                 );
                 lock_widgets(&mut drawing, false);
+            }
+            // EndDrawing polls the OS. Give it the real pointer as a starting
+            // point even if the user doesn't move between debugger steps.
+            if let Some(mouse) = live_mouse {
+                mouse.apply();
             }
         }
 
@@ -1658,19 +1667,6 @@ pub(crate) fn run_in_context(
                 &automation_events,
             ) {
                 return false;
-            }
-            if debugger.should_simulate() {
-                if background {
-                    debugger.restore_virtual_input();
-                } else {
-                    let (x, y) = debugger.mouse_position();
-                    rl.set_mouse_position(rvec2(x, y));
-                    debugger.restore_held_input();
-                }
-            } else if !background {
-                if let Some((x, y)) = debugger.take_user_mouse_position_to_restore() {
-                    rl.set_mouse_position(rvec2(x, y));
-                }
             }
         } else if state.is_playing_inputs
             && replay_inputs(
@@ -2116,7 +2112,6 @@ fn close_color_picker(
 struct ReplayDebugView<'a> {
     state: &'a State,
     events: &'a [AutomationEvent],
-    mouse: Vector2,
     keys: &'a Shortcuts,
 }
 
@@ -2127,12 +2122,10 @@ fn draw_replay_debugger(
     ReplayDebugView {
         state,
         events,
-        mouse,
         keys,
     }: ReplayDebugView<'_>,
     tools: &mut DebugTools,
 ) {
-    type ReplayControl = fn(&mut ReplayDebugger, (f32, f32));
     let panel = rrect(
         16,
         drawing.get_screen_height() - 132,
@@ -2192,30 +2185,14 @@ fn draw_replay_debugger(
     );
 
     if debugger.is_paused() {
-        let buttons: [(&str, ReplayCommand, ReplayControl); 4] = [
-            (
-                "Frame",
-                ReplayCommand::StepFrame,
-                ReplayDebugger::step_frame_from_ui,
-            ),
-            (
-                "Event",
-                ReplayCommand::StepEvent,
-                ReplayDebugger::step_event_from_ui,
-            ),
-            (
-                "Stroke",
-                ReplayCommand::StepStroke,
-                ReplayDebugger::step_mouse_stroke_from_ui,
-            ),
-            (
-                "Continue",
-                ReplayCommand::ToggleContinue,
-                ReplayDebugger::toggle_continue_from_ui,
-            ),
+        let buttons = [
+            ("Frame", ReplayCommand::StepFrame),
+            ("Event", ReplayCommand::StepEvent),
+            ("Stroke", ReplayCommand::StepStroke),
+            ("Continue", ReplayCommand::ToggleContinue),
         ];
         let width = (panel.width - 48.0) / 4.0;
-        for (index, (label, command, action)) in buttons.into_iter().enumerate() {
+        for (index, (label, command)) in buttons.into_iter().enumerate() {
             let hint = keys.replay_label(command);
             let label = if hint == "Unbound" {
                 label.to_string()
@@ -2229,7 +2206,7 @@ fn draw_replay_debugger(
                 34.0,
             );
             if gui_button(drawing, bounds, &label) {
-                action(debugger, (mouse.x, mouse.y));
+                debugger.command_from_ui(command);
             }
         }
     } else {

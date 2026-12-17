@@ -182,4 +182,4 @@ Inspect the card with `board inspect --id ID` for `details.preview` (`closed`, `
 
 Omitting `color` uses opaque black. Metadata saves with the drawing and is undoable; its HTTP(S) links are references only, not fetched or opened by the edit.
 
-Send 1–128 edits per batch within the 64 KiB request limit. Use the app UI for the system clipboard and playback. Live Board accepts drawing edits and explicit reloads of approved previews, not shell commands. Rejected batches make no changes.
+Send 1–128 edits per batch within the 64 KiB request limit. Use the app UI for the system clipboard and playback. Replay is user-only: ask the user to use Play recording. Mouse movement, clicks and scrolling do not change replayed input. The user can operate the debugger with the live mouse while paused. Live Board accepts drawing edits and explicit reloads of approved previews, not shell commands. Rejected batches make no changes.

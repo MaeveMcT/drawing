@@ -131,7 +131,12 @@ fn play_event(state: &mut State, event: &AutomationEvent) {
     );
     if event.get_type() == INPUT_TEXT_CODEPOINT {
         state.replay_text_input.push(event.params()[0] as u32);
-    } else {
+    } else if !matches!(
+        event.get_type(),
+        INPUT_MOUSE_BUTTON_DOWN | INPUT_MOUSE_BUTTON_UP | INPUT_MOUSE_POSITION | INPUT_MOUSE_WHEEL
+    ) {
+        // Mouse events are applied together at simulation time, not while
+        // scheduling. Leave the polled pointer available to the debugger.
         event.play();
     }
     state.current_play_frame += 1;
@@ -181,10 +186,11 @@ pub fn replay_inputs(
     // the next update, so only finish if the queue was already exhausted.
     if state.current_play_frame == automation_events.len() {
         *input = RecordedInput::default();
-        input.restore_buttons_and_keys(true);
+        input.restore_keys(true);
+        input.mouse.apply_buttons();
         return finish_replay(state, test_options);
     }
-    play_raw_event(INPUT_MOUSE_WHEEL, [0; 4]);
+    input.begin_frame();
     while state.current_play_frame < automation_events.len()
         && state.play_frame_counter == automation_events[state.current_play_frame].frame() as usize
     {
@@ -192,7 +198,6 @@ pub fn replay_inputs(
         input.observe_event(event);
         play_event(state, event);
     }
-    input.restore_for_playback();
     state.play_frame_counter += 1;
     false
 }
@@ -236,7 +241,6 @@ pub struct ReplayDebugger {
     input: RecordedInput,
     pending_finish: bool,
     waiting_for_ui_mouse_release: bool,
-    user_mouse_position_to_restore: Option<(f32, f32)>,
     finished: bool,
 }
 
@@ -252,7 +256,6 @@ impl ReplayDebugger {
             input: RecordedInput::default(),
             pending_finish: false,
             waiting_for_ui_mouse_release: false,
-            user_mouse_position_to_restore: None,
             finished: false,
         }
     }
@@ -284,8 +287,8 @@ impl ReplayDebugger {
 
     pub fn mouse_position(&self) -> (f32, f32) {
         (
-            self.input.mouse_position.0 as f32,
-            self.input.mouse_position.1 as f32,
+            self.input.mouse.position.0 as f32,
+            self.input.mouse.position.1 as f32,
         )
     }
 
@@ -297,14 +300,9 @@ impl ReplayDebugger {
             .unwrap_or(false)
     }
 
-    /// Restore recorded holds between debugger updates without consuming live
-    /// debugger shortcuts such as F5 to pause.
-    pub fn restore_held_input(&self) {
-        self.input.restore_buttons_and_keys(false);
-    }
-
-    pub fn restore_virtual_input(&self) {
-        self.input.restore_for_playback();
+    pub fn restore_virtual_input(&self, background: bool) {
+        // Preserve live debugger shortcuts such as F5 in interactive mode.
+        self.input.restore_for_playback(background);
     }
 
     pub fn step_frame(&mut self) {
@@ -322,7 +320,7 @@ impl ReplayDebugger {
     pub fn step_mouse_stroke(&mut self) {
         if !self.finished && self.step.is_none() {
             self.step = Some(DebugStep::MouseStroke);
-            self.mouse_stroke_started = self.input.held_mouse_buttons[MOUSE_BUTTON_LEFT as usize];
+            self.mouse_stroke_started = self.input.mouse.buttons[MOUSE_BUTTON_LEFT as usize];
         }
     }
 
@@ -337,39 +335,9 @@ impl ReplayDebugger {
         }
     }
 
-    pub fn step_frame_from_ui(&mut self, mouse_position: (f32, f32)) {
-        self.step_frame();
-        self.wait_for_ui_mouse_release(mouse_position);
-    }
-
-    pub fn step_event_from_ui(&mut self, mouse_position: (f32, f32)) {
-        self.step_event();
-        self.wait_for_ui_mouse_release(mouse_position);
-    }
-
-    pub fn step_mouse_stroke_from_ui(&mut self, mouse_position: (f32, f32)) {
-        self.step_mouse_stroke();
-        self.wait_for_ui_mouse_release(mouse_position);
-    }
-
-    pub fn toggle_continue_from_ui(&mut self, mouse_position: (f32, f32)) {
-        self.toggle_continue();
-        self.wait_for_ui_mouse_release(mouse_position);
-    }
-
-    pub fn take_user_mouse_position_to_restore(&mut self) -> Option<(f32, f32)> {
-        if self.step.is_none() && !self.simulation_needed {
-            self.user_mouse_position_to_restore.take()
-        } else {
-            None
-        }
-    }
-
-    fn wait_for_ui_mouse_release(&mut self, mouse_position: (f32, f32)) {
-        if self.step.is_some() {
-            self.waiting_for_ui_mouse_release = true;
-            self.user_mouse_position_to_restore = Some(mouse_position);
-        }
+    pub fn command_from_ui(&mut self, command: ReplayCommand) {
+        command.apply(self);
+        self.waiting_for_ui_mouse_release = self.step.is_some();
     }
 
     pub fn status(&self, state: &State, events: &[AutomationEvent]) -> [String; 3] {
@@ -399,7 +367,7 @@ impl ReplayDebugger {
         let last = event_label(consumed.checked_sub(1).and_then(|i| events.get(i)));
         let next = event_label(events.get(consumed));
         let held = self.input.held_labels();
-        let (x, y) = self.input.mouse_position;
+        let (x, y) = self.input.mouse.position;
         let stop = self
             .pause_at
             .map(|n| format!("    Break at {n}"))
@@ -427,16 +395,14 @@ impl ReplayDebugger {
 /// state before the editor or Raygui reads input for the next simulation.
 pub(crate) struct RecordedInput {
     held_keys: [bool; 512],
-    held_mouse_buttons: [bool; 8],
-    mouse_position: (i32, i32),
+    mouse: ReplayMouse,
 }
 
 impl Default for RecordedInput {
     fn default() -> Self {
         Self {
             held_keys: [false; 512],
-            held_mouse_buttons: [false; 8],
-            mouse_position: (0, 0),
+            mouse: ReplayMouse::default(),
         }
     }
 }
@@ -449,7 +415,8 @@ impl RecordedInput {
             .filter(|(_, held)| **held)
             .map(|(code, _)| key_name(code as i32))
             .chain(
-                self.held_mouse_buttons
+                self.mouse
+                    .buttons
                     .iter()
                     .enumerate()
                     .filter(|(_, held)| **held)
@@ -457,19 +424,18 @@ impl RecordedInput {
             )
             .collect()
     }
-    pub(crate) fn restore_for_playback(&self) {
-        self.restore_buttons_and_keys(true);
-        let position = unsafe { ffi::GetMousePosition() };
-        if (position.x, position.y) != (self.mouse_position.0 as f32, self.mouse_position.1 as f32)
-        {
-            play_raw_event(
-                INPUT_MOUSE_POSITION,
-                [self.mouse_position.0, self.mouse_position.1, 0, 0],
-            );
-        }
+
+    fn begin_frame(&mut self) {
+        // Unlike buttons and position, scroll deltas never carry over.
+        self.mouse.wheel = [0; 4];
     }
 
-    fn restore_buttons_and_keys(&self, release_unrecorded_keys: bool) {
+    pub(crate) fn restore_for_playback(&self, release_unrecorded_keys: bool) {
+        self.mouse.apply();
+        self.restore_keys(release_unrecorded_keys);
+    }
+
+    fn restore_keys(&self, release_unrecorded_keys: bool) {
         for (key, &held) in self.held_keys.iter().enumerate() {
             let key = key as i32;
             let current = unsafe { ffi::IsKeyDown(key) };
@@ -477,19 +443,6 @@ impl RecordedInput {
                 play_raw_event(
                     if held { INPUT_KEY_DOWN } else { INPUT_KEY_UP },
                     [key, 0, 0, 0],
-                );
-            }
-        }
-        for (button, &held) in self.held_mouse_buttons.iter().enumerate() {
-            let button = button as i32;
-            if held != unsafe { ffi::IsMouseButtonDown(button) } {
-                play_raw_event(
-                    if held {
-                        INPUT_MOUSE_BUTTON_DOWN
-                    } else {
-                        INPUT_MOUSE_BUTTON_UP
-                    },
-                    [button, 0, 0, 0],
                 );
             }
         }
@@ -508,14 +461,60 @@ impl RecordedInput {
                 }
             }
             INPUT_MOUSE_BUTTON_UP | INPUT_MOUSE_BUTTON_DOWN if input >= 0 => {
-                if let Some(held) = self.held_mouse_buttons.get_mut(input as usize) {
+                if let Some(held) = self.mouse.buttons.get_mut(input as usize) {
                     *held = event_type == INPUT_MOUSE_BUTTON_DOWN;
                 }
             }
+            INPUT_MOUSE_WHEEL => self.mouse.wheel = params,
             INPUT_MOUSE_POSITION => {
-                self.mouse_position = (input, params[1]);
+                self.mouse.position = (input, params[1]);
             }
             _ => {}
+        }
+    }
+}
+
+/// Swap Raylib's local pointer state without warping the OS cursor.
+#[derive(Default)]
+pub(crate) struct ReplayMouse {
+    buttons: [bool; 8],
+    position: (i32, i32),
+    wheel: [i32; 4],
+}
+
+impl ReplayMouse {
+    pub fn capture_live() -> Self {
+        let p = unsafe { ffi::GetMousePosition() };
+        Self {
+            buttons: std::array::from_fn(|i| unsafe { ffi::IsMouseButtonDown(i as i32) }),
+            position: (p.x.round() as i32, p.y.round() as i32),
+            // Discard live scroll rather than deferring it until a pause.
+            wheel: [0; 4],
+        }
+    }
+
+    pub fn apply(&self) {
+        self.apply_buttons();
+        play_raw_event(
+            INPUT_MOUSE_POSITION,
+            [self.position.0, self.position.1, 0, 0],
+        );
+        play_raw_event(INPUT_MOUSE_WHEEL, self.wheel);
+    }
+
+    fn apply_buttons(&self) {
+        for (button, &held) in self.buttons.iter().enumerate() {
+            let button = button as i32;
+            if held != unsafe { ffi::IsMouseButtonDown(button) } {
+                play_raw_event(
+                    if held {
+                        INPUT_MOUSE_BUTTON_DOWN
+                    } else {
+                        INPUT_MOUSE_BUTTON_UP
+                    },
+                    [button, 0, 0, 0],
+                );
+            }
         }
     }
 }
@@ -573,6 +572,7 @@ pub fn debug_replay_after_frame(
 
     // Remember the actual simulated frame even when F7 consumes just one
     // of several events sharing that frame, or finish_replay resets State.
+    debugger.input.begin_frame();
     debugger.scheduled_frame = Some(state.play_frame_counter);
     match step {
         DebugStep::Frame => {
@@ -711,7 +711,7 @@ mod tests {
         let mut state = State::default();
         let events = vec![];
 
-        debugger.step_frame_from_ui((12.0, 34.0));
+        debugger.command_from_ui(super::ReplayCommand::StepFrame);
         debug_replay_after_frame(&mut debugger, false, true, &mut state, &None, &events);
         assert!(!debugger.should_simulate());
 
@@ -722,10 +722,7 @@ mod tests {
         assert!(debugger.should_simulate());
 
         debug_replay_after_frame(&mut debugger, true, false, &mut state, &None, &events);
-        assert_eq!(
-            debugger.take_user_mouse_position_to_restore(),
-            Some((12.0, 34.0))
-        );
+        assert!(!debugger.should_simulate());
     }
 
     #[test]
@@ -736,14 +733,14 @@ mod tests {
         input.observe_input(INPUT_MOUSE_BUTTON_DOWN, [0, 0, 0, 0]);
         input.observe_input(INPUT_KEY_DOWN, [65, 0, 0, 0]);
 
-        assert_eq!(input.mouse_position, (123, 456));
-        assert!(input.held_mouse_buttons[0]);
+        assert_eq!(input.mouse.position, (123, 456));
+        assert!(input.mouse.buttons[0]);
         assert!(input.held_keys[65]);
 
         input.observe_input(INPUT_MOUSE_BUTTON_UP, [0, 0, 0, 0]);
         input.observe_input(INPUT_KEY_UP, [65, 0, 0, 0]);
 
-        assert!(!input.held_mouse_buttons[0]);
+        assert!(!input.mouse.buttons[0]);
         assert!(!input.held_keys[65]);
     }
 
@@ -765,13 +762,46 @@ mod tests {
         input.observe_input(INPUT_MOUSE_BUTTON_DOWN, [0; 4]);
         play_raw_event(INPUT_KEY_DOWN, [KEY_W as i32, 0, 0, 0]);
         play_raw_event(INPUT_MOUSE_POSITION, [90, 90, 0, 0]);
-        input.restore_for_playback();
+        play_raw_event(super::INPUT_MOUSE_WHEEL, [0, 3, 0, 0]);
+        play_raw_event(INPUT_MOUSE_BUTTON_DOWN, [1, 0, 0, 0]);
+        let live = super::ReplayMouse::capture_live();
+        input.restore_for_playback(true);
         let position = unsafe { ffi::GetMousePosition() };
         assert_eq!((position.x, position.y), (123.0, 456.0));
         assert!(unsafe { ffi::IsKeyDown(KEY_A as i32) });
         assert!(!unsafe { ffi::IsKeyDown(KEY_W as i32) });
         assert!(unsafe { ffi::IsMouseButtonDown(0) });
-        RecordedInput::default().restore_for_playback();
+        assert!(!unsafe { ffi::IsMouseButtonDown(1) });
+        assert_eq!(unsafe { ffi::GetMouseWheelMove() }, 0.0);
+        live.apply();
+        let position = unsafe { ffi::GetMousePosition() };
+        assert_eq!((position.x, position.y), (90.0, 90.0));
+        assert!(!unsafe { ffi::IsMouseButtonDown(0) });
+        assert!(unsafe { ffi::IsMouseButtonDown(1) });
+
+        // Scheduling a debugger step must not replace the paused UI pointer.
+        // The following empty frame must keep the recorded press but not scroll.
+        let mut debugger = ReplayDebugger::new();
+        let mut state = State::default();
+        let events = [
+            event(0, INPUT_MOUSE_POSITION, 123),
+            event(0, INPUT_MOUSE_BUTTON_DOWN, 0),
+            event(0, super::INPUT_MOUSE_WHEEL, -2),
+            event(2, INPUT_MOUSE_BUTTON_UP, 0),
+        ];
+        debugger.toggle_continue();
+        for (did_simulate, wheel) in [(false, -2.0), (true, 0.0)] {
+            debug_replay_after_frame(&mut debugger, did_simulate, false, &mut state, &None, &events);
+            assert_eq!(unsafe { ffi::GetMousePosition() }.x, 90.0);
+            play_raw_event(super::INPUT_MOUSE_WHEEL, [0, 3, 0, 0]);
+            debugger.restore_virtual_input(false);
+            assert_eq!(unsafe { ffi::GetMousePosition() }.x, 123.0);
+            assert!(unsafe { ffi::IsMouseButtonDown(0) });
+            assert!(!unsafe { ffi::IsMouseButtonDown(1) });
+            assert_eq!(unsafe { ffi::GetMouseWheelMove() }, wheel);
+            live.apply();
+        }
+        RecordedInput::default().restore_for_playback(true);
     }
 
     #[test]
