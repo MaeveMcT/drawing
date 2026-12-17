@@ -859,6 +859,7 @@ pub(crate) fn run_in_context(
                         || middle_gesture.canvas_owned,
                 },
                 pointer_elapsed,
+                renderer.prepared_index(),
                 &measure_text,
             );
             if let Some(key) = activated_card.filter(|_| media_live) {

@@ -411,6 +411,10 @@ impl Drawing {
             .or_insert(change);
     }
 
+    pub(crate) fn has_pending_changes(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
     pub fn take_changed(&mut self) -> Vec<ThingKey> {
         std::mem::take(&mut self.changed)
     }

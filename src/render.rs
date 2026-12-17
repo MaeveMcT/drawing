@@ -1,10 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::canvas::{selection_bounds, selection_handle, Canvas, TextDraft};
 use crate::document::{Renderable, Text, Thing, ThingKey};
 use crate::geometry::Camera2D;
 mod ink;
 mod markdown;
+mod selection;
 use ink::{Ink, WideMesh};
 use markdown::Markdown;
 use crate::drawing::Drawing;
@@ -201,36 +202,31 @@ mod text_tests {
     }
 }
 
+// Resolve overview detail and selection membership once, in stacking order.
+// A move changes only the offset, not which marks are above which objects.
+#[derive(Clone, Copy)]
+enum Paint {
+    Mark(Rectangle, Color),
+    Object(ThingKey),
+}
+
+#[derive(Clone, Copy)]
+struct PaintItem {
+    paint: Paint,
+    moving: bool,
+    rebased: bool,
+}
+
 fn draw_thing_at_offset(
     ink: &mut Ink,
     fonts: &CanvasFonts,
     drawing: &mut impl RaylibDraw,
     thing: &Thing,
     offset: Vector2,
-    bounds: Option<Rectangle>,
     image_texture: Option<&Texture2D>,
 ) {
     match &thing.kind {
-        Renderable::Stroke(stroke) => {
-            if let Some(bounds) = bounds {
-                match stroke_detail(bounds, stroke.brush_size, ink.logical_zoom) {
-                    StrokeDetail::Skip => return,
-                    StrokeDetail::Mark => {
-                        // Approximate coverage of a thin path, not a solid box.
-                        let span = bounds.width.min(bounds.height);
-                        let coverage = (2. * stroke.brush_size / span).min(1.);
-                        let mut color = stroke.color;
-                        color.a = (color.a as f32 * coverage) as u8;
-                        let pos = ink.project(rvec2(bounds.x, bounds.y), offset);
-                        let size = rvec2(bounds.width, bounds.height) * ink.camera.zoom;
-                        drawing.draw_rectangle_rec(rrect(pos.x, pos.y, size.x, size.y), color);
-                        return;
-                    }
-                    StrokeDetail::Full => {}
-                }
-            }
-            ink.draw(drawing, stroke, offset);
-        }
+        Renderable::Stroke(stroke) => ink.draw(drawing, stroke, offset),
         Renderable::Text(text) => {
             if let Some(pos) = text.position {
                 let label = Label::new(fonts, text.font, text.size.0, text.scale);
@@ -468,11 +464,13 @@ pub(crate) struct RenderStats {
 #[derive(Default)]
 pub(crate) struct CanvasRenderer {
     reused: bool,
+    selection: selection::Selection,
     index: crate::spatial::SpatialIndex,
     view: Option<Rectangle>,
     visible: Vec<ThingKey>,
     paint_order: Vec<ThingKey>,
-    moving: HashSet<ThingKey>,
+    items: Vec<PaintItem>,
+    moving: slotmap::SecondaryMap<ThingKey, ()>,
     surface: Option<RenderTexture2D>,
     surface_key: Option<SurfaceKey>,
     textures: HashMap<ThingKey, (usize, Texture2D)>,
@@ -567,6 +565,37 @@ fn overview_keeps_long_lines_and_restores_detail_on_zoom() {
     assert_eq!(stroke_detail(rrect(0, 0, 1200, 900), 3., 0.045), Full);
 }
 
+#[test]
+fn prepared_marks_keep_mixed_stacking_and_refresh_after_zoom() {
+    use crate::document::{Point, Stroke};
+    let mut state = State::default();
+    let mut renderer = CanvasRenderer::default();
+    for color in [Color::RED, Color::GREEN, Color::BLUE] {
+        let mut stroke = Stroke::new(color, 3.);
+        stroke.points.extend([Point { x: 0., y: 0. }, Point { x: 64., y: 40. }]);
+        let key = state.drawing.add_thing_with_undo(Thing { kind: Renderable::Stroke(stroke) });
+        renderer.index.update(key, state.drawing.thing(key), &|_| unreachable!());
+        renderer.paint_order.push(key);
+    }
+    renderer.moving.insert(renderer.paint_order[0], ());
+    renderer.moving.insert(renderer.paint_order[2], ());
+    state.camera.zoom = 0.05;
+    renderer.prepare_items(&state, None);
+    let marks: Vec<_> = renderer.items.iter().map(|item| {
+        let Paint::Mark(_, color) = item.paint else { panic!("expected an overview mark") };
+        (color.r, color.g, color.b, item.moving)
+    }).collect();
+    assert_eq!(marks, [Color::RED, Color::GREEN, Color::BLUE].map(|c| {
+        (c.r, c.g, c.b, c != Color::GREEN)
+    }));
+    state.camera.zoom = 1.;
+    renderer.prepare_items(&state, None);
+    assert_eq!(renderer.items.len(), 3);
+    for (item, key) in renderer.items.iter().zip(&renderer.paint_order) {
+        assert!(matches!(item.paint, Paint::Object(id) if id == *key));
+    }
+}
+
 // Logical pixels keep the same overview on standard and HiDPI displays.
 fn stroke_detail(bounds: Rectangle, brush: f32, zoom: f32) -> StrokeDetail {
     let major = bounds.width.max(bounds.height) * zoom;
@@ -581,6 +610,10 @@ fn stroke_detail(bounds: Rectangle, brush: f32, zoom: f32) -> StrokeDetail {
 }
 
 impl CanvasRenderer {
+    pub(crate) fn prepared_index(&self) -> Option<&crate::spatial::SpatialIndex> {
+        self.view.map(|_| &self.index)
+    }
+
     pub fn stats(&self) -> RenderStats {
         RenderStats {
             inventory: self.index.inventory(),
@@ -610,13 +643,13 @@ impl CanvasRenderer {
         }
         self.wide.retain(|id, mesh| {
             self.visible.binary_search(id).is_ok()
-                && !self.moving.contains(id)
+                && !self.moving.contains_key(*id)
                 && mesh.reusable(camera, frame)
         });
         let mut ink = Ink::new(camera, view, state.camera.zoom);
         for i in (0..self.paint_order.len()).rev() {
             let id = self.paint_order[i];
-            if self.moving.contains(&id) {
+            if self.moving.contains_key(id) {
                 continue;
             }
             let Some(Thing { kind: Renderable::Stroke(stroke) }) = state.drawing.thing(id) else {
@@ -634,6 +667,34 @@ impl CanvasRenderer {
         }
     }
 
+    fn prepare_items(&mut self, state: &State, editing: Option<ThingKey>) {
+        self.items.clear();
+        for &key in &self.paint_order {
+            let Some(thing) = state.drawing.thing(key) else { continue };
+            let mut paint = Paint::Object(key);
+            if let (Renderable::Stroke(stroke), Some(bounds)) = (&thing.kind, self.index.get(key)) {
+                match stroke_detail(bounds, stroke.brush_size, state.camera.zoom) {
+                    StrokeDetail::Skip => continue,
+                    StrokeDetail::Mark => {
+                        // Approximate coverage of a thin path, not a solid box.
+                        let span = bounds.width.min(bounds.height);
+                        let coverage = (2. * stroke.brush_size / span).min(1.);
+                        let mut color = stroke.color;
+                        color.a = (color.a as f32 * coverage) as u8;
+                        paint = Paint::Mark(bounds, color);
+                    }
+                    StrokeDetail::Full => {}
+                }
+            }
+            self.items.push(PaintItem {
+                paint,
+                moving: self.moving.contains_key(key),
+                rebased: matches!(thing.kind, Renderable::Stroke(_) | Renderable::Text(_))
+                    && editing != Some(key),
+            });
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_objects(
         &self,
@@ -645,17 +706,23 @@ impl CanvasRenderer {
         camera: Camera2D,
         ink: &mut Ink,
     ) {
-        let mut objects = self.paint_order.iter().filter_map(|&key| {
-            let thing = state.drawing.thing(key)?;
-            let rebased = matches!(thing.kind, Renderable::Stroke(_) | Renderable::Text(_))
-                && draft.and_then(|d| d.target) != Some(key);
-            Some((key, thing, rebased))
-        }).peekable();
+        let mut objects = self.items.iter().copied().peekable();
         // Labels share ink's framebuffer coordinates so interleaving them doesn't
         // flush Raylib's batch. Drafts, images and cards still use world space.
-        while let Some(&(_, _, rebased)) = objects.peek() {
+        while let Some(&PaintItem { rebased, .. }) = objects.peek() {
             let mut pass = drawing.begin_mode2D(if rebased { ink.rebased_camera() } else { camera });
-            while let Some((key, thing, _)) = objects.next_if(|&(_, _, next)| next == rebased) {
+            while let Some(item) = objects.next_if(|next| next.rebased == rebased) {
+                let offset = move_offset.filter(|_| item.moving).unwrap_or_default();
+                let key = match item.paint {
+                    Paint::Mark(bounds, color) => {
+                        let pos = ink.project(rvec2(bounds.x, bounds.y), offset);
+                        let size = rvec2(bounds.width, bounds.height) * ink.camera.zoom;
+                        pass.draw_rectangle_rec(rrect(pos.x, pos.y, size.x, size.y), color);
+                        continue;
+                    }
+                    Paint::Object(key) => key,
+                };
+                let Some(thing) = state.drawing.thing(key) else { continue };
                 if let Some(draft) = draft.filter(|draft| draft.target == Some(key)) {
                     draw_text_draft(&mut pass, fonts, draft, state);
                     continue;
@@ -664,8 +731,7 @@ impl CanvasRenderer {
                     mesh.draw(&mut pass, camera, stroke.color);
                     continue;
                 }
-                let offset = move_offset.filter(|_| self.moving.contains(&key)).unwrap_or_default();
-                draw_thing_at_offset(ink, fonts, &mut pass, thing, offset, self.index.get(key),
+                draw_thing_at_offset(ink, fonts, &mut pass, thing, offset,
                     self.textures.get(&key).map(|(_, texture)| texture));
             }
         }
@@ -682,7 +748,6 @@ impl CanvasRenderer {
     ) {
         let screen_width = drawing.get_screen_width();
         let screen_height = drawing.get_screen_height();
-        let measure_text = |text: &Text| measure_canvas_text(font, text);
         let move_offset = canvas.move_offset();
         drawing.clear_background(state.drawing.background_color.0);
         if let Some(surface) = &self.surface {
@@ -747,20 +812,7 @@ impl CanvasRenderer {
         if cursor.show_bounds {
             self.draw_debug_bounds(&mut drawing_camera, font, state, move_offset);
         }
-        let (offset, outline) = move_offset.map_or((Vector2::zero(), Color::DARKRED), |offset| {
-            (offset, Color::LIME)
-        });
-        for bounds in selection_bounds(state, &measure_text) {
-            let mut rect = bounds.rect();
-            rect.x += offset.x;
-            rect.y += offset.y;
-            drawing_camera.draw_rectangle_lines_ex(rect, pixel, outline);
-        }
-        if state.mode == Mode::UsingTool(Tool::Move) && move_offset.is_none() {
-            if let Some((_, handle)) = selection_handle(state, &measure_text) {
-                drawing_camera.draw_rectangle_rec(handle, Color::DARKRED);
-            }
-        }
+        self.selection.draw(&mut drawing_camera, state, move_offset);
 
         if let Some(stroke) = canvas.stroke() {
             drop(drawing_camera);
@@ -810,14 +862,14 @@ impl CanvasRenderer {
             .visible
             .iter()
             .copied()
-            .filter(|key| !self.moving.contains(key))
+            .filter(|key| !self.moving.contains_key(*key))
             .map(|key| (key, Vector2::zero()));
         let moving = move_offset.into_iter().flat_map(|offset| {
             state
                 .selected_things
                 .iter()
                 .copied()
-                .filter(|key| self.moving.contains(key))
+                .filter(|key| self.moving.contains_key(*key))
                 .map(move |key| (key, offset))
         });
         for (key, offset) in stationary.chain(moving) {
@@ -869,6 +921,8 @@ impl CanvasRenderer {
         let view = rrect(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys));
         let changes = state.drawing.take_changed();
         let layers_changed = state.drawing.take_layers_changed();
+        let selection_changed = !self.moving.is_empty() && self.selection.keys != state.selected_things;
+        self.selection.prepare(state, fonts, !changes.is_empty(), rl, thread);
         let moving = state.mode == Mode::UsingTool(Tool::Move)
             && canvas.move_offset().is_some()
             && !state.selected_things.is_empty();
@@ -884,6 +938,7 @@ impl CanvasRenderer {
             && changes.is_empty()
             && !layers_changed
             && moving != self.moving.is_empty()
+            && !selection_changed
             && self.surface_key.as_ref() == Some(&key)
         {
             self.reused = true;
@@ -905,11 +960,11 @@ impl CanvasRenderer {
         self.index.query(view, &mut self.visible);
         self.moving.clear();
         if moving {
-            self.moving.extend(&state.selected_things);
+            self.moving.extend(state.selected_things.iter().map(|&key| (key, ())));
         }
         self.paint_order.clear();
         self.paint_order.extend(&self.visible);
-        self.paint_order.extend(&self.moving);
+        self.paint_order.extend(self.moving.keys());
         self.paint_order.extend(key.editing);
         self.paint_order.sort_unstable_by_key(|&key| (state.drawing.stacking_rank(key), key));
         self.paint_order.dedup();
@@ -919,6 +974,7 @@ impl CanvasRenderer {
         camera.zoom *= scale;
         let frame = rrect(-camera.offset.x, -camera.offset.y, key.width, key.height);
         self.prepare_wide_ink(state, camera, view, frame);
+        self.prepare_items(state, key.editing);
         self.sync_textures(&state.drawing, rl, thread);
         // Draw moving objects and existing text drafts directly to keep them in
         // the same stack as stationary objects. Chrome stays out of the cache.
@@ -961,9 +1017,9 @@ impl CanvasRenderer {
     fn sync_textures(&mut self, drawing: &Drawing, rl: &mut RaylibHandle, thread: &RaylibThread) {
         self.textures.retain(|key, _| {
             drawing.thing(*key).is_some()
-                && (self.visible.binary_search(key).is_ok() || self.moving.contains(key))
+                && (self.visible.binary_search(key).is_ok() || self.moving.contains_key(*key))
         });
-        for &key in self.visible.iter().chain(&self.moving) {
+        for key in self.visible.iter().copied().chain(self.moving.keys()) {
             let Some(thing) = drawing.thing(key) else {
                 continue;
             };

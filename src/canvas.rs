@@ -261,6 +261,7 @@ impl Canvas {
         brush: &Brush,
         pointer: CanvasPointer,
         elapsed: Duration,
+        index: Option<&crate::spatial::SpatialIndex>,
         measure_text: impl Fn(&Text) -> Vector2,
     ) -> Option<ThingKey> {
         self.since_backspace += elapsed;
@@ -279,6 +280,9 @@ impl Canvas {
             return None;
         };
         let position = pointer.position;
+        // Input precedes renderer preparation. An edit since the last frame
+        // makes the broad phase stale; fall back to the current drawing.
+        let index = index.filter(|_| !state.drawing.has_pending_changes());
         match tool {
             Tool::Brush => {
                 let scale = state.units_per_pixel();
@@ -327,13 +331,13 @@ impl Canvas {
                 let slop = CARD_CLICK_SLOP * state.units_per_pixel();
                 if pressed {
                     self.card_press = self
-                        .begin_selection(state, position, &measure_text)
+                        .begin_selection(state, position, index, &measure_text)
                         .map(|key| (key, position));
                     if self.card_press.is_none() {
                         self.previous_card_click = None;
                     }
                 } else if state.mouse_drag_box.is_some() {
-                    Self::update_selection(state, position, pointer.down, &measure_text);
+                    Self::update_selection(state, position, pointer.down, index, &measure_text);
                 } else if released {
                     let click = self
                         .card_press
@@ -394,6 +398,7 @@ impl Canvas {
         state: &mut State,
         position: Vector2,
         down: bool,
+        index: Option<&crate::spatial::SpatialIndex>,
         measure_text: &impl Fn(&Text) -> Vector2,
     ) {
         if down {
@@ -408,6 +413,12 @@ impl Canvas {
             }
             .rect();
             if selection.width == 0. && selection.height == 0. {
+                return;
+            }
+            if let Some(index) = index {
+                let mut keys = Vec::new();
+                index.query(selection, &mut keys);
+                state.select(keys);
                 return;
             }
             let selected = state
@@ -428,6 +439,7 @@ impl Canvas {
         &mut self,
         state: &mut State,
         position: Vector2,
+        index: Option<&crate::spatial::SpatialIndex>,
         measure_text: &impl Fn(&Text) -> Vector2,
     ) -> Option<ThingKey> {
         if let Some((anchor, _)) = selection_handle(state, measure_text)
@@ -441,7 +453,17 @@ impl Canvas {
             return None;
         }
         // Match the renderer's stacking order.
-        let direct = thing_at(state, position, measure_text);
+        let direct = if let Some(index) = index {
+            // Include the three-pixel path tolerance plus a pixel for exact
+            // edge hits (rectangle intersection uses strict inequalities).
+            let pad = 4. * state.units_per_pixel();
+            let mut keys = Vec::new();
+            index.query(rrect(position.x - pad, position.y - pad, 2. * pad, 2. * pad), &mut keys);
+            let candidates = keys.into_iter().filter_map(|key| Some((key, state.drawing.thing(key)?)));
+            frontmost_hit(state, position, measure_text, candidates)
+        } else {
+            thing_at(state, position, measure_text)
+        };
         let card = direct
             .and_then(|(key, thing)| matches!(thing.kind, Renderable::Card(_)).then_some(key));
         let hit = direct
@@ -798,9 +820,16 @@ pub(crate) fn thing_at<'a>(
     position: Vector2,
     measure_text: &impl Fn(&Text) -> Vector2,
 ) -> Option<(ThingKey, &'a Thing)> {
-    state
-        .drawing
-        .things()
+    frontmost_hit(state, position, measure_text, state.drawing.things())
+}
+
+fn frontmost_hit<'a>(
+    state: &State,
+    position: Vector2,
+    measure_text: &impl Fn(&Text) -> Vector2,
+    candidates: impl Iterator<Item = (ThingKey, &'a Thing)>,
+) -> Option<(ThingKey, &'a Thing)> {
+    candidates
         .filter(|(_, thing)| match &thing.kind {
             Renderable::Stroke(s) => s.hits_path(position, 3. * state.units_per_pixel()),
             _ => thing
@@ -964,6 +993,7 @@ mod tests {
                 interrupt_card_clicks: false,
             },
             Duration::from_millis(100),
+            None,
             measure_text,
         )
     }
@@ -1298,6 +1328,43 @@ mod tests {
         }
         assert_eq!(only_text(&state).position, Some(rvec2(98, 90)));
         assert_eq!(state.drawing.history_depths(), (3, 0));
+    }
+
+    #[test]
+    fn indexed_selection_keeps_path_tolerance_and_ignores_stale_bounds() {
+        let mut canvas = Canvas::default();
+        let mut state = State::default();
+        state.camera.zoom = 1.;
+        state.select(Vec::new());
+        let mut stroke = Stroke::new(Color::BLACK, 4.);
+        stroke.points.extend([Point { x: 0., y: 0. }, Point { x: 60., y: 0. }]);
+        let key = state.drawing.add_thing_with_undo(Thing { kind: Renderable::Stroke(stroke) });
+        let mut index = crate::spatial::SpatialIndex::default();
+        index.update(key, state.drawing.thing(key), &measure_text);
+        state.drawing.take_changed();
+        let mut input = |state: &mut State, position, down| {
+            canvas.update_pointer(
+                state,
+                &Brush { brush_type: BrushType::Drawing, brush_size: 1. },
+                CanvasPointer {
+                    position, down, tool_color_open_or_closed: false,
+                    cycle_text: false, interrupt_card_clicks: false,
+                },
+                Duration::ZERO,
+                Some(&index),
+                measure_text,
+            );
+        };
+        input(&mut state, rvec2(-20, -20), true);
+        input(&mut state, rvec2(80, 20), false);
+        assert_eq!(state.selected_things, [key]);
+        state.select(Vec::new());
+        input(&mut state, rvec2(10, 5), true);
+        assert_eq!(state.selected_things, [key]);
+        input(&mut state, rvec2(110, 5), false);
+        state.select(Vec::new());
+        input(&mut state, rvec2(120, 0), true);
+        assert_eq!(state.selected_things, [key]);
     }
 
     #[test]

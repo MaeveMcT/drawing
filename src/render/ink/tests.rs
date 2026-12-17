@@ -113,7 +113,7 @@ fn wide_occlusion_respects_stack_transparency_and_move_previews() {
     assert_eq!(renderer.paint_order, [middle, front]);
     assert!(!renderer.wide.contains_key(&back));
 
-    renderer.moving.insert(middle);
+    renderer.moving.insert(middle, ());
     renderer.paint_order.clone_from(&renderer.visible);
     renderer.prepare_wide_ink(&state, view.camera, view.view, frame);
     assert_eq!(renderer.paint_order, [back, middle, front]);
