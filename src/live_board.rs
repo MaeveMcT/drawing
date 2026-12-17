@@ -613,7 +613,7 @@ impl Board {
                     Err(message) => Reply::error(Some(revision), ErrorCode::Invalid, message),
                 }
             }
-            Request::Apply { edits, .. } => self.apply(state, edits, measure, None),
+            Request::Apply { edits, .. } => self.apply(state, edits, measure, None).0,
         }
     }
 
@@ -623,32 +623,36 @@ impl Board {
         edits: Vec<Edit>,
         measure: &impl Fn(&Text) -> Vector2,
         focus_area: Option<Rectangle>,
-    ) -> Reply {
+    ) -> (Reply, &[ThingKey]) {
         if edits.iter().any(Edit::is_navigation) {
             let result = match edits.as_slice() {
                 [edit] => self.navigate(state, edit, measure, focus_area),
                 _ => Err("send one camera action without other edits".into()),
             };
-            return match result {
+            let reply = match result {
                 Ok(()) => Reply::ViewChanged { revision: self.revision },
                 Err(message) => Reply::error(Some(self.revision), ErrorCode::Invalid, message),
             };
+            return (reply, &[]);
         }
         let edits = match self.prepare(state, edits) {
             Ok(edits) => edits,
-            Err(message) => return Reply::error(Some(self.revision), ErrorCode::Invalid, message),
+            Err(message) => return (Reply::error(Some(self.revision), ErrorCode::Invalid, message), &[]),
         };
         let result = state.drawing.commit_batch(edits);
-        if !result.touched.is_empty() {
+        let touched = !result.touched.is_empty();
+        if touched {
             self.last_edited = result.touched;
         }
         // Explicit web creation can open a view; copying a card must not.
         self.pending_web_views.extend(result.open_web);
         self.after_edit(state);
-        Reply::Applied {
+        let reply = Reply::Applied {
             revision: self.revision,
             created: result.created.into_iter().map(|key| self.id(key)).collect(),
-        }
+        };
+        // A settings-only turn must not inherit the previous focus_objects target.
+        (reply, if touched { &self.last_edited } else { &[] })
     }
 
     fn navigate(
@@ -686,13 +690,7 @@ impl Board {
                 if bounds.peek().is_none() {
                     return Err("no objects to focus; supply object IDs or make a drawing edit first".into());
                 }
-                let screen = state.camera.offset * 2.;
-                let area = focus_area.unwrap_or(Rectangle::new(0., 0., screen.x, screen.y));
-                let mut navigation = Navigation::from_camera(&state.camera);
-                navigation.fit(bounds, rvec2(area.width, area.height));
-                // Move the fitted objects' screen center into the unobscured area.
-                navigation.pan(state.camera.offset - rvec2(area.x + area.width / 2., area.y + area.height / 2.));
-                navigation.project(&mut state.camera);
+                focus_bounds(&mut state.camera, bounds, focus_area);
             }
             _ => unreachable!("only camera edits reach navigation"),
         }
@@ -1193,6 +1191,49 @@ impl LiveBoard {
     }
 }
 
+fn focus_bounds(camera: &mut Camera2D, bounds: impl Iterator<Item = Rectangle>, area: Option<Rectangle>) {
+    let screen = camera.offset * 2.;
+    let area = area.unwrap_or(Rectangle::new(0., 0., screen.x, screen.y));
+    let mut navigation = Navigation::from_camera(camera);
+    navigation.fit(bounds, rvec2(area.width, area.height));
+    navigation.pan(camera.offset - rvec2(area.x + area.width / 2., area.y + area.height / 2.));
+    navigation.project(camera);
+}
+
+pub(crate) enum EditTarget {
+    Objects(Vec<(ThingKey, Rectangle)>),
+    Location(Location),
+}
+
+impl EditTarget {
+    pub fn focus(&self, state: &mut State, measure: &impl Fn(&Text) -> Vector2, area: Option<Rectangle>) {
+        match self {
+            Self::Objects(objects) => {
+                let bounds = objects.iter().map(|&(key, original)| {
+                    state.drawing.thing(key).and_then(|t| t.bounding_box(measure))
+                        .map_or(original, |b| b.rect())
+                });
+                focus_bounds(&mut state.camera, bounds, area);
+            }
+            Self::Location(location) => {
+                state.camera.target = rvec2(location.x, location.y);
+                state.camera.zoom = location.zoom;
+            }
+        }
+    }
+}
+
+pub(crate) struct PromptReply {
+    pub message: String,
+    pub target: Option<EditTarget>,
+}
+
+impl PromptReply {
+    pub fn plain(message: String) -> Self {
+        Self { message, target: None }
+    }
+}
+
 /// Private to one conversation. No listener, path, or transport.
 #[derive(Default)]
 pub(crate) struct PromptBoard {
@@ -1329,9 +1370,9 @@ impl PromptBoard {
         self.proposal = None;
     }
 
-    pub fn receive(&mut self, output: &str) -> Option<String> {
+    pub fn receive(&mut self, output: &str) -> Option<PromptReply> {
         if self.snapshot.is_none() || self.ready() {
-            return Some("No pending request. No edits applied.".into());
+            return Some(PromptReply::plain("No pending request. No edits applied.".into()));
         }
         let message = match serde_json::from_str::<Proposal>(output) {
             Err(_) => "Invalid Pi response. No edits applied.".into(),
@@ -1353,7 +1394,7 @@ impl PromptBoard {
             Ok(_) => "Only whiteboard edits are allowed. No edits applied.".into(),
         };
         self.cancel();
-        Some(message)
+        Some(PromptReply::plain(message))
     }
 
     pub fn finish(
@@ -1362,26 +1403,50 @@ impl PromptBoard {
         busy: bool,
         measure: &impl Fn(&Text) -> Vector2,
         focus_area: Option<Rectangle>,
-    ) -> Option<String> {
+    ) -> Option<PromptReply> {
         if busy {
             return None;
         }
         let Proposal { message, edits } = self.proposal.take()?;
         let snapshot = self.snapshot.take().expect("queued proposal has a snapshot");
         if snapshot.conflicts(&self.board, state, &edits) {
-            return Some("A target of Pi’s edits changed or is missing. No edits applied. Send again to retry.".into());
+            return Some(PromptReply::plain("A target of Pi’s edits changed or is missing. No edits applied. Send again to retry.".into()));
         }
-        Some(match self.board.apply(state, edits, measure, focus_area) {
-            Reply::Applied { .. } => format!("{message}\nApplied to board · Undo to revert"),
-            Reply::ViewChanged { .. } => message,
-            Reply::Error { message, .. } => format!("No edits applied: {message}"),
+        let location = edits.iter().find_map(|edit| match edit {
+            Edit::AddLocation { .. } => Some(state.drawing.locations.len()),
+            Edit::RenameLocation { index, .. } => Some(*index),
+            _ => None,
+        });
+        let (reply, touched) = self.board.apply(state, edits, measure, focus_area);
+        Some(match reply {
+            Reply::Applied { .. } => {
+                let objects: Vec<_> = touched.iter().filter_map(|&key| {
+                    // Deletions are already hidden. Retain bounds, not the old object or its assets.
+                    let bounds = match state.drawing.thing(key) {
+                        Some(thing) => thing.bounding_box(measure),
+                        None => snapshot.objects.get(&key)?.upgrade()?.bounding_box(measure),
+                    }?;
+                    Some((key, bounds.rect()))
+                }).collect();
+                let target = if objects.is_empty() {
+                    location.and_then(|i| {
+                        let saved = state.drawing.locations.get(i)?;
+                        (snapshot.locations.get(i) != Some(saved)).then(|| EditTarget::Location(saved.clone()))
+                    })
+                } else {
+                    Some(EditTarget::Objects(objects))
+                };
+                PromptReply { message: format!("{message}\nApplied to board · Undo to revert"), target }
+            }
+            Reply::ViewChanged { .. } => PromptReply::plain(message),
+            Reply::Error { message, .. } => PromptReply::plain(format!("No edits applied: {message}")),
             _ => unreachable!("apply returns Applied or Error"),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn finish_response(&mut self, state: &mut State, output: &str) -> String {
-        self.receive(output).or_else(|| self.finish(state, false, &|_| Vector2::new(60., 24.), None)).unwrap()
+        self.receive(output).or_else(|| self.finish(state, false, &|_| Vector2::new(60., 24.), None)).unwrap().message
     }
 }
 
@@ -1573,6 +1638,8 @@ mod tests {
             let revision = state.drawing.revision();
             let count = state.drawing.things().count();
             let reply = board.finish(&mut state, false, &measure, None).unwrap();
+            assert!(reply.target.is_none());
+            let reply = reply.message;
             assert!(reply.contains("target of Pi’s edits changed"), "{change}: {reply}");
             assert_eq!(state.drawing.revision(), revision);
             assert_eq!(state.drawing.things().count(), count);
@@ -1604,6 +1671,45 @@ mod tests {
         assert_eq!(state.drawing.locations[0].name, "Pi location");
         assert_eq!(state.drawing.locations.len(), 2);
         assert_eq!(state.drawing.background_color.0, Color::BLUE);
+    }
+
+    #[test]
+    fn reply_targets_come_from_the_committed_turn_not_the_message_or_last_edit() {
+        let mut state = State::default();
+        state.camera.offset = rvec2(500, 350);
+        state.camera.zoom = 1.;
+        let mut board = PromptBoard::default();
+        let mut turn = |state: &mut State, edit: serde_json::Value| {
+            board.prompt_context(state, Vector2::zero(), &measure);
+            let response = serde_json::json!({"message":"Applied to board", "edits":[edit]});
+            assert!(board.receive(&response.to_string()).is_none());
+            board.finish(state, false, &measure, None).unwrap().target
+        };
+        let target = turn(&mut state, serde_json::json!({"op":"add_text","at":[3000,2000],"text":"Label"}));
+        assert!(matches!(target, Some(EditTarget::Objects(_))));
+        for edit in [
+            serde_json::json!({"op":"set_background","color":[43,55,90,255]}),
+            serde_json::json!({"op":"focus_objects"}),
+            serde_json::json!({"op":"add_stroke","points":[]}),
+        ] {
+            assert!(turn(&mut state, edit).is_none());
+        }
+        let saved = turn(&mut state, serde_json::json!({
+            "op":"add_location", "at":[-1000,500], "zoom":2, "name":"Review"
+        })).unwrap();
+        saved.focus(&mut state, &measure, None);
+        assert_eq!(state.camera.target, rvec2(-1000, 500));
+        assert_eq!(state.camera.zoom, 2.);
+        let id = board.board.id(state.drawing.things().next().unwrap().0);
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        let response = serde_json::json!({"message":"Removed", "edits":[{"op":"delete", "id":id}]});
+        assert!(board.receive(&response.to_string()).is_none());
+        let deleted = board.finish(&mut state, false, &measure, None).unwrap().target.unwrap();
+        deleted.focus(&mut state, &measure, None);
+        assert!(state.camera.target.x >= 3000.);
+        assert_eq!(state.drawing.things().count(), 0);
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 1);
     }
 
     #[test]
@@ -1677,7 +1783,7 @@ mod tests {
         assert!(board.finish(&mut state, true, &measure, None).is_none());
         assert_eq!(state.drawing.things().count(), 0);
         Canvas::default().paste(&mut state, rvec2(80., 40.), Paste::Text("User note".into()));
-        assert!(board.finish(&mut state, false, &measure, None).unwrap().contains("Applied to board"));
+        assert!(board.finish(&mut state, false, &measure, None).unwrap().message.contains("Applied to board"));
         assert!(board.finish(&mut state, false, &measure, None).is_none());
         assert_eq!(state.drawing.things().count(), 3);
         state.drawing.undo();

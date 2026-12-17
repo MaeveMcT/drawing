@@ -1,4 +1,6 @@
 use super::Composer;
+use crate::live_board::{EditTarget, PromptReply};
+use std::time::{Duration, Instant};
 use crate::{
     geometry::{rrect, rvec2},
     gui::{self, text::TextFonts},
@@ -29,6 +31,8 @@ pub(super) struct Chat {
     left_down: bool,
     gesture: Option<Gesture>,
     turns: VecDeque<Turn>,
+    last_click: Option<(usize, Vector2, Instant)>,
+    focus_request: Option<usize>,
     transcript: String,
     rows: Vec<Row>,
     selection: Option<(usize, usize)>,
@@ -42,7 +46,7 @@ pub(super) struct Chat {
 
 struct Turn {
     prompt: String,
-    reply: Option<String>,
+    reply: Option<PromptReply>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +68,7 @@ struct Row {
     text: String,
     speaker: Option<Speaker>,
     heading: bool,
+    target: Option<usize>,
     stops: Vec<(usize, f32)>, // Original UTF-8 offsets and rendered x positions.
 }
 
@@ -94,7 +99,7 @@ enum Gesture {
     Close,
     RevealReply,
     Send,
-    Select,
+    Select(Option<(usize, Vector2)>),
     Compose,
     Body,
 }
@@ -194,6 +199,24 @@ impl Chat {
     pub fn suspend_pointer(&mut self, left_down: bool) {
         self.left_down = left_down;
         self.gesture = None;
+        self.last_click = None;
+    }
+
+    pub fn has_focus_request(&self) -> bool {
+        self.focus_request.is_some()
+    }
+
+    pub fn take_focus_request(&mut self) -> Option<&EditTarget> {
+        self.turns.get(self.focus_request.take()?)?.reply.as_ref()?.target.as_ref()
+    }
+
+    fn hit_target(&self, layout: &Layout, at: Vector2) -> Option<usize> {
+        let x = layout.message_x(Some(Speaker::Pi));
+        let y = at.y - layout.transcript.y;
+        if at.x < x || at.x >= x + layout.message_width() || y < 0. || y >= layout.lines() as f32 * LINE {
+            return None;
+        }
+        self.rows.get(self.first_visible(layout.lines()) + (y / LINE) as usize)?.target
     }
 
     pub fn pointer_frame(
@@ -214,6 +237,9 @@ impl Chat {
         {
             self.pointer = Some(board_at);
         }
+        if wheel != 0. || (pressed && self.hit_target(&layout, at).is_none()) {
+            self.last_click = None;
+        }
         if pressed && self.visible {
             self.focused = over;
             if over {
@@ -223,7 +249,7 @@ impl Chat {
                 }
                 self.gesture = Some(if self.transcript_focused {
                     self.selection = self.hit_text(&layout, at).map(|at| (at, at));
-                    Gesture::Select
+                    Gesture::Select(self.hit_target(&layout, at).map(|index| (index, at)))
                 } else if layout.close.check_collision_point_rec(at) {
                     Gesture::Close
                 } else if self.reply_ready && layout.reply_badge.check_collision_point_rec(at) {
@@ -249,7 +275,13 @@ impl Chat {
                 x: at.x,
                 extend: !pressed,
             });
-        if matches!(self.gesture, Some(Gesture::Select))
+        if let Some(Gesture::Select(Some((_, start)))) = self.gesture
+            && ((at - start).length_sqr() > 25. || wheel != 0.)
+        {
+            self.gesture = Some(Gesture::Select(None));
+            self.last_click = None;
+        }
+        if matches!(self.gesture, Some(Gesture::Select(_)))
             && let Some(end) = self.hit_text(&layout, at)
         {
             if let Some((_, caret)) = &mut self.selection {
@@ -264,6 +296,19 @@ impl Chat {
             }
         } else if self.visible {
             match self.gesture.take() {
+                Some(Gesture::Select(Some((index, _))))
+                    if self.hit_target(&layout, at) == Some(index) && self.selected_range().is_none() =>
+                {
+                    let now = Instant::now();
+                    if self.last_click.take().is_some_and(|(previous, pos, time)| {
+                        previous == index && (at - pos).length_sqr() <= 25.
+                            && now.duration_since(time) <= Duration::from_millis(350)
+                    }) {
+                        self.focus_request = Some(index);
+                    } else {
+                        self.last_click = Some((index, at, now));
+                    }
+                }
                 Some(Gesture::Close) if layout.close.check_collision_point_rec(at) => self.hide(),
                 Some(Gesture::RevealReply) if layout.reply_badge.check_collision_point_rec(at) => {
                     self.reply_ready = false;
@@ -327,6 +372,8 @@ impl Chat {
     }
 
     pub fn sent(&mut self, prompt: &str) {
+        self.last_click = None;
+        self.focus_request = None;
         if self.turns.len() == HISTORY_LIMIT {
             self.turns.pop_front();
             self.selection = None;
@@ -342,7 +389,7 @@ impl Chat {
         self.error = None;
     }
 
-    pub fn received(&mut self, reply: String) {
+    pub fn received(&mut self, reply: PromptReply) {
         if let Some(turn) = self.turns.back_mut() {
             turn.reply = Some(reply);
             self.wrapped_width = None;
@@ -352,7 +399,7 @@ impl Chat {
 
     #[cfg(all(test, unix))]
     pub fn last_reply(&self) -> &str {
-        self.turns.back().unwrap().reply.as_deref().unwrap()
+        &self.turns.back().unwrap().reply.as_ref().unwrap().message
     }
 
     fn reveal_latest_reply(&mut self, lines: usize) {
@@ -369,15 +416,19 @@ impl Chat {
         if self.wrapped_width == Some(width) {
             return;
         }
-        self.transcript.clear();
-        self.rows.clear();
         let mut cache = HashMap::new();
         let mut glyph = |ch: char| {
             *cache.entry(ch).or_insert_with(|| {
                 fonts.width(ch.encode_utf8(&mut [0; 4]), TEXT_SIZE, 0.)
             })
         };
-        for turn in &self.turns {
+        self.wrap(width, &mut glyph);
+    }
+
+    fn wrap(&mut self, width: f32, mut glyph: impl FnMut(char) -> f32) {
+        self.transcript.clear();
+        self.rows.clear();
+        for (index, turn) in self.turns.iter().enumerate() {
             add_message(
                 &mut self.transcript,
                 &mut self.rows,
@@ -387,14 +438,22 @@ impl Chat {
                 &mut glyph,
             );
             if let Some(reply) = &turn.reply {
+                let start = self.rows.len();
                 add_message(
                     &mut self.transcript,
                     &mut self.rows,
                     width,
                     Speaker::Pi,
-                    reply,
+                    &reply.message,
                     &mut glyph,
                 );
+                if reply.target.is_some() {
+                    for row in &mut self.rows[start..] {
+                        if row.speaker == Some(Speaker::Pi) {
+                            row.target = Some(index);
+                        }
+                    }
+                }
             }
         }
         self.wrapped_width = Some(width);
@@ -483,6 +542,7 @@ impl Chat {
         let end = self.rows.len().saturating_sub(n);
         let start = self.first_visible(n);
         let selection = self.selected_range();
+        let hovered = self.hit_target(&layout, mouse);
         if self.rows.is_empty() {
             text(
                 d,
@@ -506,9 +566,18 @@ impl Chat {
                 if let Some(speaker) = row.speaker {
                     let fill = match speaker {
                         Speaker::User => USER_FILL,
+                        Speaker::Pi if hovered.is_some() && hovered == row.target => Color::new(226, 237, 255, 255),
                         Speaker::Pi => PI_FILL,
                     };
                     clip.draw_rectangle_rec(rrect(x, y, layout.message_width(), LINE), fill);
+                }
+                if row.heading && row.target.is_some() {
+                    let center = rvec2(x + layout.message_width() - 16., y + LINE / 2.);
+                    clip.draw_ring(center, 4.5, 6., 0., 360., 24, USER_INK);
+                    clip.draw_circle_v(center, 1.5, USER_INK);
+                    for axis in [rvec2(1, 0), rvec2(-1, 0), rvec2(0, 1), rvec2(0, -1)] {
+                        clip.draw_line_ex(center + axis * 4., center + axis * 8., 1.5, USER_INK);
+                    }
                 }
                 let x = x + MESSAGE_PADDING;
                 if let Some((start, end)) = selection.as_ref().and_then(|s| row.highlight(s)) {
@@ -570,7 +639,9 @@ impl Chat {
                 gui::SECONDARY
             },
         );
-        let hint = self.error.as_deref().unwrap_or(if running {
+        let hint = self.error.as_deref().unwrap_or(if hovered.is_some() {
+            "Double-click to show this edit · Drag to select text"
+        } else if running {
             "Pi is working. You can keep editing the board."
         } else if self.transcript_focused {
             "Drag to select reply text · Cmd/Ctrl+C to copy"
@@ -655,6 +726,7 @@ fn add_message(
                 text: transcript[offset..last].into(),
                 speaker,
                 heading,
+                target: None,
                 stops: vec![(offset, 0.)],
             };
             let mut x = 0.;
@@ -781,7 +853,7 @@ mod tests {
         chat.toggle();
         chat.sent("Describe it");
         assert!(!chat.reply_ready);
-        chat.received("A long reply".into());
+        chat.received(PromptReply::plain("A long reply".into()));
         assert!(chat.reply_ready);
         let mut glyph = |_: char| 8.;
         add_message(&mut chat.transcript, &mut chat.rows, 200., Speaker::User, "Describe it", &mut glyph);
@@ -799,19 +871,86 @@ mod tests {
     }
 
     #[test]
+    fn double_click_an_earlier_reply_follows_its_objects_without_editing() {
+        use crate::{document::Text, state::State, workspace::Workspace};
+        let mut ws = Workspace::default();
+        ws.toggle_pi();
+        let mut state = State::default();
+        let screen = rvec2(1200, 800);
+        state.camera.offset = screen * 0.5;
+        state.camera.zoom = 1.;
+        let measure = |_: &Text| rvec2(60, 24);
+        for x in [3000, -3000] {
+            ws.chat.sent("Add a note");
+            ws.board.prompt_context(&state, Vector2::zero(), &measure);
+            let response = serde_json::json!({"message":"Added note", "edits":[
+                {"op":"add_text", "at":[x,2000], "text":"Note"}
+            ]});
+            assert!(ws.board.receive(&response.to_string()).is_none());
+            assert!(ws.poll(&mut state, false, &measure));
+        }
+        let key = state.drawing.things().next().unwrap().0;
+        state.drawing.move_things_with_undo(&[key], rvec2(1000, 200));
+        state.selected_things = vec![key];
+        let revision = state.drawing.revision();
+        ws.chat.wrap(400., |_| 8.);
+        let layout = Layout::new(screen, None);
+        let origin = rvec2(layout.transcript.x + MESSAGE_PADDING, layout.transcript.y + 9.);
+        let at = origin + rvec2(8., LINE * 4.);
+        assert_eq!(ws.chat.hit_target(&layout, at), Some(0));
+        assert_eq!(ws.chat.hit_target(&layout, origin + rvec2(layout.message_width()-26., LINE*3.)), Some(0));
+        assert_eq!(ws.chat.hit_target(&layout, origin + rvec2(100., LINE)), None);
+        let click = |ws: &mut Workspace, pos| {
+            for held in [true, false] {
+                assert!(ws.pointer_frame(screen, pos, None, held, 0., false).owns_left);
+            }
+        };
+        click(&mut ws, at);
+        assert!(!ws.poll(&mut state, false, &measure));
+        assert_eq!(state.camera.target, Vector2::zero());
+        ws.pointer_frame(screen, at, None, true, 0., false);
+        ws.pointer_frame(screen, at + rvec2(48, 0), None, false, 0., false);
+        assert!(ws.chat.selected_text().is_some());
+        assert!(ws.chat.take_focus_request().is_none());
+        click(&mut ws, at);
+        click(&mut ws, at);
+        ws.poll(&mut state, true, &measure);
+        assert_eq!(state.camera.target, Vector2::zero());
+        ws.poll(&mut state, false, &measure);
+        let area = ws.chat.focus_area(screen).unwrap();
+        let bounds = state.drawing.thing(key).unwrap().bounding_box(&measure).unwrap();
+        for p in [bounds.min, bounds.max] {
+            let pixel = (p - state.camera.target) * state.camera.zoom + state.camera.offset;
+            assert!(area.check_collision_point_rec(pixel));
+        }
+        assert_eq!(state.drawing.revision(), revision);
+        assert_eq!(state.selected_things, [key]);
+        state.drawing.undo();
+        state.drawing.undo();
+        state.drawing.undo();
+        assert_eq!(state.drawing.things().count(), 0);
+        click(&mut ws, at);
+        click(&mut ws, at);
+        ws.poll(&mut state, false, &measure);
+        let pixel = (rvec2(3000, 2000) - state.camera.target) * state.camera.zoom + state.camera.offset;
+        assert!(area.check_collision_point_rec(pixel));
+        assert_eq!(state.drawing.things().count(), 0);
+    }
+
+    #[test]
     fn a_reply_received_while_hidden_is_kept_with_earlier_turns() {
         let mut chat = Chat::default();
         chat.toggle();
         chat.sent("first prompt");
-        chat.received("first reply".into());
+        chat.received(PromptReply::plain("first reply".into()));
         chat.sent("second prompt");
         chat.hide();
-        chat.received("second reply".into());
+        chat.received(PromptReply::plain("second reply".into()));
         chat.toggle();
         let turns: Vec<_> = chat
             .turns
             .iter()
-            .map(|t| (t.prompt.as_str(), t.reply.as_deref()))
+            .map(|t| (t.prompt.as_str(), t.reply.as_ref().map(|reply| reply.message.as_str())))
             .collect();
         assert_eq!(
             turns,
