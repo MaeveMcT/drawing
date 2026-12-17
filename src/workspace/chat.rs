@@ -140,6 +140,21 @@ impl Chat {
         self.focused = false;
     }
 
+    pub fn focus_area(&self, screen: Vector2) -> Option<Rectangle> {
+        if !self.visible {
+            return None;
+        }
+        let panel = Layout::new(screen, self.origin).bounds;
+        [
+            rrect(0., 0., panel.x, screen.y),
+            rrect(panel.x + panel.width, 0., screen.x - panel.x - panel.width, screen.y),
+            rrect(0., 0., screen.x, panel.y),
+            rrect(0., panel.y + panel.height, screen.x, screen.y - panel.y - panel.height),
+        ]
+        .into_iter()
+        .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
+    }
+
     pub fn suspend_pointer(&mut self, left_down: bool) {
         self.left_down = left_down;
         self.gesture = None;

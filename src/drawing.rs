@@ -123,6 +123,7 @@ pub(crate) enum BoardEdit {
 pub(crate) struct BatchResult {
     pub created: Vec<ThingKey>,
     pub open_web: Vec<ThingKey>,
+    pub touched: Vec<ThingKey>,
 }
 
 pub(crate) struct GroupChange {
@@ -809,6 +810,7 @@ impl Drawing {
 
     pub(crate) fn commit_batch(&mut self, edits: Vec<BoardEdit>) -> BatchResult {
         let mut result = BatchResult::default();
+        let first_change = self.changed.len();
         let mut actions = Vec::new();
         for edit in edits {
             let open_web = matches!(&edit, BoardEdit::AddWebPreview(_));
@@ -832,10 +834,15 @@ impl Drawing {
                     actions.extend(action);
                     continue;
                 }
-                BoardEdit::ChangeGroups(change) => match change.action() {
-                    Some(action) => action,
-                    None => continue,
-                },
+                BoardEdit::ChangeGroups(change) => {
+                    if change.before != change.after {
+                        result.touched.extend(change.before.iter().chain(&change.after).flatten().copied());
+                    }
+                    match change.action() {
+                        Some(action) => action,
+                        None => continue,
+                    }
+                }
                 BoardEdit::Resize(keys, anchor, scale) => {
                     let mut changes = self.capture_resize_changes(&keys);
                     Self::scale_geometry(&mut changes, anchor, scale);
@@ -898,6 +905,9 @@ impl Drawing {
         if !actions.is_empty() {
             self.record(Action::Batch(actions));
         }
+        result.touched.extend(self.changed[first_change..].iter().copied());
+        result.touched.sort_unstable();
+        result.touched.dedup();
         result
     }
 

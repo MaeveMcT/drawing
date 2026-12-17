@@ -1176,11 +1176,14 @@ pub(crate) fn run_in_context(
 
         let busy = quit
             || canvas.pointer_down()
+            || middle_gesture.canvas_owned
+            || right_gesture.canvas_owned
             || canvas.text().is_some()
             || background_before.is_some()
             || state.is_playing_inputs
             || state.is_recording_inputs;
-        if workspace.poll(&mut state, busy) && !workspace.pi_visible() {
+        let camera_before_agents = (state.camera.target, state.camera.zoom);
+        if workspace.poll(&mut state, busy, &measure_text) && !workspace.pi_visible() {
             notice.show("Pi replied — open Ask Pi to read it");
         }
         if let Some(board) = &mut live_board {
@@ -1208,6 +1211,11 @@ pub(crate) fn run_in_context(
                     }
                 }
             }
+        }
+
+        if camera_before_agents != (state.camera.target, state.camera.zoom) {
+            navigation = Navigation::from_camera(&state.camera);
+            last_activity = Instant::now();
         }
 
         #[cfg(any(target_os = "macos", target_os = "windows"))]
