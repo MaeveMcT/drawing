@@ -40,6 +40,10 @@ impl MenuSection {
                 (DeleteSelection, "Delete"),
                 (GroupSelection, "Group"),
                 (UngroupSelection, "Ungroup"),
+                (BringToFront, "Bring to Front"),
+                (BringForward, "Bring Forward"),
+                (SendBackward, "Send Backward"),
+                (SendToBack, "Send to Back"),
                 (OpenCard, "Open Link or File…"),
                 (ReloadHtml, "Reload HTML Preview"),
                 (ToggleHistory, "History"),
@@ -76,7 +80,8 @@ pub(crate) fn enabled(command: PressCommand, state: &State) -> bool {
         LiveBoard | AskPi => cfg!(any(unix, windows)),
         Undo => undo > 0,
         Redo => redo > 0,
-        CutSelection | CopySelection | DuplicateSelection | DeleteSelection => !selected.is_empty(),
+        CutSelection | CopySelection | DuplicateSelection | DeleteSelection
+        | BringToFront | SendToBack | BringForward | SendBackward => !selected.is_empty(),
         GroupSelection => selected.len() >= 2,
         OpenCard => state.selected_card_target().is_some(),
         ReloadHtml => crate::media::HTML_PREVIEW_AVAILABLE

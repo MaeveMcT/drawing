@@ -1,0 +1,17 @@
+# Create overlapping black ink and a pasted image. New objects start on top.
+drag 400 300 450 300 500 300 550 300 600 300
+move 470 280
+key Ctrl+V
+key C
+click 500 300
+
+# This stroke records the sampled color of the frontmost image.
+key Q
+drag 400 360 450 360 500 360
+
+# Send the image behind the ink, then sample the same pixel.
+key G
+click 500 290
+key Ctrl+Shift+[
+key C
+click 500 300

@@ -18,7 +18,9 @@ use crate::{
 
 // Version 2 added cards, 3 added edit batches, and 4 adds undoable board metadata.
 // Version 5 added undoable background and locations, and 6 stores branches and optional journal records.
-const VERSION: u32 = 6;
+// Version 7 adds per-object stacking ranks and undoable layer edits.
+const VERSION: u32 = 7;
+const JOURNAL_VERSION: u32 = 6;
 const CHECKPOINT_AFTER: usize = 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -97,12 +99,12 @@ impl LegacyFile {
         let mut live_keys: HashMap<_, _> = self
             .things
             .into_iter()
-            .map(|(old, thing)| (old, drawing.import_thing(thing, true)))
+            .map(|(old, thing)| (old, drawing.import_legacy_thing(thing, true)))
             .collect();
         let grave_keys: HashMap<_, _> = self
             .things_graveyard
             .into_iter()
-            .map(|(old, thing)| (old, drawing.import_thing(thing, false)))
+            .map(|(old, thing)| (old, drawing.import_legacy_thing(thing, false)))
             .collect();
         for (&removed, &current) in &grave_keys {
             if let Some(&previous_live) = self.removed_thing_keys.get(removed) {
@@ -136,7 +138,8 @@ impl LegacyFile {
             | Action::Batch(_)
             | Action::AddGroup(_)
             | Action::RemoveGroup(_)
-            | Action::ChangeGroups { .. } => None,
+            | Action::ChangeGroups { .. }
+            | Action::Restack(_) => None,
             Action::ResizeThings(mut changes) => {
                 changes.retain_mut(|change| remap(&mut change.key, &live_keys));
                 (!changes.is_empty()).then_some(Action::ResizeThings(changes))
@@ -359,7 +362,7 @@ pub(crate) fn load_with_log(path: &Path) -> io::Result<(OpenedDrawing, Option<Lo
         &mut serde_json::Deserializer::from_reader(&mut input),
     )?;
     validate_file(&mut file)?;
-    if file.version < VERSION {
+    if file.version < JOURNAL_VERSION {
         serde_json::Deserializer::from_reader(&mut input).end()?;
         return Ok((file.view.open(file.drawing), None));
     }
@@ -395,7 +398,8 @@ pub(crate) fn load_with_log(path: &Path) -> io::Result<(OpenedDrawing, Option<Lo
         }
         file.drawing.history.rebuild_forks();
     }
-    Ok((file.view.open(file.drawing), log))
+    // Replay old journals, but checkpoint in the current format before appending.
+    Ok((file.view.open(file.drawing), log.filter(|_| file.version == VERSION)))
 }
 
 fn validate_file(file: &mut DrawingFile<Drawing>) -> io::Result<()> {
@@ -679,6 +683,58 @@ mod tests {
             serde_json::from_reader(File::open(path).unwrap()).unwrap();
         value["version"] = serde_json::json!(1);
         assert_eq!(point(&decode(value).unwrap().drawing, key), rvec2(2, 3));
+    }
+
+    #[test]
+    fn layer_edits_survive_checkpoints_journals_and_history_previews() {
+        use crate::drawing::LayerPlacement;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layers.draw");
+        let mut state = State::default();
+        let keys = [1, 2, 3, 4].map(|i| state.drawing.add_thing_with_undo(stroke(rvec2(i, 0))));
+        let [a, b, c, d] = keys;
+        state.drawing.group_with_undo(&[a, c]);
+        let before = state.drawing.history.current();
+        let start = state.drawing.history.len();
+        let log = SaveJob::capture(&mut state, None).write(&path).unwrap();
+        state.drawing.restack_with_undo(&[a], LayerPlacement::Forward);
+        let order = |drawing: &Drawing| {
+            let mut keys: Vec<_> = drawing.things().map(|(key, _)| key).collect();
+            keys.sort_unstable_by_key(|&key| drawing.stacking_rank(key));
+            keys
+        };
+        assert_eq!(order(&state.drawing), [b, d, a, c]);
+        SaveJob::capture(&mut state, Some((log, start, false))).write(&path).unwrap();
+        let mut drawing = load(&path).unwrap().drawing;
+        assert_eq!(order(&drawing), [b, d, a, c]);
+        assert_eq!(order(&drawing.preview_history(before).unwrap()), keys);
+        drawing.undo();
+        assert_eq!(order(&drawing), keys);
+        drawing.redo();
+        assert_eq!(order(&drawing), [b, d, a, c]);
+        save(&state, &path).unwrap();
+        assert_eq!(order(&load(&path).unwrap().drawing), [b, d, a, c]);
+    }
+
+    #[test]
+    fn pre_layering_journal_keeps_original_paint_order() {
+        use crate::document::CanvasImage;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old-journal.draw");
+        let mut state = State::default();
+        let ink = state.drawing.import_legacy_thing(stroke(rvec2(10, 20)), true);
+        let log = SaveJob::capture(&mut state, None).write(&path).unwrap();
+        // Emulate the object serialization used by v6, including a journal addition.
+        let checkpoint = std::fs::read_to_string(&path).unwrap()
+            .replacen(&format!("{{\"version\":{VERSION}"), "{\"version\":6", 1);
+        std::fs::write(&path, checkpoint).unwrap();
+        let image = state.drawing.import_legacy_thing(Thing {
+            kind: Renderable::Image(CanvasImage { rect: rrect(0, 0, 30, 30), png_data: Default::default() }),
+        }, true);
+        SaveJob::capture(&mut state, Some((log, 0, false))).write(&path).unwrap();
+        let (opened, log) = load_with_log(&path).unwrap();
+        assert!(log.is_none()); // Must checkpoint before the next append.
+        assert!(opened.drawing.stacking_rank(image) < opened.drawing.stacking_rank(ink));
     }
 
     #[test]

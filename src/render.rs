@@ -38,10 +38,6 @@ pub(crate) fn sample_canvas_pixel(
     )
 }
 
-fn layer_camera(layer: RenderLayer, camera: Camera2D, ink: &Ink) -> Camera2D {
-    if layer == RenderLayer::Stroke { ink.camera() } else { camera }
-}
-
 use crate::document::Typeface;
 
 pub(crate) struct CanvasFonts<'a> {
@@ -378,10 +374,6 @@ pub(crate) fn measure_canvas_text(font: &CanvasFonts, text: &Text) -> Vector2 {
     Label::new(font, text.font, text.size.0, text.scale).measure(&text.content)
 }
 
-use crate::document::RenderLayer;
-
-const RENDER_LAYERS: [RenderLayer; 3] =
-    [RenderLayer::Image, RenderLayer::Text, RenderLayer::Stroke];
 
 fn debug_kind(kind: &Renderable) -> &'static str {
     match kind {
@@ -426,6 +418,7 @@ pub(crate) struct CanvasRenderer {
     index: crate::spatial::SpatialIndex,
     view: Option<Rectangle>,
     visible: Vec<ThingKey>,
+    paint_order: Vec<ThingKey>,
     moving: HashSet<ThingKey>,
     surface: Option<RenderTexture2D>,
     surface_key: Option<SurfaceKey>,
@@ -517,34 +510,33 @@ impl CanvasRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_objects(
         &self,
         drawing: &mut impl RaylibDraw,
         fonts: &CanvasFonts,
         state: &State,
-        editing: Option<ThingKey>,
+        draft: Option<&TextDraft>,
+        move_offset: Option<Vector2>,
         camera: Camera2D,
         ink: &mut Ink,
     ) {
-        for layer in RENDER_LAYERS {
-            let mut pass = drawing.begin_mode2D(layer_camera(layer, camera, ink));
-            for &key in &self.visible {
-                let Some(thing) = state.drawing.thing(key) else {
+        let mut objects = self.paint_order.iter().filter_map(|&key| {
+            let thing = state.drawing.thing(key)?;
+            Some((key, thing, matches!(thing.kind, Renderable::Stroke(_))))
+        }).peekable();
+        // Ink needs a rebased camera. Split only at camera changes, never by
+        // object type across the scene, so every preview obeys the same stack.
+        while let Some(&(_, _, stroke)) = objects.peek() {
+            let mut pass = drawing.begin_mode2D(if stroke { ink.camera() } else { camera });
+            while let Some((key, thing, _)) = objects.next_if(|&(_, _, next)| next == stroke) {
+                if let Some(draft) = draft.filter(|draft| draft.target == Some(key)) {
+                    draw_text_draft(&mut pass, fonts, draft, state);
                     continue;
-                };
-                if thing.kind.render_layer() == layer
-                    && Some(key) != editing
-                    && !self.moving.contains(&key)
-                {
-                    draw_thing_at_offset(
-                        ink,
-                        fonts,
-                        &mut pass,
-                        thing,
-                        Vector2::zero(),
-                        self.textures.get(&key).map(|(_, texture)| texture),
-                    );
                 }
+                let offset = move_offset.filter(|_| self.moving.contains(&key)).unwrap_or_default();
+                draw_thing_at_offset(ink, fonts, &mut pass, thing, offset,
+                    self.textures.get(&key).map(|(_, texture)| texture));
             }
         }
     }
@@ -586,7 +578,8 @@ impl CanvasRenderer {
                 drawing,
                 font,
                 state,
-                canvas.text().and_then(|d| d.target),
+                canvas.text(),
+                move_offset,
                 camera,
                 &mut ink,
             );
@@ -596,30 +589,6 @@ impl CanvasRenderer {
         let pixel = state.units_per_pixel();
         if let Some(drag_box) = state.mouse_drag_box {
             drawing.begin_mode2D(camera).draw_rectangle_lines_ex(drag_box.rect(), pixel, Color::TEAL);
-        }
-
-        // Draw move preview when dragging selected items
-        if state.mode == Mode::UsingTool(Tool::Move) {
-            if let Some(move_diff) = move_offset {
-                // Keep the same back-to-front ordering in the move preview.
-                for layer in RENDER_LAYERS {
-                    let mut pass = drawing.begin_mode2D(layer_camera(layer, camera, &ink));
-                    for selected_key in &state.selected_things {
-                        if let Some(thing) = state.drawing.thing(*selected_key) {
-                            if thing.kind.render_layer() == layer {
-                                draw_thing_at_offset(
-                                    &mut ink,
-                                    font,
-                                    &mut pass,
-                                    thing,
-                                    move_diff,
-                                    self.textures.get(selected_key).map(|(_, texture)| texture),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         let mut drawing_camera = drawing.begin_mode2D(camera);
@@ -687,7 +656,7 @@ impl CanvasRenderer {
             );
         }
 
-        if let Some(draft) = canvas.text() {
+        if let Some(draft) = canvas.text().filter(|draft| draft.target.is_none()) {
             draw_text_draft(&mut drawing_camera, font, draft, state);
         }
 
@@ -769,6 +738,7 @@ impl CanvasRenderer {
         let max = |a: [f32; 4]| a.into_iter().fold(f32::NEG_INFINITY, f32::max);
         let view = rrect(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys));
         let changes = state.drawing.take_changed();
+        let layers_changed = state.drawing.take_layers_changed();
         let moving = state.mode == Mode::UsingTool(Tool::Move)
             && canvas.move_offset().is_some()
             && !state.selected_things.is_empty();
@@ -782,6 +752,7 @@ impl CanvasRenderer {
         };
         if self.view == Some(view)
             && changes.is_empty()
+            && !layers_changed
             && moving != self.moving.is_empty()
             && self.surface_key.as_ref() == Some(&key)
         {
@@ -805,9 +776,15 @@ impl CanvasRenderer {
         if moving {
             self.moving.extend(&state.selected_things);
         }
+        self.paint_order.clear();
+        self.paint_order.extend(&self.visible);
+        self.paint_order.extend(&self.moving);
+        self.paint_order.extend(key.editing);
+        self.paint_order.sort_unstable_by_key(|&key| (state.drawing.stacking_rank(key), key));
+        self.paint_order.dedup();
         self.sync_textures(&state.drawing, rl, thread);
-        // Cache only dense, opaque scenes. Keep interactive previews, selection,
-        // the cursor and all chrome out of the cached pixels.
+        // Draw moving objects and existing text drafts directly to keep them in
+        // the same stack as stationary objects. Chrome stays out of the cache.
         let mut surface = self
             .surface
             .take()
@@ -820,6 +797,8 @@ impl CanvasRenderer {
                 _ => None,
             }).sum::<usize>() >= 8192;
         if dense
+            && !moving
+            && key.editing.is_none()
             && key.background.a == 255
             && key.width > 0
             && key.height > 0
@@ -839,7 +818,7 @@ impl CanvasRenderer {
                 let mut pass = rl.begin_texture_mode(thread, target);
                 pass.clear_background(key.background);
                 let mut ink = Ink::new(camera, view);
-                self.draw_objects(&mut pass, fonts, state, key.editing, camera, &mut ink);
+                self.draw_objects(&mut pass, fonts, state, None, None, camera, &mut ink);
             }
             self.surface = surface;
         }

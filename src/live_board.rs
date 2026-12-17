@@ -21,7 +21,7 @@ use crate::geometry::{rvec2, Camera2D};
 use crate::{
     board_metadata::BoardMetadata,
     document::{Location, Point, Renderable, Stroke, Text, TextColor, TextSize, Thing, ThingKey, Typeface},
-    drawing::{BoardEdit, Drawing},
+    drawing::{BoardEdit, Drawing, LayerPlacement},
     navigation::Navigation,
     state::{BrushType, State},
 };
@@ -134,8 +134,18 @@ pub(crate) enum Edit {
     },
     Group { ids: Vec<String> },
     Ungroup { ids: Vec<String> },
+    Reorder { ids: Vec<String>, placement: Placement, relative_to: Option<String> },
     Duplicate { ids: Vec<String>, by: Option<[f32; 2]> },
     Resize { ids: Vec<String>, anchor: [f32; 2], scale: f32 },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Placement {
+    Front,
+    Back,
+    Above,
+    Below,
 }
 
 enum ViewChange {
@@ -230,6 +240,7 @@ impl Reply {
 pub(crate) struct Object {
     pub id: String,
     pub kind: ObjectKind,
+    pub z: i64,
     pub bounds: Option<Rectangle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -391,6 +402,7 @@ impl Board {
                     kind,
                     bounds: thing.bounding_box(measure).map(|bounds| bounds.rect()),
                     text,
+                    z: state.drawing.stacking_rank(key),
                     group: groups.get(&key).map(|&group| self.id(group)),
                     details: None,
                 }
@@ -500,6 +512,7 @@ impl Board {
                     kind,
                     bounds,
                     text: text.map(|text| excerpt(text, if detailed { 8192 } else { 160 })),
+                    z: state.drawing.stacking_rank(key),
                     group: groups.get(&key).map(|&group| self.id(group)),
                     details: detailed.then(|| object_details(&thing.kind, key, media)),
                 }
@@ -815,6 +828,26 @@ impl Board {
                     .map(|keys| BoardEdit::ChangeGroups(groups.change(&keys, true))),
                 Edit::Ungroup { ids } => keys(ids, 1)
                     .map(|keys| BoardEdit::ChangeGroups(groups.change(&keys, false))),
+                Edit::Reorder { ids, placement, relative_to } => (|| {
+                    let targets = groups.expand(keys(ids, 1)?);
+                    let placement = match (placement, relative_to) {
+                        (Placement::Front, None) => LayerPlacement::Front,
+                        (Placement::Back, None) => LayerPlacement::Back,
+                        (Placement::Above | Placement::Below, Some(id)) => {
+                            let reference = key(&id)?;
+                            if targets.contains(&reference) {
+                                return Err("relative_to must be outside the moved objects and their groups".into());
+                            }
+                            if matches!(placement, Placement::Above) {
+                                LayerPlacement::Above(reference)
+                            } else {
+                                LayerPlacement::Below(reference)
+                            }
+                        }
+                        _ => return Err("supply relative_to exactly when placement is above or below".into()),
+                    };
+                    Ok(BoardEdit::Restack(targets, placement))
+                })(),
                 Edit::Duplicate { ids, by } => keys(ids, 1).and_then(|keys| {
                     let by = by.map(check_vector).transpose()?
                         .unwrap_or_else(|| rvec2(24., 24.) * state.units_per_pixel());
@@ -847,7 +880,8 @@ impl Board {
             match edit {
                 BoardEdit::Add(_) | BoardEdit::AddWebPreview(_) | BoardEdit::Duplicate(..) => include_created = true,
                 BoardEdit::SetText(key, _) | BoardEdit::SetTextStyle { key, .. } => keys.push(*key),
-                BoardEdit::Move(ids, _) | BoardEdit::Resize(ids, ..) | BoardEdit::Delete(ids) => keys.extend_from_slice(ids),
+                BoardEdit::Move(ids, _) | BoardEdit::Resize(ids, ..) | BoardEdit::Delete(ids)
+                | BoardEdit::Restack(ids, _) => keys.extend_from_slice(ids),
                 BoardEdit::ChangeGroups(change) => keys.extend(change.members()),
                 BoardEdit::SetMetadata(_) | BoardEdit::SetBackground(_) | BoardEdit::AddLocation(_)
                 | BoardEdit::RenameLocation(..) => {}
@@ -1256,7 +1290,7 @@ pub(crate) struct PromptBoard {
 }
 
 struct PromptSnapshot {
-    objects: HashMap<ThingKey, Weak<Thing>>,
+    objects: HashMap<ThingKey, (Weak<Thing>, i64)>,
     groups: Vec<Vec<ThingKey>>,
     locations: Vec<Location>,
     background: Color,
@@ -1265,7 +1299,9 @@ struct PromptSnapshot {
 impl PromptSnapshot {
     fn capture(state: &State) -> Self {
         Self {
-            objects: state.drawing.thing_versions().collect(),
+            objects: state.drawing.thing_versions().map(|(key, thing)| {
+                (key, (thing, state.drawing.stacking_rank(key)))
+            }).collect(),
             groups: state.drawing.groups().map(<[_]>::to_vec).collect(),
             locations: state.drawing.locations.clone(),
             background: state.drawing.background_color.0,
@@ -1273,18 +1309,29 @@ impl PromptSnapshot {
     }
 
     fn conflicts(&self, board: &Board, state: &State, edits: &[Edit]) -> bool {
-        let unchanged = |key| match (self.objects.get(&key), state.drawing.thing(key)) {
-            (Some(before), Some(now)) => std::ptr::eq(before.as_ptr(), now),
+        let unchanged = |key, check_rank: bool| match (self.objects.get(&key), state.drawing.thing(key)) {
+            (Some((before, z)), Some(now)) => std::ptr::eq(before.as_ptr(), now)
+                && (!check_rank || *z == state.drawing.stacking_rank(key)),
             (None, None) => true, // A hidden member can be part of a group.
             _ => false,
         };
         let mut group_targets = HashSet::new();
+        let mut layer_targets = HashSet::new();
         for edit in edits {
             let (ids, expands_group) = match edit {
                 Edit::SetText { id, .. } | Edit::SetTextStyle { id, .. } => (std::slice::from_ref(id), false),
                 Edit::Move { id, .. } | Edit::Delete { id } => (std::slice::from_ref(id), true),
                 Edit::Group { ids } | Edit::Ungroup { ids } | Edit::Duplicate { ids, .. }
                 | Edit::Resize { ids, .. } => (ids.as_slice(), true),
+                Edit::Reorder { ids, relative_to, .. } => {
+                    for id in ids.iter().chain(relative_to) {
+                        match board.key(state, id) {
+                            Ok(key) if unchanged(key, true) => { layer_targets.insert(key); }
+                            _ => return true,
+                        }
+                    }
+                    (ids.as_slice(), true)
+                }
                 Edit::SetBackground { .. } if self.background != state.drawing.background_color.0 => return true,
                 Edit::RenameLocation { index, .. } | Edit::GoToLocation { index }
                     if self.locations.get(*index) != state.drawing.locations.get(*index) => return true,
@@ -1292,7 +1339,7 @@ impl PromptSnapshot {
             };
             for id in ids {
                 match board.key(state, id) {
-                    Ok(key) if unchanged(key) => {
+                    Ok(key) if unchanged(key, false) => {
                         if expands_group {
                             group_targets.insert(key);
                         }
@@ -1301,6 +1348,7 @@ impl PromptSnapshot {
                 }
             }
         }
+        group_targets.extend(&layer_targets);
         if group_targets.is_empty() {
             return false;
         }
@@ -1309,7 +1357,10 @@ impl PromptSnapshot {
         let mut now: Vec<_> = state.drawing.groups().filter(|g| targeted(g)).collect();
         before.sort_unstable();
         now.sort_unstable();
-        before != now || now.into_iter().flatten().any(|&key| !unchanged(key))
+        before != now || now.into_iter().any(|group| {
+            let check_rank = group.iter().any(|key| layer_targets.contains(key));
+            group.iter().any(|&key| !unchanged(key, check_rank))
+        })
     }
 }
 
@@ -1335,17 +1386,18 @@ impl PromptBoard {
             unreachable!("overview always returns a board with context")
         };
         let view = viewport(state.camera);
-        let under_pointer: Vec<_> = state
+        let mut pointer_hits: Vec<_> = state
             .drawing
             .things()
             .filter_map(|(key, thing)| {
                 let bounds = thing.bounding_box(measure)?.rect();
                 bounds
                     .check_collision_point_rec(pointer)
-                    .then(|| self.board.id(key))
+                    .then_some(key)
             })
-            .take(16)
             .collect();
+        pointer_hits.sort_unstable_by_key(|&key| std::cmp::Reverse(state.drawing.stacking_rank(key)));
+        let under_pointer: Vec<_> = pointer_hits.into_iter().take(16).map(|key| self.board.id(key)).collect();
         let nearby: Vec<_> = state
             .drawing
             .locations
@@ -1397,7 +1449,7 @@ impl PromptBoard {
                 Edit::AddText { .. } | Edit::AddStroke { .. } | Edit::AddShape { .. }
                 | Edit::SetText { .. } | Edit::SetTextStyle { .. } | Edit::SetBackground { .. }
                 | Edit::Move { .. } | Edit::Delete { .. } | Edit::Group { .. } | Edit::Ungroup { .. }
-                | Edit::Duplicate { .. } | Edit::Resize { .. } | Edit::AddLocation { .. }
+                | Edit::Reorder { .. } | Edit::Duplicate { .. } | Edit::Resize { .. } | Edit::AddLocation { .. }
                 | Edit::RenameLocation { .. } | Edit::SetView { .. } | Edit::GoToLocation { .. }
                 | Edit::FocusObjects { .. }
             )) => {
@@ -1437,7 +1489,7 @@ impl PromptBoard {
                     // Deletions are already hidden. Retain bounds, not the old object or its assets.
                     let bounds = match state.drawing.thing(key) {
                         Some(thing) => thing.bounding_box(measure),
-                        None => snapshot.objects.get(&key)?.upgrade()?.bounding_box(measure),
+                        None => snapshot.objects.get(&key)?.0.upgrade()?.bounding_box(measure),
                     }?;
                     Some((key, bounds.rect()))
                 }).collect();
@@ -1658,6 +1710,47 @@ mod tests {
             assert_eq!(state.drawing.revision(), revision);
             assert_eq!(state.drawing.things().count(), count);
         }
+    }
+
+    #[test]
+    fn prompt_reorders_groups_and_rejects_invalid_or_stale_targets_atomically() {
+        let mut state = State::default();
+        let mut board = PromptBoard::default();
+        let mut canvas = Canvas::default();
+        let mut add = |name: &str| {
+            canvas.paste(&mut state, Vector2::zero(), Paste::Text(name.into()));
+            state.selected_things[0]
+        };
+        let (a, anchor, b) = (add("A"), add("Anchor"), add("B"));
+        state.drawing.group_with_undo(&[a, b]);
+        let context = board.prompt_context(&state, Vector2::zero(), &measure);
+        let [id_a, id_b, id_anchor] = [a,b,anchor].map(|key| board.board.id(key));
+        assert_eq!(context["bounds_at_pointer"][0], id_b);
+        assert!(context["objects"].as_array().unwrap().iter().all(|obj| obj["z"].is_i64()));
+        let reorder = |relative_to: &str| serde_json::json!({
+            "op":"reorder", "ids":[id_a], "placement":"below", "relative_to":relative_to
+        });
+        let reply = |edit| serde_json::json!({"message":"Stacked", "edits":[label("New note"), edit]}).to_string();
+        let ranks = |state: &State| [a, anchor, b].map(|key| state.drawing.stacking_rank(key));
+        let original = ranks(&state);
+        assert!(board.finish_response(&mut state, &reply(reorder(&id_b))).contains("No edits applied"));
+        assert_eq!(ranks(&state), original);
+        assert_eq!(state.drawing.things().count(), 3);
+
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        assert!(board.finish_response(&mut state, &reply(reorder(&id_anchor))).contains("Applied to board"));
+        let [a_z, anchor_z, b_z] = ranks(&state);
+        assert!(a_z < b_z && b_z < anchor_z);
+        state.drawing.undo();
+        assert_eq!(ranks(&state), original);
+        assert_eq!(state.drawing.things().count(), 3);
+
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        state.drawing.restack_with_undo(&[anchor], LayerPlacement::Back);
+        let current = ranks(&state);
+        assert!(board.finish_response(&mut state, &reply(reorder(&id_anchor))).contains("No edits applied"));
+        assert_eq!(ranks(&state), current);
+        assert_eq!(state.drawing.things().count(), 3);
     }
 
     #[test]

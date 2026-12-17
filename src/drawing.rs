@@ -35,6 +35,36 @@ impl Default for BackgroundColor {
 struct Object {
     thing: Arc<Thing>,
     visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z: Option<i64>,
+}
+
+fn slot_rank(key: ThingKey) -> i64 {
+    i64::from(key.data().as_ffi() as u32)
+}
+
+impl Object {
+    fn stacking_rank(&self, key: ThingKey) -> i64 {
+        self.z.unwrap_or_else(|| {
+            // Pre-layering boards painted by type, then by slot within each type.
+            let band = match self.thing.kind {
+                Renderable::Image(_) => -3,
+                Renderable::Text(_) | Renderable::Card(_) => -2,
+                Renderable::Stroke(_) => -1,
+            };
+            (band << 32) + slot_rank(key)
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LayerPlacement {
+    Front,
+    Back,
+    Forward,
+    Backward,
+    Above(ThingKey),
+    Below(ThingKey),
 }
 
 pub(crate) type SaveCheckpoint = Option<(HistoryId, HistoryId, usize, Color, usize)>;
@@ -62,6 +92,10 @@ pub struct Drawing {
     #[serde(skip)]
     journal_groups: bool,
     #[serde(skip)]
+    journal_layers: HashSet<ThingKey>,
+    #[serde(skip)]
+    layers_changed: bool,
+    #[serde(skip)]
     journal_metadata: bool,
     #[serde(skip)]
     journal_locations: bool,
@@ -77,6 +111,8 @@ pub(crate) struct DrawingDelta {
     history: HistoryDelta,
     objects: Vec<(ThingKey, ObjectPatch)>,
     groups: Option<Vec<Vec<ThingKey>>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layers: Vec<(ThingKey, i64)>,
     metadata: Option<BoardMetadata>,
     locations: Option<Vec<Location>>,
     background: BackgroundColor,
@@ -115,6 +151,7 @@ pub(crate) enum BoardEdit {
     Move(Vec<ThingKey>, Vector2),
     Delete(Vec<ThingKey>),
     ChangeGroups(GroupChange),
+    Restack(Vec<ThingKey>, LayerPlacement),
     Duplicate(Vec<ThingKey>, Vector2),
     Resize(Vec<ThingKey>, Vector2, f32),
 }
@@ -326,6 +363,14 @@ impl Drawing {
             .filter_map(|(key, object)| object.visible.then_some((key, object.thing.as_ref())))
     }
 
+    pub(crate) fn stacking_rank(&self, key: ThingKey) -> i64 {
+        self.objects[key].stacking_rank(key)
+    }
+
+    pub(crate) fn take_layers_changed(&mut self) -> bool {
+        std::mem::take(&mut self.layers_changed)
+    }
+
     pub fn thing(&self, key: ThingKey) -> Option<&Thing> {
         self.objects
             .get(key)
@@ -437,7 +482,10 @@ impl Drawing {
     pub fn copy_objects(&self, keys: &[ThingKey]) -> (Vec<Thing>, Vec<Vec<usize>>) {
         let mut indices = HashMap::new();
         let mut things = Vec::new();
-        for &key in keys {
+        let mut ordered: Vec<_> = keys.iter().copied().filter(|&key| self.thing(key).is_some()).collect();
+        ordered.sort_unstable_by_key(|&key| self.stacking_rank(key));
+        ordered.dedup();
+        for key in ordered {
             if let Some(thing) = self.thing(key) {
                 indices.insert(key, things.len());
                 things.push(thing.clone());
@@ -488,6 +536,57 @@ impl Drawing {
         }
     }
 
+    pub(crate) fn restack_with_undo(&mut self, keys: &[ThingKey], placement: LayerPlacement) {
+        let keys = self.expand_selection(keys.to_vec());
+        if let Some(action) = self.restack(&keys, placement) {
+            self.apply_action(&action, true);
+            self.record(action);
+        }
+    }
+
+    fn restack(&self, keys: &[ThingKey], placement: LayerPlacement) -> Option<Action> {
+        use LayerPlacement::*;
+        if keys.is_empty() {
+            return None;
+        }
+        let selected: HashSet<_> = keys.iter().copied().collect();
+        let mut before: Vec<_> = self.things().map(|(key, _)| (self.stacking_rank(key), key)).collect();
+        before.sort_unstable();
+        let (block, mut remaining): (Vec<_>, Vec<_>) = before.iter().copied()
+            .partition(|&(_, key)| selected.contains(&key));
+        let back = block.first()?;
+        let front = block.last()?;
+        let placement = match placement {
+            Forward => Above(remaining.iter().find(|entry| *entry > front)?.1),
+            Backward => Below(remaining.iter().rev().find(|entry| *entry < back)?.1),
+            other => other,
+        };
+        let insertion = match placement {
+            Front => remaining.len(),
+            Back => 0,
+            Above(key) | Below(key) => {
+                let references: HashSet<_> = self.expand_selection(vec![key]).into_iter().collect();
+                if references.iter().any(|key| selected.contains(key)) {
+                    return None;
+                }
+                let is_reference = |&(_, key): &(i64, ThingKey)| references.contains(&key);
+                if matches!(placement, Above(_)) {
+                    remaining.iter().rposition(is_reference)? + 1
+                } else {
+                    remaining.iter().position(is_reference)?
+                }
+            }
+            Forward | Backward => unreachable!(),
+        };
+        remaining.splice(insertion..insertion, block);
+        // Permute existing ranks rather than assigning new ones. New slots
+        // always have a larger rank, even after undo or a branch switch.
+        let changes: Vec<_> = before.into_iter().zip(remaining)
+            .filter_map(|((after, _), (before, key))| (before != after).then_some((key, before, after)))
+            .collect();
+        (!changes.is_empty()).then_some(Action::Restack(changes))
+    }
+
     pub fn remove_group_with_undo(&mut self, mut keys: Vec<ThingKey>) {
         keys.retain(|key| self.set_visible(*key, false));
         match keys.as_slice() {
@@ -498,9 +597,18 @@ impl Drawing {
     }
 
     pub(crate) fn import_thing(&mut self, thing: Thing, visible: bool) -> ThingKey {
-        let key = self.objects.insert(Object {
+        self.insert_thing(thing, visible, false)
+    }
+
+    pub(crate) fn import_legacy_thing(&mut self, thing: Thing, visible: bool) -> ThingKey {
+        self.insert_thing(thing, visible, true)
+    }
+
+    fn insert_thing(&mut self, thing: Thing, visible: bool, legacy: bool) -> ThingKey {
+        let key = self.objects.insert_with_key(|key| Object {
             thing: Arc::new(thing),
             visible,
+            z: (!legacy).then(|| slot_rank(key)),
         });
         self.mark_changed(key, ObjectChange::Added);
         key
@@ -534,6 +642,7 @@ impl Drawing {
     pub(crate) fn clear_journal_changes(&mut self) {
         self.journal_objects.clear();
         self.journal_groups = false;
+        self.journal_layers.clear();
         self.journal_locations = false;
         self.journal_metadata = false;
         self.history.clear_changes();
@@ -575,6 +684,8 @@ impl Drawing {
             history: self.history.capture(start),
             objects,
             groups: std::mem::take(&mut self.journal_groups).then(|| self.groups.clone()),
+            layers: std::mem::take(&mut self.journal_layers).into_iter()
+                .map(|key| (key, self.stacking_rank(key))).collect(),
             metadata: std::mem::take(&mut self.journal_metadata).then(|| self.metadata.clone()),
             locations: (std::mem::take(&mut self.journal_locations) || locations_changed)
                 .then(|| self.locations.clone()),
@@ -609,6 +720,10 @@ impl Drawing {
         }
         if let Some(groups) = delta.groups {
             self.groups = groups;
+        }
+        for (key, z) in delta.layers {
+            let Some(object) = self.objects.get_mut(key) else { return false };
+            object.z = Some(z);
         }
         if let Some(metadata) = delta.metadata {
             self.metadata = metadata;
@@ -847,6 +962,11 @@ impl Drawing {
                         None => continue,
                     }
                 }
+                BoardEdit::Restack(keys, placement) => {
+                    let Some(action) = self.restack(&keys, placement) else { continue };
+                    result.touched.extend(keys);
+                    action
+                }
                 BoardEdit::Resize(keys, anchor, scale) => {
                     let mut changes = self.capture_resize_changes(&keys);
                     Self::scale_geometry(&mut changes, anchor, scale);
@@ -1010,6 +1130,16 @@ impl Drawing {
                 } else {
                     replace_groups(&mut self.groups, after, before);
                 }
+                true
+            }
+            Action::Restack(changes) => {
+                for &(key, before, after) in changes {
+                    if let Some(object) = self.objects.get_mut(key) {
+                        object.z = Some(if forward { after } else { before });
+                        self.journal_layers.insert(key);
+                    }
+                }
+                self.layers_changed = true;
                 true
             }
             Action::MoveThings(keys, delta) => {

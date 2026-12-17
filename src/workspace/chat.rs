@@ -42,6 +42,7 @@ pub(super) struct Chat {
     reply_ready: bool,
     reveal_reply: bool,
     pub error: Option<String>,
+    progress: Option<&'static str>,
 }
 
 struct Turn {
@@ -53,6 +54,7 @@ struct Turn {
 enum Speaker {
     User,
     Pi,
+    Progress,
 }
 
 impl Speaker {
@@ -60,6 +62,7 @@ impl Speaker {
         match self {
             Self::User => "You",
             Self::Pi => "Pi",
+            Self::Progress => "Pi · In progress",
         }
     }
 }
@@ -389,7 +392,26 @@ impl Chat {
         self.error = None;
     }
 
+    pub fn set_progress(&mut self, text: &'static str) {
+        if self.progress != Some(text) {
+            self.clear_progress_selection();
+            self.progress = Some(text);
+            self.wrapped_width = None;
+        }
+    }
+
+    fn clear_progress_selection(&mut self) {
+        if let Some((a, b)) = self.selection
+            && self.rows.iter().find(|row| row.speaker == Some(Speaker::Progress))
+                .and_then(|row| row.stops.first()).is_some_and(|&(start, _)| a.max(b) > start)
+        {
+            self.selection = None;
+        }
+    }
+
     pub fn received(&mut self, reply: PromptReply) {
+        self.clear_progress_selection();
+        self.progress = None;
         if let Some(turn) = self.turns.back_mut() {
             turn.reply = Some(reply);
             self.wrapped_width = None;
@@ -455,6 +477,10 @@ impl Chat {
                     }
                 }
             }
+        }
+        if let Some(progress) = self.progress {
+            add_message(&mut self.transcript, &mut self.rows, width,
+                Speaker::Progress, progress, &mut glyph);
         }
         self.wrapped_width = Some(width);
     }
@@ -568,6 +594,7 @@ impl Chat {
                         Speaker::User => USER_FILL,
                         Speaker::Pi if hovered.is_some() && hovered == row.target => Color::new(226, 237, 255, 255),
                         Speaker::Pi => PI_FILL,
+                        Speaker::Progress => Color::new(239, 247, 243, 255),
                     };
                     clip.draw_rectangle_rec(rrect(x, y, layout.message_width(), LINE), fill);
                 }
@@ -586,7 +613,9 @@ impl Chat {
                         Color::new(208, 226, 255, 255),
                     );
                 }
-                let ink = if row.heading && row.speaker == Some(Speaker::User) {
+                let ink = if row.speaker == Some(Speaker::Progress) {
+                    gui::SECONDARY
+                } else if row.heading && row.speaker == Some(Speaker::User) {
                     USER_INK
                 } else {
                     gui::TEXT
@@ -842,6 +871,24 @@ mod tests {
             assert_eq!(chat.selected_text(), Some("é 🙂"));
             assert!(chat.transcript_focused);
         }
+    }
+
+    #[test]
+    fn progress_is_a_temporary_latest_message_not_a_new_reply() {
+        let mut chat = Chat::default();
+        chat.sent("Describe it");
+        chat.set_progress("Reading a file…");
+        chat.wrap(400., |_| 8.);
+        assert_eq!(chat.rows.last().unwrap().speaker, Some(Speaker::Progress));
+        assert!(!chat.reply_ready);
+        chat.set_progress("Preparing a reply…");
+        chat.wrap(400., |_| 8.);
+        assert!(!chat.transcript.contains("Reading a file"));
+        chat.received(PromptReply::plain("Final answer".into()));
+        chat.wrap(400., |_| 8.);
+        assert_eq!(chat.rows.last().unwrap().speaker, Some(Speaker::Pi));
+        assert!(!chat.transcript.contains("Preparing a reply"));
+        assert!(chat.reply_ready);
     }
 
     #[test]

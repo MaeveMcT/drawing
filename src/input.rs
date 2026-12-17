@@ -120,11 +120,22 @@ const DEFAULTS: &[(&str, Chord, Action)] = &[
         Chord(KEY_G, SUPER | SHIFT),
         Press(UngroupSelection),
     ),
+    ("Bring to Front", Chord(KEY_RIGHT_BRACKET, CTRL | SHIFT), Press(BringToFront)),
+    ("Bring Forward", Chord(KEY_RIGHT_BRACKET, CTRL), Press(BringForward)),
+    ("Send Backward", Chord(KEY_LEFT_BRACKET, CTRL), Press(SendBackward)),
+    ("Send to Back", Chord(KEY_LEFT_BRACKET, CTRL | SHIFT), Press(SendToBack)),
     ("Paste", Chord(KEY_V, CTRL), Press(Paste)),
     ("Paste (alternate)", Chord(KEY_V, SUPER), Press(Paste)),
     ("Save drawing", Chord(KEY_S, CTRL), Press(Save)),
+    ("Save drawing (alternate)", Chord(KEY_S, SUPER), Press(Save)),
     ("Save as...", Chord(KEY_S, CTRL | ALT), Press(SaveAs)),
+    (
+        "Save as... (alternate)",
+        Chord(KEY_S, SUPER | SHIFT),
+        Press(SaveAs),
+    ),
     ("Open drawing", Chord(KEY_O, CTRL), Press(Load)),
+    ("Open drawing (alternate)", Chord(KEY_O, SUPER), Press(Load)),
     ("Mark location", Chord(KEY_U, 0), Press(RecordLocation)),
     (
         "Name this location",
@@ -461,6 +472,20 @@ pub(crate) fn get_char_pressed() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn either_command_key_can_open_save_and_save_as() {
+        for command_key in [KEY_LEFT_SUPER, KEY_RIGHT_SUPER] {
+            for (key, shift, expected) in [(KEY_S, false, Save), (KEY_O, false, Load), (KEY_S, true, SaveAs)] {
+                let mut shortcuts = Shortcuts::default();
+                let down = |k| k == command_key || k == key || (shift && k == KEY_LEFT_SHIFT);
+                let frame = shortcuts.resolve(down);
+                assert_eq!(frame.pressed, [expected]);
+                assert!(frame.held.is_empty());
+                assert!(shortcuts.resolve(down).pressed.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn save_as_neither_saves_twice_nor_pans_when_modifiers_are_released_first() {
         let mut shortcuts = Shortcuts::default();

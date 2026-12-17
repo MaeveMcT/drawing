@@ -1,3 +1,4 @@
+use crate::drawing::LayerPlacement;
 use crate::state::{Brush, BrushType, Mode, State, Tool};
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
@@ -30,6 +31,10 @@ pub(crate) enum PressCommand {
     DeleteSelection,
     GroupSelection,
     UngroupSelection,
+    BringToFront,
+    SendToBack,
+    BringForward,
+    SendBackward,
     Paste,
     OpenCard,
     ReloadHtml,
@@ -132,6 +137,16 @@ impl PressCommand {
             DeleteSelection => state.delete_selection(),
             GroupSelection => state.drawing.group_with_undo(&state.selected_things),
             UngroupSelection => state.drawing.ungroup_with_undo(&state.selected_things),
+            BringToFront | SendToBack | BringForward | SendBackward => {
+                let placement = match self {
+                    BringToFront => LayerPlacement::Front,
+                    SendToBack => LayerPlacement::Back,
+                    BringForward => LayerPlacement::Forward,
+                    SendBackward => LayerPlacement::Backward,
+                    _ => unreachable!(),
+                };
+                state.drawing.restack_with_undo(&state.selected_things, placement);
+            }
             Undo => state.drawing.undo(),
             Redo => state.drawing.redo(),
             RestoreHistory(id) => {

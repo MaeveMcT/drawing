@@ -6,7 +6,8 @@ Agents should be able to inspect, edit, and verify board content without simulat
 | --- | --- |
 | Text | Add, change content and style, move, resize, duplicate, group, delete |
 | Strokes and shapes | Add freehand and straight paths; draw line, arrow, box, and oval; inspect and transform them like other objects |
-| Groups | Group, merge groups, ungroup, move, resize, duplicate, delete, with group membership resolved in batch order |
+| Groups | Group, merge groups, ungroup, move, resize, duplicate, reorder, delete, with membership resolved in batch order |
+| Stacking | Inspect `z`; move objects or whole groups to the front, back, above, or below another object or group |
 | Images and cards | Embed a supplied image; add inert links and file cards, or explicit web and HTML previews. Inspect, transform, and duplicate cards without opening the copies. Reload an already approved HTML preview. |
 | Board appearance and saved locations | Inspect and change the background. List, add, and rename saved locations without moving the current view. UI background sessions and explicit location saves now create undo entries. |
 | Camera | Center at world coordinates, fit objects or the last agent change, and jump to a saved location. Send one camera action alone or last in an edit batch. Only content changes affect revision and history. |

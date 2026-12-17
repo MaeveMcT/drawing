@@ -64,23 +64,6 @@ pub enum Renderable {
     Card(crate::card::Card),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum RenderLayer {
-    Image,
-    Text,
-    Stroke,
-}
-
-impl Renderable {
-    pub(crate) fn render_layer(&self) -> RenderLayer {
-        match self {
-            Self::Image(_) => RenderLayer::Image,
-            Self::Text(_) | Self::Card(_) => RenderLayer::Text,
-            Self::Stroke(_) => RenderLayer::Stroke,
-        }
-    }
-}
-
 /// A pasted image is positioned and selected like every other renderable. The compressed PNG is
 /// embedded in the drawing so a save remains a single portable file; only the GPU texture is kept
 /// outside serialized state.
@@ -292,6 +275,7 @@ pub(crate) enum Action {
         before: Vec<Vec<ThingKey>>,
         after: Vec<Vec<ThingKey>>,
     },
+    Restack(Vec<(ThingKey, i64, i64)>), // key, before, after
     MoveThings(Vec<ThingKey>, Vector2), // Legacy rounded translations.
     TranslateThings(Vec<MoveChange>, Vector2),
     ResizeThings(Vec<ResizeChange>),
@@ -330,6 +314,7 @@ impl Action {
             Self::RemoveGroup(_) => "Remove objects",
             Self::ChangeGroups { after, .. } if after.is_empty() => "Ungroup objects",
             Self::ChangeGroups { .. } => "Group objects",
+            Self::Restack(_) => "Reorder layers",
             Self::MoveThings(..) | Self::TranslateThings(..) => "Move objects",
             Self::ResizeThings(_) => "Resize objects",
             Self::EditText { .. } => "Edit text",

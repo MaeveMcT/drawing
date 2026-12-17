@@ -376,7 +376,7 @@ impl Canvas {
             });
             return None;
         }
-        // Match renderer layering, then the last inserted object in that layer.
+        // Match the renderer's stacking order.
         let direct = thing_at(state, position, measure_text);
         let card = direct
             .and_then(|(key, thing)| matches!(thing.kind, Renderable::Card(_)).then_some(key));
@@ -394,7 +394,7 @@ impl Canvas {
                     })
                     .flatten()
                     .filter_map(|&key| state.drawing.thing(key).map(|thing| (key, thing)))
-                    .max_by_key(|(key, thing)| (thing.kind.render_layer(), *key))
+                    .max_by_key(|&(key, _)| state.drawing.stacking_rank(key))
                     .map(|(key, _)| key)
             });
         if let Some(key) = hit {
@@ -431,7 +431,7 @@ impl Canvas {
         measure: &impl Fn(&Text) -> Vector2,
     ) {
         // Drawing and hit-testing use the same bounds and order; work from
-        // front to back within the text layer, independent of strokes/images.
+        // front to back among text objects, independent of strokes/images.
         let mut hits: Vec<_> = state
             .drawing
             .things()
@@ -446,7 +446,7 @@ impl Canvas {
                     .then_some((key, text))
             })
             .collect();
-        hits.reverse();
+        hits.sort_unstable_by_key(|&(key, _)| std::cmp::Reverse(state.drawing.stacking_rank(key)));
         let target = if cycle && hits.len() > 1 {
             let previous = hits
                 .iter()
@@ -660,7 +660,7 @@ pub(crate) fn thing_at<'a>(
                 .bounding_box(measure_text)
                 .is_some_and(|bounds| bounds.rect().check_collision_point_rec(position)),
         })
-        .max_by_key(|(_, thing)| thing.kind.render_layer())
+        .max_by_key(|&(key, _)| state.drawing.stacking_rank(key))
 }
 
 pub(crate) fn image_at(state: &State, position: Vector2, width: u32, height: u32, png_data: Vec<u8>) -> CanvasImage {
@@ -1160,6 +1160,10 @@ mod tests {
             },
         );
         let image = state.selected_things[0];
+        let at = rvec2(25, 0);
+        assert_eq!(thing_at(&state, at, &measure_text).unwrap().0, image);
+        state.drawing.restack_with_undo(&[image], crate::drawing::LayerPlacement::Back);
+        state.drawing.restack_with_undo(&[stroke], crate::drawing::LayerPlacement::Front);
         for (at, key) in [
             (rvec2(25, 0), stroke),
             (rvec2(25, 25), label),
