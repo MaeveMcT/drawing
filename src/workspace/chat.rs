@@ -1,13 +1,12 @@
 use super::Composer;
 use crate::{
     geometry::{rrect, rvec2},
-    gui,
+    gui::{self, text::TextFonts},
 };
 use raylib::prelude::*;
 use std::{
     collections::{HashMap, VecDeque},
     ops::Range,
-    rc::Rc,
 };
 
 const HISTORY_LIMIT: usize = 24;
@@ -15,6 +14,10 @@ const LINE: f32 = 20.;
 const TEXT_SIZE: f32 = 15.;
 pub(super) const INPUT_SIZE: f32 = 17.;
 const MARGIN: f32 = 16.;
+const MESSAGE_PADDING: f32 = 10.;
+const USER_FILL: Color = Color::new(237, 245, 255, 255);
+const PI_FILL: Color = Color::new(244, 244, 244, 255);
+const USER_INK: Color = Color::new(0, 67, 206, 255);
 
 #[derive(Default)]
 pub(super) struct Chat {
@@ -32,6 +35,8 @@ pub(super) struct Chat {
     pub transcript_focused: bool,
     wrapped_width: Option<f32>,
     scroll: Option<usize>, // None follows the latest reply.
+    reply_ready: bool,
+    reveal_reply: bool,
     pub error: Option<String>,
 }
 
@@ -40,8 +45,24 @@ struct Turn {
     reply: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Speaker {
+    User,
+    Pi,
+}
+
+impl Speaker {
+    fn label(self) -> &'static str {
+        match self {
+            Self::User => "You",
+            Self::Pi => "Pi",
+        }
+    }
+}
+
 struct Row {
     text: String,
+    speaker: Option<Speaker>,
     heading: bool,
     stops: Vec<(usize, f32)>, // Original UTF-8 offsets and rendered x positions.
 }
@@ -71,6 +92,7 @@ impl Row {
 enum Gesture {
     Drag(Vector2),
     Close,
+    RevealReply,
     Send,
     Select,
     Compose,
@@ -95,6 +117,7 @@ struct Layout {
     bounds: Rectangle,
     header: Rectangle,
     close: Rectangle,
+    reply_badge: Rectangle,
     context: Rectangle,
     transcript: Rectangle,
     input: Rectangle,
@@ -116,6 +139,7 @@ impl Layout {
             bounds: rrect(x, y, w, h),
             header: rrect(x, y, w - 44., 44.),
             close: rrect(x + w - 44., y, 44., 44.),
+            reply_badge: rrect(x + w - 160., y + 7., 112., 30.),
             context: rrect(x + 16., y + 48., w - 32., 51.),
             transcript: rrect(x + 16., y + 106., w - 32., h - 208.),
             input: rrect(x + 16., y + h - 86., w - 116., 42.),
@@ -125,6 +149,18 @@ impl Layout {
 
     fn lines(&self) -> usize {
         (self.transcript.height / LINE) as usize
+    }
+
+    fn message_width(&self) -> f32 {
+        (self.transcript.width - 8.) * 0.84
+    }
+
+    fn message_x(&self, speaker: Option<Speaker>) -> f32 {
+        if speaker == Some(Speaker::User) {
+            self.transcript.x + self.transcript.width - 8. - self.message_width()
+        } else {
+            self.transcript.x
+        }
     }
 }
 
@@ -190,6 +226,8 @@ impl Chat {
                     Gesture::Select
                 } else if layout.close.check_collision_point_rec(at) {
                     Gesture::Close
+                } else if self.reply_ready && layout.reply_badge.check_collision_point_rec(at) {
+                    Gesture::RevealReply
                 } else if layout.send.check_collision_point_rec(at) {
                     Gesture::Send
                 } else if layout.input.check_collision_point_rec(at) {
@@ -227,6 +265,10 @@ impl Chat {
         } else if self.visible {
             match self.gesture.take() {
                 Some(Gesture::Close) if layout.close.check_collision_point_rec(at) => self.hide(),
+                Some(Gesture::RevealReply) if layout.reply_badge.check_collision_point_rec(at) => {
+                    self.reply_ready = false;
+                    self.reveal_reply = true;
+                }
                 Some(Gesture::Send) if layout.send.check_collision_point_rec(at) => send = true,
                 _ => {}
             }
@@ -251,7 +293,7 @@ impl Chat {
         let y = self.first_visible(layout.lines()) + y.min(layout.lines().saturating_sub(1));
         self.rows
             .get(y.min(self.rows.len().saturating_sub(1)))
-            .map(|row| row.hit(at.x - layout.transcript.x))
+            .map(|row| row.hit(at.x - layout.message_x(row.speaker) - MESSAGE_PADDING))
     }
 
     pub fn select_all(&mut self) {
@@ -295,6 +337,8 @@ impl Chat {
         });
         self.wrapped_width = None;
         self.scroll = None;
+        self.reply_ready = false;
+        self.reveal_reply = false;
         self.error = None;
     }
 
@@ -302,6 +346,7 @@ impl Chat {
         if let Some(turn) = self.turns.back_mut() {
             turn.reply = Some(reply);
             self.wrapped_width = None;
+            self.reply_ready = true;
         }
     }
 
@@ -310,7 +355,17 @@ impl Chat {
         self.turns.back().unwrap().reply.as_deref().unwrap()
     }
 
-    fn reflow(&mut self, font: &Font, width: f32) {
+    fn reveal_latest_reply(&mut self, lines: usize) {
+        if std::mem::take(&mut self.reveal_reply) {
+            self.scroll = self
+                .rows
+                .iter()
+                .rposition(|row| row.heading && row.speaker == Some(Speaker::Pi))
+                .map(|start| start.min(self.rows.len().saturating_sub(lines)));
+        }
+    }
+
+    fn reflow(&mut self, fonts: TextFonts<'_>, width: f32) {
         if self.wrapped_width == Some(width) {
             return;
         }
@@ -318,22 +373,16 @@ impl Chat {
         self.rows.clear();
         let mut cache = HashMap::new();
         let mut glyph = |ch: char| {
-            cache
-                .entry(ch)
-                .or_insert_with(|| {
-                    let mut buf = [0; 4];
-                    let display = gui::font_text(font, ch.encode_utf8(&mut buf));
-                    let width = font.measure_text(&display, TEXT_SIZE, 0.).x;
-                    (Rc::<str>::from(display.as_ref()), width)
-                })
-                .clone()
+            *cache.entry(ch).or_insert_with(|| {
+                fonts.width(ch.encode_utf8(&mut [0; 4]), TEXT_SIZE, 0.)
+            })
         };
         for turn in &self.turns {
             add_message(
                 &mut self.transcript,
                 &mut self.rows,
                 width,
-                "You",
+                Speaker::User,
                 &turn.prompt,
                 &mut glyph,
             );
@@ -342,7 +391,7 @@ impl Chat {
                     &mut self.transcript,
                     &mut self.rows,
                     width,
-                    "Pi",
+                    Speaker::Pi,
                     reply,
                     &mut glyph,
                 );
@@ -355,6 +404,7 @@ impl Chat {
         &mut self,
         d: &mut RaylibDrawHandle,
         font: &Font,
+        emoji: &Font,
         running: bool,
         context_lines: &[String; 3],
     ) {
@@ -365,6 +415,7 @@ impl Chat {
         let Layout {
             bounds,
             close,
+            reply_badge,
             context,
             transcript,
             input,
@@ -375,6 +426,7 @@ impl Chat {
         if self.focused {
             d.draw_rectangle_lines_ex(bounds, 2., gui::FOCUS);
         }
+        let fonts = TextFonts { primary: font, emoji: Some(emoji) };
         let mouse = d.get_mouse_position();
         if close.check_collision_point_rec(mouse) {
             d.draw_rectangle_rec(close, Color::new(244, 244, 244, 255));
@@ -385,6 +437,15 @@ impl Chat {
         text(d, "Ask Pi", bounds.x + 16., bounds.y + 13., 18., gui::TEXT);
         if running {
             draw_working(d, font, rvec2(close.x - 110., bounds.y + 22.));
+        } else if self.reply_ready {
+            let fill = if reply_badge.check_collision_point_rec(mouse) {
+                Color::new(208, 226, 255, 255)
+            } else {
+                USER_FILL
+            };
+            d.draw_rectangle_rec(reply_badge, fill);
+            d.draw_circle_v(rvec2(reply_badge.x + 12., reply_badge.y + 15.), 3., USER_INK);
+            text(d, "New reply", reply_badge.x + 22., reply_badge.y + 7., 15., USER_INK);
         }
         text(d, "×", close.x + 16., close.y + 7., 24., gui::SECONDARY);
         d.draw_line(
@@ -403,12 +464,11 @@ impl Chat {
                 context.height as i32,
             );
             for (index, line) in context_lines.iter().enumerate() {
-                let value = gui::font_text(font, line);
-                let width = font.measure_text(&value, 13., 0.).x.max(1.);
+                let width = fonts.width(line, 13., 0.).max(1.);
                 let size = 13. * (context.width / width).clamp(0.77, 1.);
-                clip.draw_text_ex(
-                    font,
-                    &value,
+                fonts.draw(
+                    &mut clip,
+                    line,
                     rvec2(context.x, context.y + index as f32 * 17.),
                     size,
                     0.,
@@ -417,8 +477,9 @@ impl Chat {
             }
         }
 
-        self.reflow(font, transcript.width - 10.);
+        self.reflow(fonts, (layout.message_width() - 2. * MESSAGE_PADDING).max(1.));
         let n = layout.lines();
+        self.reveal_latest_reply(n);
         let end = self.rows.len().saturating_sub(n);
         let start = self.first_visible(n);
         let selection = self.selected_range();
@@ -432,22 +493,37 @@ impl Chat {
                 gui::SECONDARY,
             );
         }
-        for (i, row) in self.rows.iter().skip(start).take(n).enumerate() {
-            let y = transcript.y + LINE * i as f32;
-            if let Some((start, end)) = selection.as_ref().and_then(|s| row.highlight(s)) {
-                d.draw_rectangle_rec(
-                    rrect(transcript.x + start, y - 1., end - start, LINE),
-                    Color::new(208, 226, 255, 255),
-                );
-            }
-            text(
-                d,
-                &row.text,
-                transcript.x,
-                y,
-                TEXT_SIZE,
-                if row.heading { gui::FOCUS } else { gui::TEXT },
+        {
+            let mut clip = d.begin_scissor_mode(
+                transcript.x as i32,
+                transcript.y as i32,
+                transcript.width as i32,
+                transcript.height as i32,
             );
+            for (i, row) in self.rows.iter().skip(start).take(n).enumerate() {
+                let y = transcript.y + LINE * i as f32;
+                let x = layout.message_x(row.speaker);
+                if let Some(speaker) = row.speaker {
+                    let fill = match speaker {
+                        Speaker::User => USER_FILL,
+                        Speaker::Pi => PI_FILL,
+                    };
+                    clip.draw_rectangle_rec(rrect(x, y, layout.message_width(), LINE), fill);
+                }
+                let x = x + MESSAGE_PADDING;
+                if let Some((start, end)) = selection.as_ref().and_then(|s| row.highlight(s)) {
+                    clip.draw_rectangle_rec(
+                        rrect(x + start, y, end - start, LINE),
+                        Color::new(208, 226, 255, 255),
+                    );
+                }
+                let ink = if row.heading && row.speaker == Some(Speaker::User) {
+                    USER_INK
+                } else {
+                    gui::TEXT
+                };
+                fonts.draw(&mut clip, &row.text, rvec2(x, y + 1.), TEXT_SIZE, 0., ink);
+            }
         }
         if end > 0 {
             let x = transcript.x + transcript.width - 3.;
@@ -467,7 +543,7 @@ impl Chat {
         );
         self.composer.draw(
             d,
-            font,
+            fonts,
             input,
             INPUT_SIZE,
             self.focused && !self.transcript_focused,
@@ -499,7 +575,7 @@ impl Chat {
         } else if self.transcript_focused {
             "Drag to select reply text · Cmd/Ctrl+C to copy"
         } else {
-            "Board edits only · Enter to send · Esc to hide"
+            "Enter to send · Esc to hide"
         });
         let hint_size = 14.
             * ((bounds.width - 32.) / font.measure_text(hint, 14., 0.).x.max(1.)).clamp(0.8, 1.);
@@ -537,31 +613,28 @@ fn add_message(
     transcript: &mut String,
     rows: &mut Vec<Row>,
     max_width: f32,
-    author: &str,
+    speaker: Speaker,
     message: &str,
-    glyph: &mut impl FnMut(char) -> (Rc<str>, f32),
+    advance: &mut impl FnMut(char) -> f32,
 ) {
     let gap = !rows.is_empty();
-    let mut append = |line: &str, heading| {
+    let mut append = |line: &str, heading, speaker| {
         if !transcript.is_empty() {
             transcript.push('\n');
         }
         let start = transcript.len();
         transcript.push_str(line);
-        // Keep source offsets independent of display substitutions and soft wraps.
+        // Keep source byte offsets independent of soft wraps and fallback fonts.
         let glyphs: Vec<_> = line
             .char_indices()
-            .map(|(i, ch)| {
-                let (text, width) = glyph(ch);
-                (start + i + ch.len_utf8(), text, width, ch.is_whitespace())
-            })
+            .map(|(i, ch)| (start + i + ch.len_utf8(), advance(ch), ch.is_whitespace()))
             .collect();
         let mut begin = 0;
         loop {
             let mut end = begin;
             let mut width = 0.;
             let mut break_at = None;
-            while let Some((_, _, advance, space)) = glyphs.get(end) {
+            while let Some((_, advance, space)) = glyphs.get(end) {
                 if end > begin && width + advance > max_width {
                     end = break_at.unwrap_or(end);
                     break;
@@ -577,14 +650,15 @@ fn add_message(
             } else {
                 glyphs[begin - 1].0
             };
+            let last = if end == 0 { start } else { glyphs[end - 1].0 };
             let mut row = Row {
-                text: String::new(),
+                text: transcript[offset..last].into(),
+                speaker,
                 heading,
                 stops: vec![(offset, 0.)],
             };
             let mut x = 0.;
-            for (offset, text, width, _) in &glyphs[begin..end] {
-                row.text.push_str(text);
+            for (offset, width, _) in &glyphs[begin..end] {
                 x += width;
                 row.stops.push((*offset, x));
             }
@@ -596,11 +670,11 @@ fn add_message(
         }
     };
     if gap {
-        append("", false);
+        append("", false, None);
     }
-    append(author, true);
+    append(speaker.label(), true, Some(speaker));
     for line in message.split('\n') {
-        append(line, false);
+        append(line, false, Some(speaker));
     }
 }
 
@@ -674,31 +748,54 @@ mod tests {
 
     #[test]
     fn pointer_selection_copies_original_utf8_across_a_soft_wrap() {
+        let screen = rvec2(480, 360);
+        let layout = Layout::new(screen, None);
+        assert!(layout.message_x(Some(Speaker::User)) > layout.message_x(Some(Speaker::Pi)));
+        for speaker in [Speaker::Pi, Speaker::User] {
+            let mut chat = Chat::default();
+            chat.toggle();
+            add_message(
+                &mut chat.transcript,
+                &mut chat.rows,
+                36.,
+                speaker,
+                "é 🙂\nnext",
+                &mut |ch| if ch == '🙂' { 32. } else { 12. },
+            );
+            let origin = rvec2(layout.message_x(Some(speaker)) + MESSAGE_PADDING, layout.transcript.y);
+            let first = origin + rvec2(0., LINE + 5.);
+            let last = origin + rvec2(32., LINE * 2. + 5.);
+            chat.pointer_frame(screen, first, None, true, 0.);
+            chat.pointer_frame(screen, last, None, false, 0.);
+            assert_eq!(chat.selected_text(), Some("é 🙂"));
+            assert!(chat.transcript_focused);
+        }
+    }
+
+    #[test]
+    fn new_reply_badge_jumps_to_the_start_of_latest_reply_on_click() {
         let mut chat = Chat::default();
         let screen = rvec2(480, 360);
         let layout = Layout::new(screen, None);
+        let badge = rvec2(layout.reply_badge.x + 40., layout.reply_badge.y + 10.);
         chat.toggle();
-        add_message(
-            &mut chat.transcript,
-            &mut chat.rows,
-            32.,
-            "Pi",
-            "é 🙂\nnext",
-            &mut |ch| {
-                if ch == '🙂' {
-                    ("[U+1F642]".into(), 32.)
-                } else {
-                    (ch.to_string().into(), 12.)
-                }
-            },
-        );
-        let origin = rvec2(layout.transcript.x, layout.transcript.y);
-        let first = origin + rvec2(0., LINE + 5.);
-        let last = origin + rvec2(32., LINE * 2. + 5.);
-        chat.pointer_frame(screen, first, None, true, 0.);
-        chat.pointer_frame(screen, last, None, false, 0.);
-        assert_eq!(chat.selected_text(), Some("é 🙂"));
-        assert!(chat.transcript_focused);
+        chat.sent("Describe it");
+        assert!(!chat.reply_ready);
+        chat.received("A long reply".into());
+        assert!(chat.reply_ready);
+        let mut glyph = |_: char| 8.;
+        add_message(&mut chat.transcript, &mut chat.rows, 200., Speaker::User, "Describe it", &mut glyph);
+        add_message(&mut chat.transcript, &mut chat.rows, 200., Speaker::Pi, &"A long reply\n".repeat(20), &mut glyph);
+        chat.scroll = Some(0);
+        assert!(chat.pointer_frame(screen, badge, None, true, 0.).owns_left);
+        chat.pointer_frame(screen, rvec2(0, 0), None, false, 0.);
+        assert!(chat.reply_ready);
+        assert_eq!(chat.scroll, Some(0));
+        chat.pointer_frame(screen, badge, None, true, 0.);
+        chat.pointer_frame(screen, badge, None, false, 0.);
+        chat.reveal_latest_reply(layout.lines());
+        assert!(!chat.reply_ready);
+        assert_eq!(chat.rows[chat.first_visible(layout.lines())].text, "Pi");
     }
 
     #[test]
@@ -724,5 +821,6 @@ mod tests {
             ]
         );
         assert!(chat.visible && chat.focused && chat.scroll.is_none());
+        assert!(chat.reply_ready);
     }
 }

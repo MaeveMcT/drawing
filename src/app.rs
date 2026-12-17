@@ -183,6 +183,7 @@ pub(crate) fn run_in_context(
         "Plex Mono",
         48,
     );
+    let emoji = load_font(rl, crate::gui::text::EMOJI_FONT, "Noto Emoji", 48);
     style_widgets(rl, &ui_font);
 
     let mut replay_debugger = test_options
@@ -324,6 +325,7 @@ pub(crate) fn run_in_context(
         plex: &plex_sans,
         plex_serif: &plex_serif,
         plex_mono: &plex_mono,
+        emoji: &emoji,
     };
 
     let measure_text = |text: &Text| measure_canvas_text(&font, text);
@@ -442,7 +444,8 @@ pub(crate) fn run_in_context(
         if media.fullscreen() {
             // The native page owns the content area. Only the return strip and
             // dismissal keys reach the board; never start a gesture underneath.
-            ui.keys.resolve(|key| rl.is_key_down(key));
+            let keys = ui.keys.resolve(|key| rl.is_key_down(key));
+            quit |= keys.pressed.contains(&PressCommand::Quit);
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if let Some(menu) = &native_menu {
                 quit |= menu.take_commands(&state).contains(&crate::commands::PressCommand::Quit);
@@ -470,12 +473,11 @@ pub(crate) fn run_in_context(
             );
             // A panel press owns its eventual release, even outside the panel.
             let keys = ui.keys.resolve(|key| rl.is_key_down(key));
-            let toggle = keys.pressed.contains(&PressCommand::AskPi);
+            let toggle = workspace_shortcuts(&keys.pressed, &mut quit);
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             let toggle = if let Some(menu) = &native_menu {
-                let commands = menu.take_commands(&state);
-                quit |= commands.contains(&PressCommand::Quit);
-                toggle || commands.contains(&PressCommand::AskPi)
+                let menu_toggle = workspace_shortcuts(&menu.take_commands(&state), &mut quit);
+                toggle || menu_toggle
             } else {
                 toggle
             };
@@ -495,6 +497,7 @@ pub(crate) fn run_in_context(
                         &measure_text,
                         &mut notice,
                         &ui_font,
+                        &emoji,
                         &workspace_pointer,
                     );
                 }
@@ -1422,7 +1425,7 @@ pub(crate) fn run_in_context(
             }
             lock_widgets(&mut drawing, false);
 
-            workspace.draw(&mut drawing, &ui_font, &state);
+            workspace.draw(&mut drawing, &ui_font, &emoji, &state);
             notice.draw(&mut drawing, &ui_font);
             if let Some(writer) = trace
                 .as_mut()
@@ -1776,6 +1779,22 @@ fn next_area(state: &mut State, width: f32, measure: &impl Fn(&Text) -> Vector2)
     if state.mode == Mode::UsingTool(Tool::Move) {
         state.mode = Mode::UsingTool(Tool::Selection);
     }
+}
+
+fn workspace_shortcuts(commands: &[PressCommand], quit: &mut bool) -> bool {
+    *quit |= commands.contains(&PressCommand::Quit);
+    commands.contains(&PressCommand::AskPi)
+}
+
+#[test]
+fn quit_shortcut_reaches_the_app_while_workspace_has_focus() {
+    use KeyboardKey::*;
+    let mut keys = Shortcuts::default();
+    let modifier = if cfg!(target_os = "macos") { KEY_LEFT_SUPER } else { KEY_LEFT_CONTROL };
+    let keys = keys.resolve(|key| key == KEY_Q || key == modifier);
+    let mut quit = false;
+    assert!(!workspace_shortcuts(&keys.pressed, &mut quit));
+    assert!(quit);
 }
 
 fn navigate_with_workspace_focus(

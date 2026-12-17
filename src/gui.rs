@@ -13,6 +13,8 @@ use std::{borrow::Cow, ffi::{c_char, c_int, CString}};
 use crate::geometry::{rrect, rvec2};
 use crate::state::State;
 
+pub(crate) mod text;
+
 pub(crate) const SURFACE: Color = Color::WHITE;
 pub(crate) const TEXT: Color = Color::new(22, 22, 22, 255);
 pub(crate) const SECONDARY: Color = Color::new(82, 82, 82, 255);
