@@ -5,7 +5,7 @@ use crate::document::{Renderable, Text, Thing, ThingKey};
 use crate::geometry::Camera2D;
 mod ink;
 mod markdown;
-use ink::Ink;
+use ink::{Ink, WideMesh};
 use markdown::Markdown;
 use crate::drawing::Drawing;
 use crate::geometry::{rrect, rvec2};
@@ -476,6 +476,7 @@ pub(crate) struct CanvasRenderer {
     surface: Option<RenderTexture2D>,
     surface_key: Option<SurfaceKey>,
     textures: HashMap<ThingKey, (usize, Texture2D)>,
+    wide: HashMap<ThingKey, WideMesh>,
 }
 
 /// Keep the hover projection and its render caches separate from the live scene.
@@ -594,6 +595,45 @@ impl CanvasRenderer {
         }
     }
 
+    fn prepare_wide_ink(
+        &mut self,
+        state: &State,
+        camera: Camera2D,
+        view: Rectangle,
+        frame: Rectangle,
+    ) {
+        // Ordinary strokes are cheaper as one strip. Moving previews change
+        // offset even when prepare reuses the same camera and visible keys.
+        if camera.rotation != 0. || frame.width <= 0. || frame.height <= 0. {
+            self.wide.clear();
+            return;
+        }
+        self.wide.retain(|id, mesh| {
+            self.visible.binary_search(id).is_ok()
+                && !self.moving.contains(id)
+                && mesh.reusable(camera, frame)
+        });
+        let mut ink = Ink::new(camera, view, state.camera.zoom);
+        for i in (0..self.paint_order.len()).rev() {
+            let id = self.paint_order[i];
+            if self.moving.contains(&id) {
+                continue;
+            }
+            let Some(Thing { kind: Renderable::Stroke(stroke) }) = state.drawing.thing(id) else {
+                continue;
+            };
+            if stroke.brush_size * camera.zoom < 128. {
+                continue;
+            }
+            let mesh = self.wide.entry(id)
+                .or_insert_with(|| WideMesh::build(&mut ink, stroke, frame));
+            if mesh.opaque() {
+                self.paint_order.drain(..i);
+                break;
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_objects(
         &self,
@@ -618,6 +658,10 @@ impl CanvasRenderer {
             while let Some((key, thing, _)) = objects.next_if(|&(_, _, next)| next == rebased) {
                 if let Some(draft) = draft.filter(|draft| draft.target == Some(key)) {
                     draw_text_draft(&mut pass, fonts, draft, state);
+                    continue;
+                }
+                if let (Renderable::Stroke(stroke), Some(mesh)) = (&thing.kind, self.wide.get(&key)) {
+                    mesh.draw(&mut pass, camera, stroke.color);
                     continue;
                 }
                 let offset = move_offset.filter(|_| self.moving.contains(&key)).unwrap_or_default();
@@ -853,6 +897,7 @@ impl CanvasRenderer {
             }
         } else {
             for key in changes {
+                self.wide.remove(&key);
                 self.index.update(key, state.drawing.thing(key), &measure);
             }
         }
@@ -868,6 +913,12 @@ impl CanvasRenderer {
         self.paint_order.extend(key.editing);
         self.paint_order.sort_unstable_by_key(|&key| (state.drawing.stacking_rank(key), key));
         self.paint_order.dedup();
+        let mut camera = state.camera;
+        let scale = crate::desktop::framebuffer_scale(rl);
+        camera.offset *= scale;
+        camera.zoom *= scale;
+        let frame = rrect(-camera.offset.x, -camera.offset.y, key.width, key.height);
+        self.prepare_wide_ink(state, camera, view, frame);
         self.sync_textures(&state.drawing, rl, thread);
         // Draw moving objects and existing text drafts directly to keep them in
         // the same stack as stationary objects. Chrome stays out of the cache.
@@ -897,10 +948,6 @@ impl CanvasRenderer {
                     .ok();
             }
             if let Some(target) = surface.as_mut() {
-                let scale = key.width as f32 / width;
-                let mut camera = state.camera;
-                camera.offset *= scale;
-                camera.zoom *= scale;
                 let mut pass = rl.begin_texture_mode(thread, target);
                 pass.clear_background(key.background);
                 let mut ink = Ink::new(camera, view, state.camera.zoom);

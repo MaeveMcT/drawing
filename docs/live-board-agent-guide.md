@@ -60,6 +60,8 @@ printf '%s\n' "$snapshot" | jq -e 'select(.status == "board") | {
 }'
 ```
 
+Frame timing is user-only: ask the user to toggle statistics (default **M**) and check FPS and Work while interacting. Red bars mark CPU work above 6.94 ms (144 Hz), not GPU or presentation time. Neither snapshots nor edits expose the monitor.
+
 For repeated queries during a session, run the already-built `./target/debug/draw-app board …` to skip Cargo startup; rebuild after changing the code. `watch` reports revision changes, not every camera pan. If placement depends on what is visible **now**, inspect the viewport again even when the revision hasn't changed.
 
 ## Drawing and editing recipes

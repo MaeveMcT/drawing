@@ -6,6 +6,8 @@ use raylib::drawing::RaylibDraw;
 use raylib::math::{Rectangle, Vector2 as V};
 use std::f32::consts::FRAC_PI_2;
 
+mod wide;
+pub(super) use wide::WideMesh;
 #[cfg(test)]
 mod tests;
 

@@ -103,7 +103,7 @@ impl ReplayTrace {
 }
 
 const SAMPLES: usize = 90;
-const BUDGET_MS: f32 = 1000. / 60.;
+const BUDGET_MS: f32 = 1000. / 144.;
 
 pub(crate) struct Monitor {
     samples: [f32; SAMPLES],
@@ -192,7 +192,7 @@ impl Monitor {
         }
         let bottom = y + height - 12.;
         let step = (width - 24.) / SAMPLES as f32;
-        // Fixed 33 ms scale; the line marks the 60 Hz frame budget.
+        // Two frame budgets tall; the line marks 144 Hz.
         d.draw_rectangle_rec(
             rrect(x + 12., bottom - 24., width - 24., 1.),
             crate::gui::BORDER,

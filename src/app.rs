@@ -25,8 +25,7 @@ use raylib::{
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    thread,
-    time::{self, Duration, Instant},
+    time::{Duration, Instant},
 };
 
 use crate::diagnostics::{FrameInfo, Monitor, ReplayTrace};
@@ -77,6 +76,31 @@ pub(crate) enum Startup {
     Standard,
     Board(Launch),
     Reload(crate::dev_reload::DevReload),
+}
+
+const REPLAY_FPS: u32 = 60;
+const IDLE_AFTER: Duration = Duration::from_millis(250);
+
+// Raylib uses zero for uncapped. Keep frame-indexed recordings and playback
+// at the same cadence regardless of the display or recent pointer activity.
+fn frame_limit(background: bool, fixed_clock: bool, active: bool, preview: bool) -> u32 {
+    if background || (active && !fixed_clock) {
+        0
+    } else if preview && !fixed_clock {
+        120
+    } else {
+        REPLAY_FPS
+    }
+}
+
+#[test]
+fn interactive_frames_are_uncapped_without_speeding_up_recordings() {
+    assert_eq!(frame_limit(false, false, true, false), 0);
+    assert_eq!(frame_limit(false, false, true, true), 0);
+    assert_eq!(frame_limit(false, true, true, true), 60);
+    assert_eq!(frame_limit(true, true, false, false), 0);
+    assert_eq!(frame_limit(false, false, false, true), 120);
+    assert_eq!(frame_limit(false, false, false, false), 60);
 }
 
 pub fn run(
@@ -236,9 +260,9 @@ pub(crate) fn run_in_context(
     let color_dropper_scaled_height = color_dropper_height * color_picker_scaling_factor;
     let color_dropper_source_rect = rrect(0, 0, color_dropper_width, color_dropper_height);
 
-    let target_fps = 60;
-    let seconds_per_frame = 1.0 / target_fps as f32;
-    let duration_per_frame = time::Duration::from_secs_f32(seconds_per_frame);
+    let seconds_per_frame = 1.0 / REPLAY_FPS as f32;
+    let duration_per_frame = Duration::from_secs_f32(seconds_per_frame);
+    let mut last_limit = None;
 
     let camera = Camera2D {
         offset: rvec2(screen_width / 2, screen_height / 2),
@@ -1388,6 +1412,20 @@ pub(crate) fn run_in_context(
             rl.toggle_borderless_windowed();
             preview_borderless = media.fullscreen();
         }
+        // EndDrawing paces before polling input. Sleeping after it would
+        // leave fresh pointer events waiting for another frame.
+        let idle = last_activity.elapsed() > IDLE_AFTER;
+        let focused = rl.is_window_focused();
+        let limit = frame_limit(
+            background,
+            test_options.is_some() || state.is_recording_inputs || state.is_playing_inputs,
+            focused && !idle,
+            focused && media.visible_preview(),
+        );
+        if last_limit != Some(limit) {
+            rl.set_target_fps(limit);
+            last_limit = Some(limit);
+        }
         if media.fullscreen() {
             // Don't render the entire board behind an opaque browser.
             let mut drawing = rl.begin_drawing(rl_thread);
@@ -1414,7 +1452,7 @@ pub(crate) fn run_in_context(
                 && !autosave
                     .as_ref()
                     .is_some_and(|save| save.needs_frames(&state))
-                && last_activity.elapsed() > Duration::from_millis(250)
+                && idle
             {
                 drawing.enable_event_waiting();
             } else {
@@ -1609,19 +1647,6 @@ pub(crate) fn run_in_context(
             }
             quit = false;
         }
-        let elapsed = start_time.elapsed();
-        // Native browsers schedule their own animation. Pump the host event
-        // loop more often while a preview is visible, never during replay.
-        let budget = if media.visible_preview() && rl.is_window_focused() && normal_session {
-            Duration::from_secs_f64(1. / 120.)
-        } else {
-            duration_per_frame
-        };
-        if !background && elapsed < budget {
-            let time_to_sleep = budget - elapsed;
-            thread::sleep(time_to_sleep);
-        }
-
         if let Some(debugger) = replay_debugger.as_mut() {
             if debug_replay_after_frame(
                 debugger,

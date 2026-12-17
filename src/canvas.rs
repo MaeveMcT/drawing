@@ -292,10 +292,14 @@ impl Canvas {
                             .stroke
                             .get_or_insert_with(|| Stroke::new(state.foreground_color.0, width));
                         if brush.brush_type == BrushType::Drawing {
-                            stroke.points.push(Point {
-                                x: position.x,
-                                y: position.y,
-                            });
+                            // Four identical controls already form a constant cubic
+                            // span. Extra frames at rest add no geometry.
+                            let point = Point { x: position.x, y: position.y };
+                            if !stroke.points.last_chunk::<4>()
+                                .is_some_and(|tail| tail.iter().all(|p| *p == point))
+                            {
+                                stroke.points.push(point);
+                            }
                         } else {
                             let origin = *self.shape_start.get_or_insert(position);
                             shape(stroke, brush.brush_type, origin, position, scale);
@@ -1043,6 +1047,19 @@ mod tests {
             .is_empty());
         state.drawing.undo();
         assert!(state.drawing.thing(key).is_none());
+    }
+
+    #[test]
+    fn stationary_brush_does_not_accumulate_a_sample_per_frame() {
+        let mut canvas = Canvas::default();
+        let mut state = State::default();
+        for _ in 0..1000 {
+            pointer(&mut canvas, &mut state, rvec2(10, 20), true);
+        }
+        pointer(&mut canvas, &mut state, rvec2(11, 20), true);
+        let points = &canvas.stroke().unwrap().points;
+        assert_eq!(points.len(), 5);
+        assert_eq!(points[4], Point { x: 11., y: 20. });
     }
 
     #[test]

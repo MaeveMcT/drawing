@@ -54,6 +54,102 @@ fn covered(strip: &[V], p: V) -> bool {
 }
 
 #[test]
+fn wide_ink_reuses_padded_geometry_and_only_hides_behind_opaque_coverage() {
+    let mut view = ink(0., 4096.);
+    let frame = Rectangle::new(-128., -128., 256., 256.);
+    let mut line = stroke(&[(-10., 0.), (0., 0.), (10., 0.)]);
+    let solid = WideMesh::build(&mut view, &line, frame);
+    assert!(solid.solid && solid.triangles.is_empty());
+    view.camera.target.x += 32. / 4096.;
+    assert!(solid.reusable(view.camera, frame));
+    view.camera.target.x += 1.;
+    assert!(!solid.reusable(view.camera, frame));
+    view.camera.target = V::zero();
+    view.camera.zoom /= 2.;
+    assert!(!solid.reusable(view.camera, frame));
+    line.color.a = 128;
+    assert!(!WideMesh::build(&mut view, &line, frame).solid);
+}
+
+#[test]
+fn opaque_wavy_stroke_culls_even_with_overlapping_tight_turns() {
+    let mut view = ink(0., 4096.);
+    let frame = Rectangle::new(-1280., -720., 2560., 1440.);
+    let mut wave = stroke(&[(-15., 0.)]);
+    for i in 0..30 {
+        wave.points.push(Point {
+            x: i as f32 - 15.,
+            y: (4. * (i as f32).sin()).trunc(),
+        });
+    }
+    wave.brush_size = 26.666672;
+    for x in [-0.075, 0., 0.075] {
+        view.camera.target.x = x;
+        assert!(WideMesh::build(&mut view, &wave, frame).solid);
+    }
+}
+
+#[test]
+fn wide_occlusion_respects_stack_transparency_and_move_previews() {
+    use crate::document::{Renderable, Thing};
+    use crate::render::CanvasRenderer;
+    use crate::state::State;
+
+    let mut state = State::default();
+    let mut renderer = CanvasRenderer::default();
+    let view = ink(0., 4096.);
+    let frame = Rectangle::new(-128., -128., 256., 256.);
+    state.camera = view.camera;
+    let [back, middle, front] = [255, 255, 128].map(|alpha| {
+        let mut dot = stroke(&[(0., 0.)]);
+        dot.color.a = alpha;
+        state.drawing.add_thing_with_undo(Thing {
+            kind: Renderable::Stroke(dot),
+        })
+    });
+    renderer.visible = vec![back, middle, front];
+    renderer.paint_order.clone_from(&renderer.visible);
+    renderer.prepare_wide_ink(&state, view.camera, view.view, frame);
+    assert_eq!(renderer.paint_order, [middle, front]);
+    assert!(!renderer.wide.contains_key(&back));
+
+    renderer.moving.insert(middle);
+    renderer.paint_order.clone_from(&renderer.visible);
+    renderer.prepare_wide_ink(&state, view.camera, view.view, frame);
+    assert_eq!(renderer.paint_order, [back, middle, front]);
+    assert!(!renderer.wide.contains_key(&middle));
+
+    renderer.moving.clear();
+    renderer.paint_order = vec![front, middle, back];
+    renderer.prepare_wide_ink(&state, view.camera, view.view, frame);
+    assert_eq!(renderer.paint_order, [back]);
+}
+
+#[test]
+fn clipped_wide_curve_matches_strip_through_a_pan() {
+    let mut view = ink(0., 256.);
+    let frame = Rectangle::new(-128., -128., 256., 256.);
+    let curve = stroke(&[(-12., 6.), (0., 4.), (12., 6.)]);
+    let original = mesh(&mut view, &curve, V::zero());
+    let clipped = WideMesh::build(&mut view, &curve, frame);
+    assert!(!clipped.solid && !clipped.triangles.is_empty());
+    assert!(clipped
+        .triangles
+        .iter()
+        .flatten()
+        .all(|v| v.x.abs() <= 385. && v.y.abs() <= 385.));
+    for x in (-127..250).step_by(13) {
+        for y in (-127..128).step_by(11) {
+            let p = V::new(x as f32, y as f32);
+            assert_eq!(
+                covered(&original, p),
+                clipped.triangles.iter().any(|t| covered(t, p))
+            );
+        }
+    }
+}
+
+#[test]
 fn max_zoom_remote_diagonal_has_continuous_ink_and_matches_move_preview() {
     let zoom = 4096.;
     let mut line = stroke(&[(0., 0.), (8., 8.), (16., 16.), (24., 24.)]);
