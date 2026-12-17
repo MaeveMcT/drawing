@@ -1180,7 +1180,7 @@ pub(crate) fn run_in_context(
             || background_before.is_some()
             || state.is_playing_inputs
             || state.is_recording_inputs;
-        if workspace.poll(&mut state, busy, &measure_text) && !workspace.pi_visible() {
+        if workspace.poll(&mut state, busy) && !workspace.pi_visible() {
             notice.show("Pi replied — open Ask Pi to read it");
         }
         if let Some(board) = &mut live_board {
@@ -1306,6 +1306,7 @@ pub(crate) fn run_in_context(
                 && !state.is_recording_inputs
                 && !notice.active()
                 && !media.needs_frames()
+                && !workspace.running() // Pi's subprocess doesn't generate window events.
                 && live_board.is_none()
                 && !autosave
                     .as_ref()

@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{self, Read},
     path::Path,
+    sync::Weak,
     time::Instant,
 };
 
@@ -527,6 +528,7 @@ impl Board {
         })
     }
 
+    #[cfg(test)]
     fn respond(&mut self, state: &mut State, request: Request, busy: bool,
         measure: &impl Fn(&Text) -> Vector2) -> Reply {
         self.respond_with_media(state, request, busy, measure, &mut crate::media::Media::default())
@@ -598,19 +600,22 @@ impl Board {
                     Err(message) => Reply::error(Some(revision), ErrorCode::Invalid, message),
                 }
             }
-            Request::Apply { edits, .. } => match self.prepare(state, edits) {
-                Ok(edits) => {
-                    let result = state.drawing.commit_batch(edits);
-                    // Explicit web creation can open a view; copying a card must not.
-                    self.pending_web_views.extend(result.open_web);
-                    self.after_edit(state);
-                    Reply::Applied {
-                        revision: self.revision,
-                        created: result.created.into_iter().map(|key| self.id(key)).collect(),
-                    }
-                }
-                Err(message) => Reply::error(Some(self.revision), ErrorCode::Invalid, message),
-            },
+            Request::Apply { edits, .. } => self.apply(state, edits),
+        }
+    }
+
+    fn apply(&mut self, state: &mut State, edits: Vec<Edit>) -> Reply {
+        let edits = match self.prepare(state, edits) {
+            Ok(edits) => edits,
+            Err(message) => return Reply::error(Some(self.revision), ErrorCode::Invalid, message),
+        };
+        let result = state.drawing.commit_batch(edits);
+        // Explicit web creation can open a view; copying a card must not.
+        self.pending_web_views.extend(result.open_web);
+        self.after_edit(state);
+        Reply::Applied {
+            revision: self.revision,
+            created: result.created.into_iter().map(|key| self.id(key)).collect(),
         }
     }
 
@@ -1105,7 +1110,66 @@ impl LiveBoard {
 #[derive(Default)]
 pub(crate) struct PromptBoard {
     board: Board,
-    pending_revision: Option<u64>,
+    snapshot: Option<PromptSnapshot>,
+    proposal: Option<Proposal>,
+}
+
+struct PromptSnapshot {
+    objects: HashMap<ThingKey, Weak<Thing>>,
+    groups: Vec<Vec<ThingKey>>,
+    locations: Vec<Location>,
+    background: Color,
+}
+
+impl PromptSnapshot {
+    fn capture(state: &State) -> Self {
+        Self {
+            objects: state.drawing.thing_versions().collect(),
+            groups: state.drawing.groups().map(<[_]>::to_vec).collect(),
+            locations: state.drawing.locations.clone(),
+            background: state.drawing.background_color.0,
+        }
+    }
+
+    fn conflicts(&self, board: &Board, state: &State, edits: &[Edit]) -> bool {
+        let unchanged = |key| match (self.objects.get(&key), state.drawing.thing(key)) {
+            (Some(before), Some(now)) => std::ptr::eq(before.as_ptr(), now),
+            (None, None) => true, // A hidden member can be part of a group.
+            _ => false,
+        };
+        let mut group_targets = HashSet::new();
+        for edit in edits {
+            let (ids, expands_group) = match edit {
+                Edit::SetText { id, .. } | Edit::SetTextStyle { id, .. } => (std::slice::from_ref(id), false),
+                Edit::Move { id, .. } | Edit::Delete { id } => (std::slice::from_ref(id), true),
+                Edit::Group { ids } | Edit::Ungroup { ids } | Edit::Duplicate { ids, .. }
+                | Edit::Resize { ids, .. } => (ids.as_slice(), true),
+                Edit::SetBackground { .. } if self.background != state.drawing.background_color.0 => return true,
+                Edit::RenameLocation { index, .. }
+                    if self.locations.get(*index) != state.drawing.locations.get(*index) => return true,
+                _ => continue,
+            };
+            for id in ids {
+                match board.key(state, id) {
+                    Ok(key) if unchanged(key) => {
+                        if expands_group {
+                            group_targets.insert(key);
+                        }
+                    }
+                    _ => return true,
+                }
+            }
+        }
+        if group_targets.is_empty() {
+            return false;
+        }
+        let targeted = |group: &[ThingKey]| group.iter().any(|key| group_targets.contains(key));
+        let mut before: Vec<_> = self.groups.iter().map(Vec::as_slice).filter(|g| targeted(g)).collect();
+        let mut now: Vec<_> = state.drawing.groups().filter(|g| targeted(g)).collect();
+        before.sort_unstable();
+        now.sort_unstable();
+        before != now || now.into_iter().flatten().any(|&key| !unchanged(key))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1123,7 +1187,8 @@ impl PromptBoard {
         measure: &impl Fn(&Text) -> Vector2,
     ) -> serde_json::Value {
         self.board.observe(state);
-        self.pending_revision = Some(self.board.revision);
+        self.snapshot = Some(PromptSnapshot::capture(state));
+        self.proposal = None;
         let overview = self.board.query(state, Scope::Overview, 0, measure, &crate::media::Media::default());
         let Ok(Reply::Board { objects, selection, context: Some(context), .. }) = overview else {
             unreachable!("overview always returns a board with context")
@@ -1164,34 +1229,60 @@ impl PromptBoard {
         })
     }
 
-    pub fn finish(&mut self, state: &mut State, busy: bool, measure: &impl Fn(&Text) -> Vector2, output: &str) -> String {
-        let Some(revision) = self.pending_revision.take() else {
-            return "No pending request. No edits applied.".into();
-        };
-        let Ok(Proposal { message, edits }) = serde_json::from_str(output) else {
-            return "Invalid Pi response. No edits applied.".into();
-        };
-        if edits.is_empty() {
-            return message;
+    pub fn ready(&self) -> bool {
+        self.proposal.is_some()
+    }
+
+    pub fn cancel(&mut self) {
+        self.snapshot = None;
+        self.proposal = None;
+    }
+
+    pub fn receive(&mut self, output: &str) -> Option<String> {
+        if self.snapshot.is_none() || self.ready() {
+            return Some("No pending request. No edits applied.".into());
         }
-        // Positive allowlist BEFORE prepare(): even preparing an import can read disk.
-        if !edits.iter().all(|edit| matches!(edit,
-            Edit::AddText { .. } | Edit::AddStroke { .. } | Edit::AddShape { .. }
-            | Edit::SetText { .. } | Edit::SetTextStyle { .. } | Edit::SetBackground { .. }
-            | Edit::Move { .. } | Edit::Delete { .. } | Edit::Group { .. } | Edit::Ungroup { .. }
-            | Edit::Duplicate { .. } | Edit::Resize { .. } | Edit::AddLocation { .. }
-            | Edit::RenameLocation { .. }
-        )) {
-            return "Only whiteboard edits are allowed. No edits applied.".into();
+        let message = match serde_json::from_str::<Proposal>(output) {
+            Err(_) => "Invalid Pi response. No edits applied.".into(),
+            Ok(proposal) if proposal.edits.is_empty() => proposal.message,
+            Ok(proposal) if proposal.edits.len() > MAX_EDITS =>
+                format!("No edits applied: send between 1 and {MAX_EDITS} edits"),
+            // Positive allowlist BEFORE prepare(): even preparing an import can read disk.
+            Ok(proposal) if proposal.edits.iter().all(|edit| matches!(edit,
+                Edit::AddText { .. } | Edit::AddStroke { .. } | Edit::AddShape { .. }
+                | Edit::SetText { .. } | Edit::SetTextStyle { .. } | Edit::SetBackground { .. }
+                | Edit::Move { .. } | Edit::Delete { .. } | Edit::Group { .. } | Edit::Ungroup { .. }
+                | Edit::Duplicate { .. } | Edit::Resize { .. } | Edit::AddLocation { .. }
+                | Edit::RenameLocation { .. }
+            )) => {
+                self.proposal = Some(proposal);
+                return None;
+            }
+            Ok(_) => "Only whiteboard edits are allowed. No edits applied.".into(),
+        };
+        self.cancel();
+        Some(message)
+    }
+
+    pub fn finish(&mut self, state: &mut State, busy: bool) -> Option<String> {
+        if busy {
+            return None;
         }
-        let request = Request::Apply { revision, edits };
-        match self.board.respond(state, request, busy, measure) {
+        let Proposal { message, edits } = self.proposal.take()?;
+        let snapshot = self.snapshot.take().expect("queued proposal has a snapshot");
+        if snapshot.conflicts(&self.board, state, &edits) {
+            return Some("A target of Pi’s edits changed or is missing. No edits applied. Send again to retry.".into());
+        }
+        Some(match self.board.apply(state, edits) {
             Reply::Applied { .. } => format!("{message}\nApplied to board · Undo to revert"),
-            Reply::Error { code: ErrorCode::Conflict, .. } =>
-                "The board changed. No edits applied. Send again to retry.".into(),
             Reply::Error { message, .. } => format!("No edits applied: {message}"),
             _ => unreachable!("apply returns Applied or Error"),
-        }
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_response(&mut self, state: &mut State, output: &str) -> String {
+        self.receive(output).or_else(|| self.finish(state, false)).unwrap()
     }
 }
 
@@ -1298,7 +1389,7 @@ mod tests {
         ] {
             board.prompt_context(&state, Vector2::zero(), &measure);
             let response = serde_json::json!({"message":"Done", "edits":[label("No"), forbidden]});
-            let result = board.finish(&mut state, false, &measure, &response.to_string());
+            let result = board.finish_response(&mut state, &response.to_string());
             assert!(result.contains("No edits applied"));
             assert_eq!(state.drawing.revision(), before);
             assert!(board.board.pending_web_views.is_empty());
@@ -1306,21 +1397,106 @@ mod tests {
     }
 
     #[test]
-    fn prompt_applies_once_with_undo_and_rejects_busy_or_stale_turns() {
+    fn prompt_edits_unchanged_target_after_user_edits_another_object() {
+        let mut state = State::default();
+        let mut board = PromptBoard::default();
+        let mut canvas = Canvas::default();
+        canvas.paste(&mut state, rvec2(0., 0.), Paste::Text("Target".into()));
+        let target = state.selected_things[0];
+        canvas.paste(&mut state, rvec2(80., 40.), Paste::Text("Other".into()));
+        let other = state.selected_things[0];
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        state.drawing.move_things_with_undo(&[other], rvec2(20., 10.));
+        state.selected_things.clear();
+        let response = serde_json::json!({"message":"Updated", "edits":[
+            {"op":"set_text", "id":board.board.id(target), "text":"Updated"}
+        ]}).to_string();
+        let reply = board.finish_response(&mut state, &response);
+        assert!(reply.contains("Applied to board"), "{reply}");
+        let bounds = |state: &State| state.drawing.thing(other).unwrap().bounding_box(&measure).unwrap().rect();
+        let other_position = bounds(&state);
+        state.drawing.undo();
+        assert_eq!(bounds(&state), other_position);
+        assert!(matches!(&state.drawing.thing(target).unwrap().kind,
+            Renderable::Text(text) if text.content == "Target"));
+    }
+
+    #[test]
+    fn prompt_rejects_entire_batch_if_target_or_its_group_changes_while_waiting() {
+        for change in ["target", "group member", "membership", "deleted"] {
+            let mut state = State::default();
+            let mut board = PromptBoard::default();
+            let mut canvas = Canvas::default();
+            let keys: Vec<_> = ["Target", "Grouped", "Other"].into_iter().map(|name| {
+                canvas.paste(&mut state, rvec2(0., 0.), Paste::Text(name.into()));
+                state.selected_things[0]
+            }).collect();
+            let [target, member, other] = keys.as_slice() else { unreachable!() };
+            state.drawing.group_with_undo(&[*target, *member]);
+            board.prompt_context(&state, Vector2::zero(), &measure);
+            let response = serde_json::json!({"message":"Moved", "edits":[
+                label("Must not be added"), {"op":"move", "id":board.board.id(*target), "by":[10., 0.]}
+            ]}).to_string();
+            assert!(board.receive(&response).is_none());
+            assert!(board.finish(&mut state, true).is_none());
+            match change {
+                "target" => state.drawing.move_things_with_undo(&[*target], rvec2(15., 0.)),
+                "group member" => state.drawing.move_things_with_undo(&[*member], rvec2(15., 0.)),
+                "membership" => state.drawing.group_with_undo(&[*member, *other]),
+                "deleted" => state.drawing.remove_group_with_undo(vec![*target, *member]),
+                _ => unreachable!(),
+            }
+            let revision = state.drawing.revision();
+            let count = state.drawing.things().count();
+            let reply = board.finish(&mut state, false).unwrap();
+            assert!(reply.contains("target of Pi’s edits changed"), "{change}: {reply}");
+            assert_eq!(state.drawing.revision(), revision);
+            assert_eq!(state.drawing.things().count(), count);
+        }
+    }
+
+    #[test]
+    fn prompt_detects_conflicts_only_on_targeted_board_settings() {
+        let mut state = State::default();
+        let mut board = PromptBoard::default();
+        state.drawing.add_location_with_undo(Location::new(Vector2::zero(), 1.));
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        state.drawing.name_location(0, "User location");
+        let reply = board.finish_response(&mut state, r#"{"message":"Renamed","edits":[{"op":"rename_location","index":0,"name":"Pi location"}]}"#);
+        assert!(reply.contains("No edits applied"));
+        assert_eq!(state.drawing.locations[0].name, "User location");
+
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        state.drawing.background_color.0 = Color::RED;
+        let reply = board.finish_response(&mut state, r#"{"message":"Changed color","edits":[{"op":"set_background","color":[0,0,0,255]}]}"#);
+        assert!(reply.contains("No edits applied"));
+        assert_eq!(state.drawing.background_color.0, Color::RED);
+
+        board.prompt_context(&state, Vector2::zero(), &measure);
+        state.drawing.background_color.0 = Color::BLUE;
+        state.drawing.add_location_with_undo(Location::new(rvec2(10., 10.), 1.));
+        let reply = board.finish_response(&mut state, r#"{"message":"Renamed","edits":[{"op":"rename_location","index":0,"name":"Pi location"}]}"#);
+        assert!(reply.contains("Applied to board"));
+        assert_eq!(state.drawing.locations[0].name, "Pi location");
+        assert_eq!(state.drawing.locations.len(), 2);
+        assert_eq!(state.drawing.background_color.0, Color::BLUE);
+    }
+
+    #[test]
+    fn prompt_additions_wait_for_busy_board_and_commit_once_after_unrelated_edit() {
         let mut state = State::default();
         let mut board = PromptBoard::default();
         board.prompt_context(&state, Vector2::zero(), &measure);
         let response = serde_json::json!({"message":"Two notes", "edits":[label("A"),label("B")]}).to_string();
-        assert!(board.finish(&mut state, true, &measure, &response).contains("No edits applied"));
+        assert!(board.receive(&response).is_none());
+        assert!(board.finish(&mut state, true).is_none());
         assert_eq!(state.drawing.things().count(), 0);
-        board.prompt_context(&state, Vector2::zero(), &measure);
-        assert!(board.finish(&mut state, false, &measure, &response).contains("Applied to board"));
-        assert!(board.finish(&mut state, false, &measure, &response).contains("No pending request"));
-        let snapshot = board.prompt_context(&state, Vector2::zero(), &measure);
-        assert_eq!(snapshot["objects"].as_array().unwrap().len(), 2);
+        Canvas::default().paste(&mut state, rvec2(80., 40.), Paste::Text("User note".into()));
+        assert!(board.finish(&mut state, false).unwrap().contains("Applied to board"));
+        assert!(board.finish(&mut state, false).is_none());
+        assert_eq!(state.drawing.things().count(), 3);
         state.drawing.undo();
-        assert!(board.finish(&mut state, false, &measure, &response).contains("board changed"));
-        assert_eq!(state.drawing.things().count(), 0);
+        assert_eq!(state.drawing.things().count(), 1);
     }
 
     #[test]

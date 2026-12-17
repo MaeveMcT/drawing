@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use raylib::{
@@ -326,6 +326,15 @@ impl Drawing {
             .get(key)
             .filter(|object| object.visible)
             .map(|object| object.thing.as_ref())
+    }
+
+    // A weak handle identifies the captured geometry without retaining it or
+    // forcing edits to clone it. Arc::make_mut invalidates the old handle.
+    pub(crate) fn thing_versions(&self) -> impl Iterator<Item = (ThingKey, Weak<Thing>)> + '_ {
+        self.objects
+            .iter()
+            .filter(|(_, object)| object.visible)
+            .map(|(key, object)| (key, Arc::downgrade(&object.thing)))
     }
 
     fn mark_changed(&mut self, key: ThingKey, change: ObjectChange) {
