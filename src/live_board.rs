@@ -1496,6 +1496,31 @@ mod tests {
     }
 
     #[test]
+    fn prompt_smooth_stroke_validates_point_count_and_undoes() {
+        let mut state = State::default();
+        let mut board = PromptBoard::default();
+        for count in 1..=3 {
+            board.prompt_context(&state, Vector2::zero(), &measure);
+            let points = [[0, 0], [4, 8], [8, 0]];
+            let response = serde_json::json!({"message":"Ink", "edits":[{
+                "op":"add_stroke", "points": &points[..count], "smooth":true
+            }]});
+            let result = board.finish_response(&mut state, &response.to_string());
+            if count == 1 {
+                assert!(result.contains("No edits applied"));
+            } else {
+                assert!(result.contains("Applied to board"));
+                let (_, thing) = state.drawing.things().next().unwrap();
+                let Renderable::Stroke(stroke) = &thing.kind else { panic!("missing stroke") };
+                assert!(!stroke.straight);
+                assert_eq!(stroke.points.len(), count);
+                state.drawing.undo();
+            }
+            assert_eq!(state.drawing.things().count(), 0);
+        }
+    }
+
+    #[test]
     fn prompt_edits_unchanged_target_after_user_edits_another_object() {
         let mut state = State::default();
         let mut board = PromptBoard::default();

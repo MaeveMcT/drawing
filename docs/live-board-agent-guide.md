@@ -151,7 +151,7 @@ Inspect the card with `board inspect --id ID` for `details.preview` (`closed`, `
 | `add_web_view` | `at: [x,y]`, `url` (absolute HTTP(S), ≤8192 bytes); creates a card and requests an inline browser on macOS and Windows |
 | `add_html_file` | `at: [x,y]`, `path` (absolute path to an existing `.html` or `.htm` file, ≤8192 bytes); creates a card without running the page |
 | `add_text` | `at: [x,y]`, `text`, optional `size` (integer 10–512; default 24), optional `color: [r,g,b,a]` |
-| `add_stroke` | `points: [[x,y],…]` (2–1024 points), optional `width` (0.1–1024; default 3), optional `color: [r,g,b,a]` |
+| `add_stroke` | `points: [[x,y],…]` (2–1024 points), optional `width` (0.1–1024 world units; default 3), `color: [r,g,b,a]`, `smooth` (default `false`). Round caps and joins. With `smooth:true`, two points draw a line, three a quadratic, four or more a cubic B-spline that need not reach its control points. Verify with `board inspect --near ID`: smooth strokes have `straight:false`. |
 | `set_text` | `id`, `text` |
 | `move` | `id`, `by: [dx,dy]`; moves the whole group if grouped |
 | `delete` | `id`; deletes the whole group if grouped |

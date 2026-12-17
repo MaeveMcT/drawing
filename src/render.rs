@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::canvas::{selection_bounds, selection_handle, Canvas, TextDraft};
-use crate::document::{Renderable, Stroke, Text, Thing, ThingKey};
+use crate::document::{Renderable, Text, Thing, ThingKey};
+use crate::geometry::Camera2D;
+mod ink;
+use ink::Ink;
 use crate::drawing::Drawing;
 use crate::geometry::{rrect, rvec2};
 use crate::gui::{debug_draw_center_crosshair, text::{TextFace, TextFonts}};
@@ -9,7 +12,7 @@ use crate::state::{Brush, Mode, State, Tool};
 use log::error;
 use raylib::color::Color;
 use raylib::drawing::RaylibTextureModeExt;
-use raylib::drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2D, RaylibMode2DExt};
+use raylib::drawing::{RaylibDraw, RaylibDrawHandle, RaylibMode2DExt};
 use raylib::math::{Rectangle, Vector2};
 use raylib::text::{Font, WeakFont};
 use raylib::texture::{Image, RaylibRenderTexture2D, RenderTexture2D, Texture2D};
@@ -35,35 +38,8 @@ pub(crate) fn sample_canvas_pixel(
     )
 }
 
-fn draw_stroke(drawing: &mut RaylibMode2D<RaylibDrawHandle>, stroke: &Stroke, brush_size: f32) {
-    draw_stroke_at_offset(drawing, stroke, brush_size, Vector2::zero());
-}
-
-fn draw_stroke_at_offset(
-    drawing: &mut impl RaylibDraw,
-    stroke: &Stroke,
-    brush_size: f32,
-    offset: Vector2,
-) {
-    if stroke.points.is_empty() {
-        return;
-    }
-
-    if stroke.straight {
-        for pair in stroke.points.windows(2) {
-            let a = rvec2(pair[0].x, pair[0].y) + offset;
-            let b = rvec2(pair[1].x, pair[1].y) + offset;
-            drawing.draw_line_ex(a, b, brush_size, stroke.color);
-            drawing.draw_circle_v(a, brush_size / 2., stroke.color);
-        }
-        return;
-    }
-    let points: Vec<Vector2> = stroke
-        .points
-        .iter()
-        .map(|p| rvec2(p.x + offset.x, p.y + offset.y))
-        .collect();
-    drawing.draw_spline_basis(&points, brush_size, stroke.color);
+fn layer_camera(layer: RenderLayer, camera: Camera2D, ink: &Ink) -> Camera2D {
+    if layer == RenderLayer::Stroke { ink.camera() } else { camera }
 }
 
 use crate::document::Typeface;
@@ -203,6 +179,7 @@ mod text_tests {
 }
 
 fn draw_thing_at_offset(
+    ink: &mut Ink,
     fonts: &CanvasFonts,
     drawing: &mut impl RaylibDraw,
     thing: &Thing,
@@ -211,7 +188,7 @@ fn draw_thing_at_offset(
 ) {
     match &thing.kind {
         Renderable::Stroke(stroke) => {
-            draw_stroke_at_offset(drawing, stroke, stroke.brush_size, offset);
+            ink.draw(drawing, stroke, offset);
         }
         Renderable::Text(text) => {
             if let Some(pos) = text.position {
@@ -546,8 +523,11 @@ impl CanvasRenderer {
         fonts: &CanvasFonts,
         state: &State,
         editing: Option<ThingKey>,
+        camera: Camera2D,
+        ink: &mut Ink,
     ) {
         for layer in RENDER_LAYERS {
+            let mut pass = drawing.begin_mode2D(layer_camera(layer, camera, ink));
             for &key in &self.visible {
                 let Some(thing) = state.drawing.thing(key) else {
                     continue;
@@ -557,8 +537,9 @@ impl CanvasRenderer {
                     && !self.moving.contains(&key)
                 {
                     draw_thing_at_offset(
+                        ink,
                         fonts,
-                        drawing,
+                        &mut pass,
                         thing,
                         Vector2::zero(),
                         self.textures.get(&key).map(|(_, texture)| texture),
@@ -599,20 +580,22 @@ impl CanvasRenderer {
         let mut camera = state.camera;
         camera.offset *= scale;
         camera.zoom *= scale;
-        let mut drawing_camera = drawing.begin_mode2D(camera);
+        let mut ink = Ink::new(camera, self.view.expect("prepared viewport"));
         if self.surface.is_none() {
             self.draw_objects(
-                &mut drawing_camera,
+                drawing,
                 font,
                 state,
                 canvas.text().and_then(|d| d.target),
+                camera,
+                &mut ink,
             );
         }
 
         // Debug and selection decoration are overlays and should not be covered by content.
         let pixel = state.units_per_pixel();
         if let Some(drag_box) = state.mouse_drag_box {
-            drawing_camera.draw_rectangle_lines_ex(drag_box.rect(), pixel, Color::TEAL);
+            drawing.begin_mode2D(camera).draw_rectangle_lines_ex(drag_box.rect(), pixel, Color::TEAL);
         }
 
         // Draw move preview when dragging selected items
@@ -620,12 +603,14 @@ impl CanvasRenderer {
             if let Some(move_diff) = move_offset {
                 // Keep the same back-to-front ordering in the move preview.
                 for layer in RENDER_LAYERS {
+                    let mut pass = drawing.begin_mode2D(layer_camera(layer, camera, &ink));
                     for selected_key in &state.selected_things {
                         if let Some(thing) = state.drawing.thing(*selected_key) {
                             if thing.kind.render_layer() == layer {
                                 draw_thing_at_offset(
+                                    &mut ink,
                                     font,
-                                    &mut drawing_camera,
+                                    &mut pass,
                                     thing,
                                     move_diff,
                                     self.textures.get(selected_key).map(|(_, texture)| texture),
@@ -637,6 +622,7 @@ impl CanvasRenderer {
             }
         }
 
+        let mut drawing_camera = drawing.begin_mode2D(camera);
         if let Some(media) = &cursor.media {
             if let Some(Thing {
                 kind: Renderable::Card(card),
@@ -678,7 +664,9 @@ impl CanvasRenderer {
         }
 
         if let Some(stroke) = canvas.stroke() {
-            draw_stroke(&mut drawing_camera, stroke, stroke.brush_size);
+            drop(drawing_camera);
+            ink.draw(&mut drawing.begin_mode2D(ink.camera()), stroke, Vector2::zero());
+            drawing_camera = drawing.begin_mode2D(camera);
         }
 
         // Draw "world space" GUI elements for the current mode
@@ -824,7 +812,14 @@ impl CanvasRenderer {
             .surface
             .take()
             .filter(|s| s.texture().width == key.width && s.texture().height == key.height);
-        if self.visible.len() >= 128
+        // A single long pen gesture can cost more to redraw than hundreds
+        // of short strokes. Count samples only on scene changes, not idle frames.
+        let dense = self.visible.len() >= 128
+            || self.visible.iter().filter_map(|&id| match &state.drawing.thing(id)?.kind {
+                Renderable::Stroke(stroke) => Some(stroke.points.len()),
+                _ => None,
+            }).sum::<usize>() >= 8192;
+        if dense
             && key.background.a == 255
             && key.width > 0
             && key.height > 0
@@ -843,7 +838,8 @@ impl CanvasRenderer {
                 camera.zoom *= scale;
                 let mut pass = rl.begin_texture_mode(thread, target);
                 pass.clear_background(key.background);
-                self.draw_objects(&mut pass.begin_mode2D(camera), fonts, state, key.editing);
+                let mut ink = Ink::new(camera, view);
+                self.draw_objects(&mut pass, fonts, state, key.editing, camera, &mut ink);
             }
             self.surface = surface;
         }
