@@ -4,7 +4,9 @@
 Made for personal use so expect things to change often.
 
 
-https://github.com/RMcTn/drawing/assets/18317099/b1c4285c-d16c-4665-9e13-d72e929d1f5f
+[![Draw-app demo: zoom out from a rollout checklist, pan across the canvas, and zoom in on the webhook delivery diagram](examples/webhook-demo/preview.gif)](demo.mov?raw=true)
+
+[Watch or download the full demo (.mov)](demo.mov?raw=true) · [Replay it in Draw-app](examples/webhook-demo/README.md)
 
 
 ## Whiteboard controls

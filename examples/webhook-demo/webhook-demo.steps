@@ -1,0 +1,185 @@
+# A webhook design session, at the default 1280 x 720 window size.
+# Times are in frames (60 frames per second). Compile with tests/replay.py.
+
+# Start with the problem and a quick delivery flow.
+move 165 144
+wait 40
+key T
+click 165 144
+type "Webhook delivery"
+click 265 114 # Heading
+key Enter
+wait 30
+key T
+move 165 232
+wheel -8 # 50 -> 26 pt
+click 165 232
+type "Design review  /  Delivery and retries"
+key Enter
+wait 35
+
+key Q
+# Set up a medium-weight blue pen.
+rightclick 700 178
+wait 24
+click 718 149 # Saturation and value (needed before hue when starting from black)
+click 766 188 # Blue
+wait 20
+click 1090 247 # Dismiss without drawing
+hold [ 8
+key F
+# Short blue title rule.
+drag 165 278 176 278 193 278 212 278 232 278 252 278 270 278 282 278
+wait 28
+key F
+key F # Box
+drag 165 310 168 311 171 312 175 314 181 316 188 319 196 322 205 325 215 329 226 333 238 338 251 343 264 348 278 354 291 359 304 365 316 370 327 375 337 379 345 382 351 385 355 386
+wait 28
+drag 445 310 448 311 451 312 457 314 464 316 473 319 483 322 494 326 507 331 521 336 536 342 551 348 567 354 582 360 596 366 609 371 620 376 630 380 637 383 642 385 645 386
+wait 28
+drag 735 310 739 311 744 312 751 314 760 317 771 320 784 324 798 328 814 333 831 338 849 343 867 348 886 354 904 359 921 364 937 369 952 374 965 378 976 382 984 384 990 386
+wait 24
+key T
+click 211 333
+type "Event API"
+key Enter
+wait 18
+key T
+click 503 333
+type "Worker"
+key Enter
+wait 18
+key T
+click 801 333
+type "Subscriber"
+key Enter
+wait 25
+key Q
+key F
+key F # Arrow
+drag 366 348 371 348 380 348 392 348 407 348 420 348 429 348 434 348
+wait 22
+drag 656 348 661 348 671 348 685 348 699 348 712 348 720 348 724 348
+wait 50
+
+# Assemble the amber retry node in open space, then place it as one selection.
+rightclick 700 178
+wait 22
+click 766 137 # Amber
+click 721 151
+wait 18
+click 1090 247
+key F # Box
+drag 604 440 607 441 612 442 619 444 628 446 638 449 650 453 663 457 677 462 691 467 706 472 721 477 736 483 750 488 763 493 775 498 785 502 794 506 801 509 806 511 809 512
+wait 22
+key T
+click 641 462
+type "Retry queue"
+key Enter
+wait 25
+key G
+drag 588 424 591 425 597 428 609 432 624 437 643 444 664 452 687 461 710 470 733 480 755 490 776 501 794 510 809 517 824 524
+wait 21
+key Ctrl+G
+wait 25
+# Grab blank space inside the group and bring it underneath Worker.
+drag 729 499 727 499 723 499 718 500 712 501 705 502 697 504 688 506 678 508 667 511 656 514 645 517 634 520 623 524 613 527 604 529 596 532 589 534 583 535 579 535 575 535 572 535
+wait 36
+key Escape
+key Q
+key F
+key F # Arrow
+drag 548 396 548 401 548 410 548 422 548 438 548 451 548 460 548 466
+wait 20
+drag 480 466 480 463 480 459 480 454 480 447 480 438 480 429 480 420 480 412 480 405 480 400 480 396
+wait 20
+key T
+move 568 416
+wheel -2
+click 568 416
+type "Timeout / 5xx"
+key Enter
+wait 24
+key T
+click 395 416
+type "Backoff"
+key Enter
+wait 85
+
+# Next area bookmarks this view and opens blank space on the same board.
+key N
+wait 44
+key T
+move 165 144
+wheel 10 # 20 -> 50 pt
+click 165 144
+type "Rollout checklist"
+click 265 114 # Heading
+key Enter
+wait 25
+key T
+move 165 232
+wheel -8
+click 165 232
+type "Start small. Review after 24 hours."
+key Enter
+wait 30
+
+# Format a block in place using the text toolbar.
+key T
+click 165 316
+type "Before launch"
+click 265 286 # Heading
+key Shift+Enter
+key Shift+Enter
+click 305 286 # Bulleted list
+type "Test timeout and retry"
+key Shift+Enter
+click 305 286
+type "Confirm deduplication"
+key Shift+Enter
+click 305 286
+type "Set the alert threshold"
+key Enter
+wait 37
+
+# Add an outlined note and a freehand check to mark the decision.
+key Q
+rightclick 700 178
+wait 18
+click 766 188 # Same blue as the delivery diagram
+click 718 149
+wait 13
+click 1090 247
+key F
+drag 165 278 176 278 193 278 212 278 232 278 252 278 270 278 282 278
+wait 21
+key F
+key F # Box
+drag 704 311 708 313 713 315 721 319 731 324 744 330 758 337 774 344 792 352 811 361 831 370 852 379 873 388 894 397 914 405 932 413 948 420 962 426 973 431 981 434 987 436
+wait 22
+key T
+click 729 330
+click 749 300 # Bold
+type "Launch gate"
+key Shift+Enter
+click 749 300 # Turn off bold for the detail line.
+type "Canary at 10% traffic"
+key Enter
+wait 23
+key Q
+drag 917 343 921 347 925 351 930 356 935 351 941 343 947 336 954 327
+wait 85
+
+# One continuous camera move: pull back from the checklist, sweep across the
+# shared canvas, then zoom into the delivery flow without a bookmark jump.
+key G
+move 1254 694
+hold L 20 # 100% -> 50%
+wait 15
+hold A 165 # At 50%, pan left by 1375 world units (the two areas are 1376 apart).
+wait 15
+hold K 20 # 50% -> 100%
+wait 45
+key F2
+wait 190
